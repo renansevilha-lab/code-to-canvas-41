@@ -1,0 +1,25 @@
+-- Pedidos Integrados vazio ("0 pedidos", 500 / 57014 statement timeout) — corrigido em 28/nov/2026.
+-- Causa: a flex_frete_pedido (frete Flex, 26/nov) rodava com as permissões do USUÁRIO. Com o RLS de produtos o
+-- planejador não usava o índice na busca do peso e varria a tabela por pedido (~5–7 ms × ~500 pedidos Flex em 30 dias);
+-- e o LATERAL da view era achatado, rodando a função para TODO pedido (12,7 mil). Lista + contagem passavam de 8 s.
+-- Como administrador nada disso aparece (sem RLS): medir sempre como authenticated (set_config + set local role).
+--
+-- Migrações aplicadas (nesta ordem):
+--   1. margem_v2_flex_offset0            : "OFFSET 0" no LATERAL do Flex da view_margem_pedido_v2 → One-Time Filter,
+--                                           a função só roda nos pedidos Flex. md5 da view (35.622 linhas desde set) idêntico.
+--   2. flex_frete_pedido_peso_por_indice : peso por LATERAL ... LIMIT 1 (mesmo resultado nos 1.451 pedidos Flex desde set).
+--   3. flex_frete_pedido_security_definer: a função roda com as permissões do dono, como a view que a chama.
+--      Efeito extra: quem não tinha o módulo financeiro via o crédito Flex "estimado" (RLS de mp_extrato); agora todos
+--      veem o mesmo número (o do extrato quando existe).
+-- Resultado medido pelo navegador (usuário logado): 8,2 s cancelado → ~1 s, 12.742 pedidos em 30 dias.
+--
+-- ROLLBACK
+--   3) alter function public.flex_frete_pedido(text, text) security invoker;
+--   1) definição anterior da view em _bkp_view_margem_v2_offset28nov (coluna definicao):
+--      do $$ begin execute 'create or replace view public.view_margem_pedido_v2 as ' ||
+--        (select definicao from _bkp_view_margem_v2_offset28nov); end $$;
+--   2) o trecho antigo do peso era:
+--        from pedido_itens pi, n
+--        left join lateral (select 1) z on true
+--        left join produtos pr on true
+--        where pi.pedido_id = any(n.ids) and pr.sku = coalesce(nullif(pi.sku_filho,''), pi.sku_pai)

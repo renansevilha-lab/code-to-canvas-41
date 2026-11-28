@@ -401,6 +401,12 @@ frete, os 10,99 vêm DENTRO do `payment` (e o `shipping` soma mais 4,00); só ol
 sem fatura = tabela por peso (≤ 8,05 kg P, ≤ 20 kg G1). Flex set/out/nov: 2.698 → 2.432 · 3.401 → 3.239 · 3.119 → 3.191; o resto
 idêntico (md5). Cancelado antes da coleta é cobrado pela SOS mas não entra (pedido fora da view). A SOS não está no contas a pagar.
 SQL + rollback em `docs/margem-flex-transportadora.sql`; definição anterior em `_bkp_view_margem_v2_flex`.
+**28/nov — a lista do Pedidos Integrados voltava vazia (500, statement timeout):** a `flex_frete_pedido` rodava com as
+permissões do usuário (RLS de produtos sem índice = varredura por pedido) e o LATERAL da view era achatado (a função
+rodava em todo pedido). Corrigido: `OFFSET 0` no LATERAL, peso por `LATERAL … LIMIT 1` e a função `security definer`
+(como a view). 8,2 s cancelado → ~1 s; md5 da view idêntico. Efeito extra: quem não tinha o módulo financeiro via o
+crédito Flex "estimado". **Medir view pesada SEMPRE como authenticated** — como administrador o RLS some e o tempo engana.
+SQL e rollback em `docs/flex-frete-pedido-rapido.sql`.
 
 ### Amazon: pedido sem repasse estimado = margem pendente (17/nov/2026)
 Pedido Amazon já enviado entra na `view_margem_pedido_v2` antes de o `amazon-sync-financas` estimar a taxa
