@@ -87,6 +87,8 @@
 //   preço nem código de barras; SKU na Amazon = o SKU do pai) e uma vez por VARIAÇÃO (opcoes.variacao = {sku} +
 //   opcoes.familia_amz = {pai_sku, tema, valor}: ficha nova com SKU, cadastro, peso, EAN e preço da variação, texto e
 //   fotos do pai, parentage_level child ligado ao pai e o atributo do tema = valor). "Já criou" passa a ser por SKU.
+// v18 (28/nov/2026, opção B do dono): CAPA PRINCIPAL ESCOLHIDA NA CONFERÊNCIA — opcoes.capa = caminho de uma capa
+//   aprovada; a prévia devolve capas (todas as capas aprovadas) e capa_principal (a que vai). Sem escolha, a regra da loja.
 // v17 (06/nov/2026, opção B do dono): TÍTULO PRÓPRIO DA LOJA NA SHOPEE. Ottz e Bumi aparecem na mesma busca: a loja
 //   que não é a do rascunho usa memoria_calculo.titulos_loja["shopee:<empresa>"].titulo (1–2 palavras diferentes, feito
 //   pela ia-anuncio?modulo=titulo-loja ou digitado na conferência) — só quando `base` é o título atual do rascunho;
@@ -319,7 +321,7 @@ async function carregar(rascunhoId: string) {
   const textoAprovado = ((etapas.data ?? []) as any[]).some((e) => e.etapa === "texto" && e.status === "aprovado");
   return { r: r as Record<string, any>, produto: prod.data as Record<string, any> | null, cad: cad.data as Record<string, any> | null,
     extra: extra.data as Record<string, any> | null, fotos, textoAprovado, publicacoes: (pubs.data ?? []) as Record<string, any>[],
-    capaDestino: null as string | null, avisosCapa: [] as string[],
+    capaDestino: null as string | null, avisosCapa: [] as string[], capasAprovadas: [] as { path: string; tipo: string }[],
     // v15: enviando uma VARIAÇÃO do produto pai (Mercado Livre): o SKU do pai e os atributos que a diferenciam
     skuPai: null as string | null, extrasVariacao: [] as { name: string; value_name: string }[] };
 }
@@ -360,8 +362,20 @@ const CAPA_DO_DESTINO: Record<string, { tipos: string[]; nome: string }> = {
   "mercado_livre:ottz": { tipos: ["capa_ambientada_limpa"], nome: "ambientada limpa" },
   "mercado_livre:svl": { tipos: ["capa_ambientada_limpa"], nome: "ambientada limpa" },
 };
-function aplicarCapaDoDestino(d: Dados) {
+// v18 (28/nov/2026, opção B do dono): a capa principal pode ser ESCOLHIDA na conferência (opcoes.capa = caminho de uma
+// capa aprovada). Sem escolha vale a regra da loja; com escolha, ela vai na frente e as outras capas saem, igual à regra.
+function aplicarCapaDoDestino(d: Dados, escolhida?: unknown) {
+  const ehCapa = (f: any) => String(f.tipo ?? "").startsWith("capa_");
+  d.capasAprovadas = d.fotos.filter(ehCapa).map((f: any) => ({ path: String(f.storage_path), tipo: String(f.tipo ?? "") }));
   const regra = CAPA_DO_DESTINO[`${d.r.canal}:${d.r.empresa}`];
+  const daTela = typeof escolhida === "string" && escolhida ? d.fotos.find((f: any) => ehCapa(f) && f.storage_path === escolhida) : null;
+  if (daTela) {
+    const saem = d.fotos.filter((f: any) => f !== daTela && ehCapa(f)).length;
+    d.fotos = [daTela, ...d.fotos.filter((f: any) => !ehCapa(f))];
+    d.capaDestino = String(daTela.storage_path);
+    if (saem) d.avisosCapa.push(`capa principal escolhida na conferência; ${saem} outra(s) capa(s) aprovada(s) não vão para este destino`);
+    return;
+  }
   if (!regra) return;
   const capa = regra.tipos.map((tp) => d.fotos.find((f: any) => f.tipo === tp)).find(Boolean);
   if (!capa) {
@@ -1053,7 +1067,7 @@ async function fluxoMl(d: Dados, op: Opcoes, modulo: string, body: Record<string
   }
 
   if (modulo === "previa") {
-    return json({ ok: true, disponivel: true, canal: "mercado_livre", modo, existentes, previa: m.previa, pendencias: m.pendencias, avisos: m.avisos, publicacoes: d.publicacoes });
+    return json({ ok: true, disponivel: true, canal: "mercado_livre", modo, existentes, previa: m.previa, pendencias: m.pendencias, avisos: m.avisos, publicacoes: d.publicacoes, capas: d.capasAprovadas, capa_principal: d.capaDestino });
   }
   if (modulo !== "enviar") return json({ ok: false, erro: "use ?modulo=existentes, previa ou enviar" }, 400);
   if (body.confirmar !== true) return json({ ok: false, erro: "envio exige confirmar: true" }, 400);
@@ -1798,7 +1812,7 @@ async function fluxoAmazon(d: Dados, op: Opcoes, modulo: string, body: Record<st
   if (modo === "criar") {
     const m = await montarCriarAmz(d, op, c, existentes);
     if (modulo === "previa") {
-      return json({ ok: true, disponivel: true, canal: "amazon", modo, existentes, previa: m.previa, pendencias: m.pendencias, avisos: m.avisos, publicacoes: d.publicacoes });
+      return json({ ok: true, disponivel: true, canal: "amazon", modo, existentes, previa: m.previa, pendencias: m.pendencias, avisos: m.avisos, publicacoes: d.publicacoes, capas: d.capasAprovadas, capa_principal: d.capaDestino });
     }
     if (modulo !== "enviar") return json({ ok: false, erro: "use ?modulo=existentes, previa ou enviar" }, 400);
     if (body.confirmar !== true) return json({ ok: false, erro: "envio exige confirmar: true" }, 400);
@@ -1811,7 +1825,7 @@ async function fluxoAmazon(d: Dados, op: Opcoes, modulo: string, body: Record<st
   if (!alvo) return json({ ok: false, erro: "este produto não tem anúncio nesta conta para atualizar — use Criar anúncio novo" }, 400);
   const a = await montarAtualizarAmz(d, op, c, { ...alvo });
   if (modulo === "previa") {
-    return json({ ok: true, disponivel: true, canal: "amazon", modo: "atualizar", existentes, previa: a.previa, pendencias: a.pendencias, avisos: a.avisos, publicacoes: d.publicacoes });
+    return json({ ok: true, disponivel: true, canal: "amazon", modo: "atualizar", existentes, previa: a.previa, pendencias: a.pendencias, avisos: a.avisos, publicacoes: d.publicacoes, capas: d.capasAprovadas, capa_principal: d.capaDestino });
   }
   if (modulo !== "enviar") return json({ ok: false, erro: "use ?modulo=existentes, previa ou enviar" }, 400);
   if (body.confirmar !== true) return json({ ok: false, erro: "envio exige confirmar: true" }, 400);
@@ -1874,7 +1888,7 @@ Deno.serve(async (req) => {
       }
       d.r = { ...d.r, canal: canalD, empresa: empresaD, preco_aprovado: salvo, preco_sugerido: sugerido };
     }
-    aplicarCapaDoDestino(d);
+    aplicarCapaDoDestino(d, op.capa);
     // v17: título próprio da loja na Shopee (Ottz × Bumi), só se feito a partir do título atual
     if (d.r.canal === "shopee") {
       const tl = d.r.memoria_calculo?.titulos_loja?.[`shopee:${d.r.empresa}`] as { titulo?: string; base?: string } | undefined;
@@ -1906,7 +1920,7 @@ Deno.serve(async (req) => {
     const m = (mC ?? mA)!;
 
     if (modulo === "previa") {
-      return json({ ok: true, disponivel: true, canal: "shopee", modo, existentes, previa: m.previa, pendencias: m.pendencias, avisos: m.avisos, publicacoes: d.publicacoes });
+      return json({ ok: true, disponivel: true, canal: "shopee", modo, existentes, previa: m.previa, pendencias: m.pendencias, avisos: m.avisos, publicacoes: d.publicacoes, capas: d.capasAprovadas, capa_principal: d.capaDestino });
     }
 
     if (modulo === "enviar") {

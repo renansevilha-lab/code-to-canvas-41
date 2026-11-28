@@ -83,7 +83,9 @@ interface Previa {
   fotos_plano?: { manter: string[]; novas: string[]; posicao: "inicio" | "fim" };
 }
 interface Publicacao { id: string; canal: string; empresa: string; operacao: string; estado: string; item_id: string | null; url: string | null; fora_do_ar: boolean | null; erro: string | null; criado_por_nome: string | null; criado_em: string }
-interface Resposta { ok: boolean; disponivel: boolean; motivo?: string; modo?: "criar" | "atualizar"; existentes?: Existente[]; previa?: Previa; pendencias?: string[]; avisos?: string[]; publicacoes?: Publicacao[] }
+interface Resposta { ok: boolean; disponivel: boolean; motivo?: string; modo?: "criar" | "atualizar"; existentes?: Existente[]; previa?: Previa; pendencias?: string[]; avisos?: string[]; publicacoes?: Publicacao[];
+  /** Capas aprovadas do rascunho e a que vai na frente neste destino (regra da loja ou escolhida aqui). */
+  capas?: { path: string; tipo: string }[]; capa_principal?: string | null }
 type Op = Record<string, string | boolean>;
 /** Título próprio da loja na Shopee (ia-anuncio?modulo=titulo-loja). */
 interface TituloLoja {
@@ -427,6 +429,22 @@ function Envio({ rascunho, canal, empresa, jaExiste, abertoInicial, abrirSinal, 
     if (comOrdem && ordem) fotos.ordem = finalOrdem.map((x) => (idsAtuais.includes(x) ? `#${idsAtuais.indexOf(x)}` : x));
     return { modo: "atualizar", item_id: o.e.item_id, campos: limpar(aplicado).campos, fotos };
   };
+  // CAPA PRINCIPAL (28/nov/2026, opção B do dono): sem escolha vale a regra da loja; escolhida aqui, ela vai na frente
+  // e as outras capas não vão para este destino. Só vale para ESTE destino (o "Atualizar também" segue a regra de cada loja).
+  function escolherCapa(path: string | null) {
+    const capasPaths = (d?.capas ?? []).map((c) => c.path);
+    const n: Op = { ...op };
+    if (path) n.capa = path; else delete n.capa;
+    if (path && typeof op.f_novas === "string") n.f_novas = [path, ...String(op.f_novas).split("|").filter((x) => x && !capasPaths.includes(x))].join("|");
+    setOp(n);
+    setAplicado((ap) => {
+      const x: Op = { ...ap };
+      if (path) x.capa = path; else delete x.capa;
+      if (n.f_novas !== undefined) x.f_novas = n.f_novas;
+      return x;
+    });
+    if (path) setOrdem((o) => (o ? [path, ...o.filter((x) => x !== path && !capasPaths.includes(x))] : null));
+  }
   const chaveFotos = (o: Op) => `${o.f_manter ?? "~"}#${o.f_novas ?? "~"}#${o.f_pos ?? "~"}`;
   // a conferência é refeita sozinha, pouco depois do último clique nas fotos
   useEffect(() => {
@@ -706,6 +724,11 @@ function Envio({ rascunho, canal, empresa, jaExiste, abertoInicial, abrirSinal, 
           </div>
         )}
       </div>
+
+      {(d.capas?.length ?? 0) > 1 && !(amz && p.amazon?.caminho === "oferta") && (modo === "criar" || op.c_fotos !== false) && (
+        <EscolhaCapa capas={d.capas ?? []} principal={d.capa_principal ?? null} escolhida={typeof op.capa === "string" ? op.capa : null}
+          ocupado={previaQ.isFetching} onEscolher={escolherCapa} />
+      )}
 
       {modo === "atualizar" && p.atual && p.campos ? (
         <div className="rounded-md border p-3 space-y-3">
@@ -1038,6 +1061,7 @@ function limpar(op: Op): Record<string, unknown> {
     if (k.startsWith("a_")) { if (String(v).trim()) atributos[k.slice(2)] = String(v).trim(); continue; }
     if (k === "f_manter" || k === "f_novas") { fotos[k.slice(2)] = String(v).split("|").filter(Boolean); continue; }
     if (k === "f_pos") { fotos.posicao = v; continue; }
+    if (k === "capa") { if (String(v).trim()) out.capa = String(v).trim(); continue; }
     if (typeof v === "boolean") out[k] = v;
     else if (v.trim() !== "") out[k] = v.trim().replace(",", ".");
   }
@@ -1077,6 +1101,38 @@ function Troca({ rotulo, marcado, onMarcar, antes, depois, nota }: { rotulo: str
   );
 }
 /** Fotos clicáveis: marcada = fica/entra; desmarcada = fica apagada com o rótulo `fora`. */
+/** Capa principal deste destino: a da regra da loja vem marcada; clicar em outra troca (só neste envio). */
+function EscolhaCapa({ capas, principal, escolhida, ocupado, onEscolher }: {
+  capas: { path: string; tipo: string }[]; principal: string | null; escolhida: string | null; ocupado: boolean;
+  onEscolher: (path: string | null) => void;
+}) {
+  const urlsQ = useQuery({
+    queryKey: ["ia-anuncio", "publicar-capas", capas.map((c) => c.path).join("|")],
+    staleTime: 30 * 60_000,
+    queryFn: () => urlsAssinadas(capas.map((c) => c.path)),
+  });
+  const marcada = escolhida ?? principal;
+  return (
+    <div className="rounded-md border p-3 space-y-2">
+      <div className="text-sm"><b>Capa principal</b> <span className="text-xs text-muted-foreground">— a 1ª foto do anúncio. {escolhida ? "Escolhida por você." : "Veio marcada a da regra desta loja."} As outras capas não vão para este destino.</span></div>
+      <div className={`flex flex-wrap gap-2 ${ocupado ? "opacity-60" : ""}`}>
+        {capas.map((c) => {
+          const on = c.path === marcada;
+          return (
+            <button key={c.path} type="button" disabled={ocupado} onClick={() => onEscolher(c.path)}
+              className={`relative w-28 rounded-md border-2 overflow-hidden text-left ${on ? "border-primary" : "border-transparent opacity-70 hover:opacity-100"}`}>
+              {urlsQ.data?.[c.path] ? <img src={urlsQ.data[c.path]} alt="" className="w-28 h-28 object-cover" /> : <div className="w-28 h-28 bg-muted" />}
+              {on && <span className="absolute top-1 left-1 bg-primary text-primary-foreground text-[10px] font-semibold px-1.5 py-0.5 rounded">capa</span>}
+              <span className="block px-1 py-0.5 text-[10px] leading-tight truncate">{rotuloFoto(c.tipo)}</span>
+            </button>
+          );
+        })}
+      </div>
+      {escolhida && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={ocupado} onClick={() => onEscolher(null)}>Voltar à capa da regra da loja</Button>}
+    </div>
+  );
+}
+
 function Selecao({ itens, marcados, fora, onAlternar }: {
   itens: { id: string; url: string; legenda?: string }[]; marcados: string[]; fora: string; onAlternar: (id: string) => void;
 }) {
