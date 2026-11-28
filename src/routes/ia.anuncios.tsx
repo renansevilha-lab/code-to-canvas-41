@@ -41,6 +41,8 @@ type Busca = {
   q?: string; fam?: string; marca?: string; sit?: string; tipo?: string; sem?: string; giro?: string; ordem?: string; p?: number; teste?: string;
   ver?: string; loja?: string; at?: string; ord?: string; mud7?: string; f?: string; campo?: string;
   mk?: string; dias?: string; per?: string;
+  /** tk = composição do anúncio em Anúncios no ar (28/nov): simples | kit | misto */
+  tk?: string;
 };
 const umDe = (v: unknown, ops: string[]) => (ops.includes(String(v)) ? String(v) : undefined);
 
@@ -110,6 +112,7 @@ export const Route = createFileRoute("/ia/anuncios")({
     mk: umDe(s.mk, ["shopee", "ml", "amazon", "tiktok"]),
     dias: String(s.dias) === "30" ? "30" : undefined,
     per: String(s.per) === "7" ? "7" : undefined,
+    tk: umDe(s.tk, ["simples", "kit", "misto"]),
   }),
   component: AnunciosPage,
 });

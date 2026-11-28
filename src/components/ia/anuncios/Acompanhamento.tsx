@@ -20,6 +20,8 @@ export type BuscaVisao = {
   ver?: string; q?: string; loja?: string; at?: string; ord?: string; mud7?: string; teste?: string; p?: number; f?: string; campo?: string;
   /** marketplace (sem valor = todos) · dias = período de Anúncios no ar ("30"; padrão 7) · per = período de Mudanças ("7"; padrão 30) */
   mk?: string; dias?: string; per?: string;
+  /** composição do anúncio em Anúncios no ar: simples | kit | misto (sem valor = todos) */
+  tk?: string;
 };
 
 type Mudanca = {
@@ -37,9 +39,12 @@ type Linha = {
   f_estoque: boolean; f_caindo: boolean; f_prejuizo: boolean; f_teste: boolean; f_teste_pend: boolean;
   marcacoes: { id: number; braco: string; estrategia: string; status: string }[] | null;
   n7: number; n7_sis: number; ultima: string | null; ultima_mudanca: Mudanca | null; sku_editar: string | null;
+  /** tipo dos SKUs do anúncio (variações; o SKU "pai" não conta): simples, kit, misto ou null (sem SKU) */
+  tipo_prod: "simples" | "kit" | "misto" | null;
 };
 type NoAr = {
   total: number; no_ar: number; de: string; ate: string; linhas: Linha[]; dias: number; por_mkt: Record<string, number>;
+  por_tipo?: { simples: number; kit: number; misto: number };
   resumo: { vendendo: number; receita7: number | null; receita7a: number | null; ads7: number | null };
   atencao: { estoque: number; zerado: number; caindo: number; caindo_rs: number; prejuizo: number; prejuizo_rs: number; medicao: number; medicao_anuncios: number; teste: number; teste_bracos: string };
 };
@@ -187,13 +192,19 @@ function Efeito({ m }: { m: Mudanca }) {
 
 // ───────────────────────────────────────────── Anúncios no ar
 const GRADE = "minmax(280px,2.3fr) 104px 148px 176px 128px 112px minmax(170px,1.4fr) 24px";
+const TIPOS_PROD = [
+  { id: "simples", nome: "Simples", dica: "Nenhuma variação do anúncio é kit" },
+  { id: "kit", nome: "Kits", dica: "Todas as variações do anúncio são kits" },
+  { id: "misto", nome: "Simples + kit", dica: "O anúncio tem variação simples e variação kit" },
+] as const;
+
 const ORDENS = [
   { id: "receita", nome: "Maior receita" }, { id: "queda", nome: "Maior queda" }, { id: "mexido", nome: "Mexido por último" },
   { id: "margem", nome: "Menor margem depois do ADS" }, { id: "estoque", nome: "Estoque acabando" },
 ];
 
 export function AnunciosNoAr({ busca, set }: { busca: BuscaVisao; set: (x: Partial<BuscaVisao>) => void }) {
-  const { q, loja, at, ord, mud7, teste, p, mk, dias } = busca;
+  const { q, loja, at, ord, mud7, teste, p, mk, dias, tk } = busca;
   const pagina = p ?? 1;
   const [digitado, setDigitado] = useState(q ?? "");
   // a busca também muda por fora (botão Abrir das Mudanças): acompanha, sem atropelar o que está sendo digitado
@@ -208,13 +219,14 @@ export function AnunciosNoAr({ busca, set }: { busca: BuscaVisao; set: (x: Parti
   const marcQ = useMarcacoes();
 
   const dadosQ = useQuery({
-    queryKey: ["anuncios-no-ar", mk ?? "", dias ?? "", loja ?? "", q ?? "", at ?? "", ord ?? "", mud7 ?? "", teste ?? "", pagina],
+    queryKey: ["anuncios-no-ar", mk ?? "", dias ?? "", loja ?? "", q ?? "", at ?? "", ord ?? "", mud7 ?? "", teste ?? "", tk ?? "", pagina],
     placeholderData: (ant) => ant,
     staleTime: 2 * 60_000,
     queryFn: async (): Promise<NoAr> => {
       const { data, error } = await supabaseExternal.rpc("anuncios_no_ar" as never, {
         p_empresa: loja ?? null, p_busca: q ?? null, p_atencao: at ?? null, p_so_teste: teste === "1", p_mudou7: mud7 === "1",
         p_ordem: ord ?? "receita", p_offset: (pagina - 1) * POR_PAGINA, p_limit: POR_PAGINA, p_mkt: mk ?? "todos", p_dias: dias === "30" ? 30 : 7,
+        p_tipo: tk ?? null,
       } as never);
       if (error) throw error;
       return data as unknown as NoAr;
@@ -306,6 +318,16 @@ export function AnunciosNoAr({ busca, set }: { busca: BuscaVisao; set: (x: Parti
         </label>
         <button type="button" style={chip(teste === "1")} onClick={() => set({ teste: teste === "1" ? undefined : "1", p: undefined })}>Só com teste A/B</button>
         <button type="button" style={chip(mud7 === "1")} onClick={() => set({ mud7: mud7 === "1" ? undefined : "1", p: undefined })}>Mudou nos últimos 7 dias</button>
+        {/* composição do anúncio (28/nov): pelo tipo dos SKUs das variações no cadastro — kit = tipo K */}
+        {TIPOS_PROD.map((t) => {
+          const n = d?.por_tipo?.[t.id];
+          return (
+            <button key={t.id} type="button" style={chip(tk === t.id)} title={t.dica}
+              onClick={() => set({ tk: tk === t.id ? undefined : t.id, p: undefined })}>
+              {t.nome}{n != null && <span className={MONO} style={{ fontSize: 11, opacity: 0.7, marginLeft: 6 }}>{int(n)}</span>}
+            </button>
+          );
+        })}
         {d && <span style={{ ...sub, marginLeft: "auto" }}>{nd} dias ({ddmm(d.de)} a {ddmm(d.ate)}) × os {nd} anteriores</span>}
       </div>
 

@@ -4440,6 +4440,14 @@ SQL + rollback em `docs/anuncios-no-ar-marketplaces.sql` (migração `anuncios_n
   `anuncios_mudancas(..., p_mkt)`; `anuncio_no_ar_detalhe(p_shop, p_item, p_mkt)` (+ `teste` = contador da regra de parada: cliques e ROAS do
   ADS desde o dia em que o braço foi aplicado). Período 30 dias escala as regras da faixa (vende ≥ 1 un/dia; caindo ≥ R$ 500 × 30/7; ADS ≥ R$ 20 × 30/7).
   ~0,7–0,9 s cada (medido como usuário). Busca aceita ID do anúncio, MLB com ou sem "MLB", ASIN, SKU e nome.
+- **Filtro Simples / Kits (28/nov/2026, pedido do dono):** `anuncios_no_ar` ganhou `p_tipo` (`simples` | `kit` | `misto`, default null),
+  `tipo_prod` por linha e `por_tipo` (contagem dentro do marketplace/loja). Tipo = `produtos.tipo` dos SKUs das **variações**
+  (`shopee_anuncios_variacao`, `tiktok_produtos.seller_sku`; sem variações, o `sku` do anúncio): nenhum K = simples, todos K = kit,
+  os dois = misto. O SKU "pai" (tipo V) NÃO conta — contando, 294 anúncios viravam "misto" por engano. 28/nov: 1.063 simples · 1.003 kits
+  · 8 mistos (SKU sem cadastro = não-kit). Variações agregadas uma vez (CTEs `vs`/`tt`): por anúncio (lateral) a função ia de 0,65 s para
+  1,3 s. Migração `anuncios_no_ar_tipo` (troca de trechos da função no ar; drop + create por mudar a assinatura; mesmos grants), SQL +
+  rollback em `docs/anuncios-no-ar-tipo.sql`. Tela: botões "Simples" · "Kits" · "Simples + kit" com contagem, ao lado de "Mudou nos
+  últimos 7 dias"; parâmetro de URL `tk` (o `tipo` já é da visão Produtos). Não conferida com login.
 - **Tela** (`Acompanhamento.tsx`): seletor Todos · Shopee · Mercado Livre · Amazon · TikTok com ícone (`public/logos/*-icon.png`) e contagem,
   `?mk=` (sem valor = Todos, o padrão); ícone do marketplace em cada linha; Período 7/30 dias (`?dias=30`); Mudanças com o mesmo seletor,
   período 30/7 dias (`?per=7`) e, nas linhas de teste A/B, **Desfazer** (braço) ou **Tentar de novo** (o que falhou) — as mesmas chamadas do
