@@ -588,18 +588,13 @@ function PedidosIntegradosPage() {
       <div className="pm-ui gz-ui w-full flex flex-col gap-5 px-4 md:px-10 py-5" style={{ fontSize: 14 }}>
         {/* Visual "Gestão Ottz" (28/nov/2026): trilha + título + ações, busca grande, filtros em pílula,
             abas por canal com a contagem de pedidos, números em faixa, tabela densa direto no fundo. */}
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="gz-crumbs"><a href="/">início</a><span>›</span><span>vendas</span><span>›</span><b>pedidos integrados</b></div>
-            <div className="flex flex-wrap items-center gap-2">
-              <SyncStatusFooter area="pedidos_integrados" />
-              <button type="button" className="gz-btn gz-btn--text" onClick={refreshAll} disabled={loading}>
-                <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
-                atualizar
-              </button>
-            </div>
-          </div>
-          <h1 className="gz-title">Pedidos integrados</h1>
+        {/* trilha e título já estão no topo do app (Pedidos & Operação / Pedidos Integrados): aqui só o estado e a ação */}
+        <div className="flex flex-wrap items-center justify-end gap-2 -mb-2">
+          <SyncStatusFooter area="pedidos_integrados" />
+          <button type="button" className="gz-btn gz-btn--text" onClick={refreshAll} disabled={loading}>
+            <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
+            atualizar
+          </button>
         </div>
 
         {/* Busca + filtros (fixos ao rolar) */}

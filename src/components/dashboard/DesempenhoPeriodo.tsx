@@ -388,18 +388,7 @@ export function DesempenhoPeriodo(p: {
   return (
     <section className="pm-ui gz-ui" style={{ display: "flex", flexDirection: "column", gap: 16, color: "var(--pm-t)", fontSize: 14 }}>
       {/* cabeçalho da tela: trilha + ações, título; filtros de período em pílula (fixos ao rolar) */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div className="gz-crumbs"><Link to={"/" as never}>início</Link><span>›</span><b>painel</b></div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" onClick={p.onAtualizar} disabled={p.atualizando} className="gz-btn gz-btn--text">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={p.atualizando ? "animate-spin" : undefined} aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
-              atualizar tudo
-            </button>
-          </div>
-        </div>
-        <h1 className="gz-title">Painel</h1>
-      </div>
+      {/* trilha e título já estão no topo do app (Visão / Dashboard): aqui só filtros e ações */}
       <div style={{ position: "sticky", top: 69, zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px", padding: "8px 0", background: "var(--pm-bg)", borderBottom: "1px solid var(--pm-b)" }}>
         <div style={segGrupo}>
           {p.presets.map((x) => <button key={x.id} type="button" className="gz-chip" data-on={p.preset === x.id} onClick={() => { setHover(null); p.onPreset(x.id); }}>{x.nome.toLowerCase()}</button>)}
@@ -409,7 +398,11 @@ export function DesempenhoPeriodo(p: {
           {rotuloPeriodo(p.range.from, p.range.to)} <span style={{ color: "var(--pm-t3)" }}>comparado com</span> {p.comparado.replace(/^vs /, "")}
         </span>
         <div style={{ flex: 1 }} />
-        <span className="gz-nota" style={{ maxWidth: 460 }}>O período vale para o desempenho, menos o que tiver o selo “mês”. A posição da empresa, abaixo, é sempre de agora.</span>
+        <span className="gz-nota" style={{ maxWidth: 420 }}>O período vale para o desempenho, menos o que tiver o selo “mês”. A posição da empresa, abaixo, é sempre de agora.</span>
+        <button type="button" onClick={p.onAtualizar} disabled={p.atualizando} className="gz-btn gz-btn--text">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={p.atualizando ? "animate-spin" : undefined} aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
+          atualizar tudo
+        </button>
       </div>
 
       {p.erro && <Falhou msg={p.erro} onTentar={p.onAtualizar} />}
