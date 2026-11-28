@@ -397,6 +397,29 @@ function PedidosIntegradosPage() {
     },
   });
 
+  // Contagem de pedidos por canal para as abas da tabela (só filtro de empresa: o canal é o que a aba escolhe).
+  const abasCanalQuery = useQuery({
+    queryKey: ["pi-abas-canal", range.from, range.to, empresasKey],
+    queryFn: async () => {
+      let q = supabaseExternal
+        .from("view_kpi_pedidos_dia")
+        .select("canal,pedidos")
+        .gte("dia", range.from)
+        .lte("dia", range.to);
+      if (empresas.length) q = q.in("empresa", empresas);
+      const { data, error } = await q;
+      if (error) throw error;
+      const soma = new Map<string, number>();
+      for (const r of (data ?? []) as Array<{ canal: string | null; pedidos: number | null }>) {
+        if (!r.canal) continue;
+        soma.set(r.canal, (soma.get(r.canal) ?? 0) + Number(r.pedidos ?? 0));
+      }
+      const lista = [...soma.entries()].map(([canal, pedidos]) => ({ canal, pedidos })).sort((a, b) => b.pedidos - a.pedidos);
+      return { canais: lista, total: lista.reduce((s, x) => s + x.pedidos, 0) };
+    },
+  });
+  const abasCanal = abasCanalQuery.data ?? null;
+
   const prevKpiQuery = useQuery({
     queryKey: ["pi-kpi-dia-prev", prevFrom, prevTo, empresasKey, canaisKey],
     queryFn: async (): Promise<KpiDiaRow[]> => {
@@ -562,45 +585,54 @@ function PedidosIntegradosPage() {
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="w-full flex flex-col gap-[18px] px-6 md:px-8 py-6">
-        <SyncStatusFooter area="pedidos_integrados" />
+      <div className="pm-ui gz-ui w-full flex flex-col gap-5 px-4 md:px-10 py-5" style={{ fontSize: 14 }}>
+        {/* Visual "Gestão Ottz" (28/nov/2026): trilha + título + ações, busca grande, filtros em pílula,
+            abas por canal com a contagem de pedidos, números em faixa, tabela densa direto no fundo. */}
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="gz-crumbs"><a href="/">início</a><span>›</span><span>vendas</span><span>›</span><b>pedidos integrados</b></div>
+            <div className="flex flex-wrap items-center gap-2">
+              <SyncStatusFooter area="pedidos_integrados" />
+              <button type="button" className="gz-btn gz-btn--text" onClick={refreshAll} disabled={loading}>
+                <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
+                atualizar
+              </button>
+            </div>
+          </div>
+          <h1 className="gz-title">Pedidos integrados</h1>
+        </div>
 
-        {/* Filtros sticky */}
-        <div className="sticky top-0 z-10 -mx-6 px-6 py-3 bg-background/80 backdrop-blur border-b">
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Busca + filtros (fixos ao rolar) */}
+        <div className="sticky top-0 z-10 -mx-4 md:-mx-10 px-4 md:px-10 py-2" style={{ background: "var(--pm-bg)" }}>
+          <div className="gz-filtros flex flex-wrap items-center gap-2">
+            <label className="gz-search">
+              <Search className="h-4 w-4 shrink-0" style={{ color: "var(--pm-t3)" }} />
+              <input
+                value={searchDraft}
+                onChange={(e) => setSearchDraft(e.target.value)}
+                placeholder="Pesquise por pedido ou produto"
+                aria-label="Pesquisar pedidos"
+              />
+            </label>
             <DashboardPeriodFilter value={range} onChange={updatePeriod} />
 
             <EmpresaFilter value={empresas} options={empresasOptions} onChange={updateEmpresas} />
             <CanalFilter value={canais} options={canaisOptions} onChange={updateCanais} />
             <StatusFilter value={statuses} onChange={updateStatuses} marketplaces={selectedMarketplaces} />
             <ModoFilter value={modos} onChange={updateModos} marketplaces={selectedMarketplaces} />
+            <CoberturaSegment value={cobertura} onChange={updateCobertura} />
+            <ColunasMenu value={colunas} onChange={setColunas} />
             {(empresas.length > 0 || canais.length > 0 || modos.length > 0) && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-9 px-2 text-xs text-muted-foreground"
+              <button
+                type="button"
+                className="gz-chip gz-chip--ghost"
                 onClick={() => {
                   updateSearch({ empresas: [], canais: [], modos: [], pagina: 1 });
                 }}
               >
-                Limpar filtros
-              </Button>
+                <span aria-hidden="true">⊖</span> limpar filtros
+              </button>
             )}
-            <CoberturaSegment value={cobertura} onChange={updateCobertura} />
-            <ColunasMenu value={colunas} onChange={setColunas} />
-
-            <div className="relative ml-auto w-full max-w-xs">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                value={searchDraft}
-                onChange={(e) => setSearchDraft(e.target.value)}
-                placeholder="Buscar por pedido ou produto..."
-                className="pl-8 h-9 bg-card"
-              />
-            </div>
-            <Button variant="outline" size="sm" className="h-9" onClick={refreshAll} disabled={loading}>
-              Atualizar
-            </Button>
           </div>
 
 
@@ -656,7 +688,7 @@ function PedidosIntegradosPage() {
         )}
 
         {/* KPIs — comparação mês a mês quando o período é um mês (periodoAnterior) */}
-        <section className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-[14px]">
+        <section className="gz-kpis">
           <KpiCard
             label="Receita Total"
             value={formatBRL(kpis.receita)}
@@ -716,10 +748,10 @@ function PedidosIntegradosPage() {
 
 
         {/* Charts */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <Card className="p-4">
-            <h3 className="text-sm font-semibold mb-1">Margem ao longo do tempo</h3>
-            <p className="text-xs text-muted-foreground mb-3">
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-8 pt-5 border-t border-border">
+          <div className="gz-secao">
+            <h2 className="gz-h2">Margem ao longo do tempo</h2>
+            <p className="gz-nota" style={{ margin: 0 }}>
               Receita (barra) × Margem (linha) por dia
             </p>
             <div className="h-64">
@@ -750,11 +782,11 @@ function PedidosIntegradosPage() {
                 </ResponsiveContainer>
               )}
             </div>
-          </Card>
+          </div>
 
-          <Card className="p-4">
-            <h3 className="text-sm font-semibold mb-1">Distribuição por marketplace</h3>
-            <p className="text-xs text-muted-foreground mb-3">Receita por canal</p>
+          <div className="gz-secao">
+            <h2 className="gz-h2">Distribuição por marketplace</h2>
+            <p className="gz-nota" style={{ margin: 0 }}>Receita por canal</p>
             <div className="h-64">
               {loading ? (
                 <Skeleton className="h-full w-full" />
@@ -787,7 +819,7 @@ function PedidosIntegradosPage() {
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 justify-center text-[11px]">
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 justify-center text-[12.5px]">
                     {marketplaceShare.map((s) => (
                       <span key={s.name} className="inline-flex items-center gap-1.5">
                         <MarketplaceDot canal={s.name} marketplace={s.marketplace} size={8} />
@@ -798,40 +830,73 @@ function PedidosIntegradosPage() {
                 </div>
               )}
             </div>
-          </Card>
+          </div>
         </section>
 
 
         {/* Tabela */}
-        <Card className="overflow-hidden p-0">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-border">
-            <h3 className="text-[14.5px] font-semibold tracking-[-0.015em]">
-              Pedidos{" "}
-              <span className="text-muted-foreground font-normal">({formatNumber(totalRows)})</span>
-            </h3>
+        <div className="gz-secao pt-5 border-t border-border">
+          <h2 className="gz-h2">
+            Pedidos{" "}
+            <span className="font-normal" style={{ color: "var(--pm-t3)" }}>({formatNumber(totalRows)})</span>
+          </h2>
+
+          {/* Abas por canal com a contagem de pedidos do período (todas as situações; o clique filtra o canal) */}
+          <div className="gz-tabs" role="tablist" aria-label="Canal">
+            <button
+              type="button"
+              role="tab"
+              className="gz-tab"
+              data-on={canais.length === 0}
+              aria-selected={canais.length === 0}
+              onClick={() => updateCanais([])}
+            >
+              todos
+              <small>{abasCanal ? formatNumber(abasCanal.total) : "…"}</small>
+            </button>
+            {(abasCanal?.canais ?? []).map((c) => {
+              const on = canais.length === 1 && canais[0] === c.canal;
+              return (
+                <button
+                  key={c.canal}
+                  type="button"
+                  role="tab"
+                  className="gz-tab"
+                  data-on={on}
+                  aria-selected={on}
+                  onClick={() => updateCanais(on ? [] : [c.canal])}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <MarketplaceDot canal={c.canal} size={8} />
+                    {c.canal}
+                  </span>
+                  <small>{formatNumber(c.pedidos)}</small>
+                </button>
+              );
+            })}
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-muted/40 text-[11px] uppercase tracking-wide text-muted-foreground">
+              <thead className="text-[13px] text-muted-foreground border-b border-border">
                 <tr>
-                  <th className="w-10 px-3 py-3" />
-                  <th className="text-left font-semibold px-3 py-3">Produto</th>
-                  {visiveis.has("pedido") && <th className="text-left font-semibold px-3 py-3">Pedido</th>}
+                  <th className="w-10 px-2.5 py-2.5" />
+                  <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Produto</th>
+                  {visiveis.has("pedido") && <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Pedido</th>}
                   {visiveis.has("data") && <Th label="Data" k="data_pedido" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} />}
-                  {visiveis.has("empresa") && <th className="text-left font-semibold px-3 py-3">Empresa</th>}
-                  {visiveis.has("canal") && <th className="text-left font-semibold px-3 py-3">Canal</th>}
-                  {visiveis.has("modo") && <th className="text-left font-semibold px-3 py-3">Envio</th>}
-                  {visiveis.has("uf") && <th className="text-left font-semibold px-3 py-3">UF</th>}
-                  {visiveis.has("itens") && <th className="text-right font-semibold px-3 py-3">Itens</th>}
+                  {visiveis.has("empresa") && <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Empresa</th>}
+                  {visiveis.has("canal") && <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Canal</th>}
+                  {visiveis.has("modo") && <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Envio</th>}
+                  {visiveis.has("uf") && <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">UF</th>}
+                  {visiveis.has("itens") && <th className="text-right font-medium px-2.5 py-2.5 whitespace-nowrap">Itens</th>}
                   {visiveis.has("receita") && <Th label="Receita" k="venda" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} align="right" />}
                   {visiveis.has("cmv") && <Th label="CMV" k="custo_prod" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} align="right" />}
                   {visiveis.has("comissao") && <Th label="Comissões" k="comissao_total" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} align="right" />}
                   {visiveis.has("imposto") && <Th label="Imposto" k="imposto" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} align="right" />}
-                  {visiveis.has("recebido") && <th className="text-right font-semibold px-3 py-3">Recebido</th>}
+                  {visiveis.has("recebido") && <th className="text-right font-medium px-2.5 py-2.5 whitespace-nowrap">Recebido</th>}
                   {visiveis.has("margem") && <Th label="Margem" k="margem" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} align="right" />}
                   {visiveis.has("mc") && <Th label="MC%" k="mc_pct" sortKey={sortKey} sortDir={sortDir} onClick={toggleSort} align="right" />}
-                  <th className="text-left font-semibold px-3 py-3">Status</th>
+                  <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -868,22 +933,34 @@ function PedidosIntegradosPage() {
             </table>
           </div>
 
-          {!loading && totalRows > PAGE_SIZE && (
-            <div className="flex items-center justify-between px-5 py-3 border-t border-border text-sm">
-              <span className="text-muted-foreground">
-                Página {page} de {totalPages} · {formatNumber(totalRows)} pedidos
-              </span>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => goToPage(page - 1)}>
-                  Anterior
-                </Button>
-                <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => goToPage(page + 1)}>
-                  Próxima
-                </Button>
+          {!loading && totalRows > 0 && (
+            <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-4 px-2 py-3 border-t border-border" style={{ background: "var(--pm-bg)" }}>
+              <nav className="gz-pager" aria-label="Páginas">
+                <button type="button" disabled={page <= 1} onClick={() => goToPage(page - 1)} aria-label="Página anterior">‹</button>
+                {paginasVisiveis(page, totalPages).map((n, i) =>
+                  n === null ? (
+                    <span key={`g${i}`} style={{ color: "var(--pm-t3)", padding: "0 4px" }}>…</span>
+                  ) : (
+                    <button key={n} type="button" data-on={n === page} aria-current={n === page ? "page" : undefined} onClick={() => goToPage(n)}>
+                      {String(n).padStart(2, "0")}
+                    </button>
+                  ),
+                )}
+                <button type="button" disabled={page >= totalPages} onClick={() => goToPage(page + 1)} aria-label="Próxima página">›</button>
+              </nav>
+              <div className="flex gap-8 ml-auto">
+                <div>
+                  <b className="block text-[15px] font-semibold tabular-nums" style={{ color: "var(--pm-t)" }}>{formatNumber(totalRows)}</b>
+                  <span className="text-[12px] font-medium" style={{ color: "var(--pm-t3)" }}>pedidos na lista</span>
+                </div>
+                <div>
+                  <b className="block text-[15px] font-semibold tabular-nums" style={{ color: "var(--pm-t)" }}>{page} de {totalPages}</b>
+                  <span className="text-[12px] font-medium" style={{ color: "var(--pm-t3)" }}>página ({PAGE_SIZE} por página)</span>
+                </div>
               </div>
             </div>
           )}
-        </Card>
+        </div>
       </div>
     </TooltipProvider>
   );
@@ -1200,20 +1277,20 @@ function KpiCard({
   const isGood = invertColor ? negative : positive;
   const isBad = invertColor ? positive : negative;
   return (
-    <Card className="p-4 flex flex-col gap-1.5">
-      <span className="text-[11.5px] font-semibold text-muted-foreground">{label}</span>
+    <div className="gz-kpi">
+      <span className="text-[13px] text-muted-foreground">{label}</span>
       {loading ? (
-        <Skeleton className="h-6 w-24" />
+        <Skeleton className="h-7 w-28" />
       ) : (
-        <span className={cn("text-[21px] font-semibold tracking-[-0.03em] tabular-nums leading-none", valueClassName)}>
+        <span className={cn("text-[24px] leading-[30px] font-semibold tracking-[-0.01em] tabular-nums", valueClassName)}>
           {value}
         </span>
       )}
-      <div className="flex items-center gap-2 min-h-[16px]">
+      <div className="flex items-center gap-2 min-h-[18px]">
         {delta != null && Number.isFinite(delta) ? (
           <span
             className={cn(
-              "text-[11px] font-medium font-mono",
+              "text-[13px] font-semibold",
               isGood && "text-emerald-600 dark:text-emerald-400",
               isBad && "text-red-600 dark:text-red-400",
               !isGood && !isBad && "text-muted-foreground",
@@ -1223,12 +1300,12 @@ function KpiCard({
             {comparado && <span className="ml-1 font-normal text-muted-foreground">vs {comparado}</span>}
           </span>
         ) : !badge ? (
-          <span className="text-[11px] text-muted-foreground">vs. {comparado ?? "anterior"}</span>
+          <span className="text-[13px] text-muted-foreground">vs. {comparado ?? "anterior"}</span>
         ) : null}
         {badge && (
           <span
             className={cn(
-              "text-[10px] font-semibold px-1.5 py-0.5 rounded-full",
+              "text-[12px] font-semibold px-2 py-0.5 rounded-full",
               badge.tone === "ok" && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
               badge.tone === "warn" && "bg-amber-500/15 text-amber-700 dark:text-amber-300",
               badge.tone === "bad" && "bg-red-500/15 text-red-700 dark:text-red-300",
@@ -1238,7 +1315,7 @@ function KpiCard({
           </span>
         )}
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -1259,7 +1336,7 @@ function Th({
 }) {
   const active = sortKey === k;
   return (
-    <th className={cn("font-semibold px-3 py-3", align === "right" ? "text-right" : "text-left")}>
+    <th className={cn("font-medium px-2.5 py-2.5 whitespace-nowrap", align === "right" ? "text-right" : "text-left")}>
       <button
         onClick={() => onClick(k)}
         className={cn(
@@ -1840,22 +1917,22 @@ function EmpresaSubResumo({ groups, loading }: { groups: EmpresaResumo[]; loadin
   if (loading || groups.length === 0) return null;
 
   return (
-    <Card className="p-4">
-      <h3 className="text-sm font-semibold mb-3">Resumo por empresa</h3>
+    <div className="gz-secao">
+      <h2 className="gz-h2">Resumo por empresa</h2>
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-xs text-muted-foreground">
+        <table className="gz-table">
+          <thead>
             <tr>
-              <th className="text-left font-medium py-1.5">Empresa</th>
-              <th className="text-right font-medium">Receita</th>
-              <th className="text-right font-medium">Margem</th>
-              <th className="text-right font-medium">MC%</th>
+              <th>Empresa</th>
+              <th className="r">Receita</th>
+              <th className="r">Margem</th>
+              <th className="r">MC%</th>
             </tr>
           </thead>
           <tbody>
             {groups.map((g) => (
-              <tr key={g.empresa} className="border-t border-border/50">
-                <td className="py-1.5 font-medium">{g.empresa}</td>
+              <tr key={g.empresa}>
+                <td className="font-medium">{g.empresa}</td>
                 <td className="text-right tabular-nums">{formatBRL(g.receita)}</td>
                 <td
                   className={cn(
@@ -1873,7 +1950,7 @@ function EmpresaSubResumo({ groups, loading }: { groups: EmpresaResumo[]; loadin
           </tbody>
         </table>
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -1882,6 +1959,20 @@ function EmpresaSubResumo({ groups, loading }: { groups: EmpresaResumo[]; loadin
 // Helpers
 
 const DONUT_COLORS = ["var(--color-primary)", "hsl(25 95% 55%)", "hsl(280 70% 60%)", "hsl(160 70% 45%)"];
+
+/** Páginas mostradas no rodapé: 1, as vizinhas da atual e a última; null = reticências. */
+function paginasVisiveis(atual: number, total: number): Array<number | null> {
+  const set = new Set<number>([1, total, atual - 1, atual, atual + 1]);
+  if (atual <= 3) [2, 3, 4].forEach((n) => set.add(n));
+  if (atual >= total - 2) [total - 3, total - 2, total - 1].forEach((n) => set.add(n));
+  const ns = [...set].filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+  const out: Array<number | null> = [];
+  ns.forEach((n, i) => {
+    if (i > 0 && n - ns[i - 1] > 1) out.push(null);
+    out.push(n);
+  });
+  return out;
+}
 
 function aggregateKpiDia(rows: KpiDiaRow[]) {
   let receita = 0, custo = 0, margem = 0, pedidos = 0, itens = 0, semCmv = 0;

@@ -48,10 +48,11 @@ const MONO = "pm-mono";
 
 
 // ---------------------------------------------------------------- peças visuais
-const cartao: CSSProperties = { background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-sh)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 6, minHeight: 150, minWidth: 0 };
-const valorGrande: CSSProperties = { fontSize: 26, fontWeight: 600, letterSpacing: "-0.02em" };
-const selo: CSSProperties = { fontSize: 10, padding: "1px 5px", borderRadius: 4, border: "1px solid var(--pm-bs)", color: "var(--pm-t2)", whiteSpace: "nowrap" };
-const linkSt: CSSProperties = { marginTop: "auto", fontSize: 12, fontWeight: 500, textDecoration: "none", color: "var(--pm-at)" };
+// Visual "Gestão Ottz" (28/nov/2026): células planas numa faixa com linhas, sem cartão.
+const cartao: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, minHeight: 140, minWidth: 0, padding: "14px 18px 14px 0" };
+const valorGrande: CSSProperties = { fontSize: 24, lineHeight: "30px", fontWeight: 600, letterSpacing: "-0.01em" };
+const selo: CSSProperties = { fontSize: 11, padding: "1px 7px", borderRadius: 999, border: "1px solid var(--pm-bc)", color: "var(--pm-t2)", whiteSpace: "nowrap" };
+const linkSt: CSSProperties = { marginTop: "auto", fontSize: 13.5, fontWeight: 500, textDecoration: "none", color: "var(--pm-at)" };
 
 function Esqueleto() {
   return (
@@ -68,14 +69,14 @@ function ErroBloco({ titulo, msg, onTentar }: { titulo: string; msg: string; onT
       <b style={{ fontWeight: 600 }}>{titulo}</b>
       <span style={{ color: "var(--pm-t2)", fontSize: 12, wordBreak: "break-word" }}>{msg}. O resto da página segue normal.</span>
       <button type="button" onClick={onTentar}
-        style={{ alignSelf: "flex-start", height: 26, padding: "0 10px", borderRadius: 7, border: "1px solid var(--pm-r)", background: "var(--pm-s)", color: "var(--pm-r)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>Tentar de novo</button>
+        className="gz-btn gz-btn--outline" style={{ alignSelf: "flex-start", height: 28 }}>tentar de novo</button>
     </div>
   );
 }
 function Cabeca({ titulo, quando }: { titulo: string; quando?: { txt: string; velho: boolean } | null }) {
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-      <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--pm-t2)" }}>{titulo}</span>
+      <span style={{ fontSize: 13, fontWeight: 400, color: "var(--pm-t3)" }}>{titulo}</span>
       {quando && <span style={{ fontSize: 11, color: quando.velho ? "var(--pm-am)" : "var(--pm-t3)", fontWeight: quando.velho ? 600 : 400, whiteSpace: "nowrap" }}>{quando.txt}</span>}
     </div>
   );
@@ -148,6 +149,7 @@ function contexto(c: ItemDecisao): { n: string; ctx: string; link: string } {
   }
 }
 const SEV: Record<string, string> = { r: "var(--pm-r)", a: "var(--pm-am)", n: "var(--pm-t2)" };
+const SEV_NOME: Record<string, string> = { r: "urgente", a: "atenção", n: "conferir" };
 
 // ---------------------------------------------------------------- componente
 export function PosicaoEmpresa({ tick = 0 }: { tick?: number }) {
@@ -180,14 +182,14 @@ export function PosicaoEmpresa({ tick = 0 }: { tick?: number }) {
   const carregandoFaixa = decQ.isLoading;
 
   return (
-    <section className="pm-ui" style={{ display: "flex", flexDirection: "column", gap: 12, padding: 14, borderRadius: 18, background: "var(--pm-s2)", border: "1px solid var(--pm-b)", color: "var(--pm-t)", fontSize: 13 }}>
+    <section className="pm-ui gz-ui" style={{ display: "flex", flexDirection: "column", gap: 14, paddingTop: 20, borderTop: "1px solid var(--pm-b)", color: "var(--pm-t)", fontSize: 14 }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "6px 12px" }}>
         <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>Posição da empresa</h2>
         <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 7px", borderRadius: 5, background: "var(--pm-s)", border: "1px solid var(--pm-b)", color: "var(--pm-t2)" }}>AGORA</span>
         <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>retrato de agora · não muda com o filtro de período</span>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,228px),1fr))", gap: 10 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,228px),1fr))", borderTop: "1px solid var(--pm-b)", borderBottom: "1px solid var(--pm-b)" }}>
         {/* Caixa disponível */}
         <div style={cartao}>
           <Cabeca titulo="Caixa disponível" quando={caixa.ok ? idade(caixa.ok.atualizado_em) : null} />
@@ -281,9 +283,9 @@ export function PosicaoEmpresa({ tick = 0 }: { tick?: number }) {
       </div>
 
       {/* Capital de giro */}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", padding: "9px 14px", borderRadius: 12, background: "var(--pm-s)", border: "1px solid var(--pm-b)" }}>
-        <span style={{ fontSize: 12.5, fontWeight: 600 }}>Capital de giro</span>
-        <span className={MONO} style={{ fontSize: 12.5, color: "var(--pm-t2)", display: "flex", flexWrap: "wrap", gap: "4px 8px", alignItems: "baseline" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", padding: "2px 0 14px", borderBottom: "1px solid var(--pm-b)" }}>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>Capital de giro</span>
+        <span className={MONO} style={{ fontSize: 14, color: "var(--pm-t2)", display: "flex", flexWrap: "wrap", gap: "4px 8px", alignItems: "baseline" }}>
           <span style={{ color: "var(--pm-t)", fontWeight: 600 }}>≈ {L(giro)}</span>
           <span style={{ color: "var(--pm-t3)" }}>=</span>
           {partes.map((x, i) => (
@@ -299,9 +301,9 @@ export function PosicaoEmpresa({ tick = 0 }: { tick?: number }) {
       </div>
 
       {/* Fluxo de caixa · próximos 30 dias */}
-      <div style={{ ...cartao, minHeight: 0, gap: 8 }}>
+      <div style={{ ...cartao, minHeight: 0, gap: 10, padding: 0 }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "6px 14px" }}>
-          <span style={{ fontSize: 12.5, fontWeight: 600 }}>Fluxo de caixa · próximos 30 dias</span>
+          <span style={{ fontSize: 16, fontWeight: 600 }}>Fluxo de caixa · próximos 30 dias</span>
           <span style={selo}>projetado</span>
           {fluxo.ok && <span style={{ fontSize: 11, color: idade(fluxo.ok.atualizado_em).velho ? "var(--pm-am)" : "var(--pm-t3)" }}>{idade(fluxo.ok.atualizado_em).txt}</span>}
           <div style={{ flex: 1 }} />
@@ -338,10 +340,10 @@ export function PosicaoEmpresa({ tick = 0 }: { tick?: number }) {
       </div>
 
       {/* Pede decisão */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 6 }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "6px 12px" }}>
-          <span style={{ fontSize: 13, fontWeight: 600 }}>Pede decisão</span>
-          <span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>
+          <span style={{ fontSize: 16, fontWeight: 600 }}>Pede decisão</span>
+          <span className="gz-nota">
             por gravidade · vermelho perde dinheiro agora, âmbar perde se ninguém agir{decQ.data ? ` · ${idade(decQ.data.gerado_em).txt}` : ""}
           </span>
         </div>
@@ -365,24 +367,32 @@ export function PosicaoEmpresa({ tick = 0 }: { tick?: number }) {
               <span style={{ color: "var(--pm-t3)" }}>Nenhuma conta atrasada, caixa positivo nos 30 dias, meta e ADS dentro do esperado.</span>
             </div>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,150px),1fr))", gap: 8 }}>
-              {itens.map((c) => {
-                const t = contexto(c);
-                const cor = SEV[c.sev] ?? SEV.n;
-                return (
-                  <Link key={c.id} to={c.link as never} className="hover:border-[var(--pm-a)]"
-                    style={{ textAlign: "left", textDecoration: "none", color: "inherit", display: "flex", flexDirection: "column", gap: 3, padding: "10px 12px", borderRadius: 12, border: "1px solid var(--pm-b)", background: "var(--pm-s)", boxShadow: "var(--pm-sh)" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <i style={{ width: 7, height: 7, borderRadius: "50%", background: cor, flex: "none" }} />
-                      <span className={MONO} style={{ fontSize: 17, fontWeight: 600, letterSpacing: "-0.02em", color: cor, whiteSpace: "nowrap" }}>{t.n}</span>
-                      {c.estimado && <span style={selo}>estimado</span>}
-                    </div>
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--pm-t)" }}>{c.label}</span>
-                    <span style={{ fontSize: 11.5, color: "var(--pm-t2)", textWrap: "pretty" }}>{t.ctx}</span>
-                    <span style={{ fontSize: 11.5, color: "var(--pm-at)", fontWeight: 500, marginTop: "auto" }}>{t.link} →</span>
-                  </Link>
-                );
-              })}
+            <div style={{ overflowX: "auto" }}>
+              <table className="gz-table" style={{ minWidth: 640 }}>
+                <thead>
+                  <tr><th style={{ width: 130 }}>Situação</th><th>O que é</th><th className="r">Valor</th><th>Detalhe</th><th /></tr>
+                </thead>
+                <tbody>
+                  {itens.map((c) => {
+                    const t = contexto(c);
+                    const cor = SEV[c.sev] ?? SEV.n;
+                    return (
+                      <tr key={c.id}>
+                        <td><span className="gz-status"><i style={{ background: cor }} />{SEV_NOME[c.sev] ?? SEV_NOME.n}</span></td>
+                        <td style={{ fontWeight: 500 }}>{c.label}</td>
+                        <td className="r" style={{ whiteSpace: "nowrap" }}>
+                          <span className={MONO} style={{ fontWeight: 600, color: cor }}>{t.n}</span>
+                          {c.estimado && <span style={{ ...selo, marginLeft: 6 }}>estimado</span>}
+                        </td>
+                        <td style={{ color: "var(--pm-t2)", textWrap: "pretty" }}>{t.ctx}</td>
+                        <td className="r" style={{ whiteSpace: "nowrap" }}>
+                          <Link to={c.link as never} className="gz-link" style={{ fontSize: 13.5 }}>{t.link.toLowerCase()} →</Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         {decQ.data && decQ.data.erros.length > 0 && (

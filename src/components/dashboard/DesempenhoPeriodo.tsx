@@ -96,21 +96,18 @@ function diasDoPeriodo(from: string, to: string): string[] {
 }
 
 // ---------------------------------------------------------------- peças visuais
-const cartao: CSSProperties = { background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-sh)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10, minWidth: 0 };
-const selo: CSSProperties = { fontSize: 10, padding: "1px 5px", borderRadius: 4, border: "1px solid var(--pm-bs)", color: "var(--pm-t2)", whiteSpace: "nowrap" };
-const seloMes: CSSProperties = { fontSize: 10, fontWeight: 600, padding: "1px 6px", borderRadius: 4, background: "var(--pm-s2)", color: "var(--pm-t2)", whiteSpace: "nowrap" };
-const link: CSSProperties = { fontSize: 12, fontWeight: 500, textDecoration: "none", color: "var(--pm-at)" };
-const seg = (on: boolean): CSSProperties => ({
-  border: 0, cursor: "pointer", padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: on ? 600 : 500,
-  background: on ? "var(--pm-s)" : "transparent", color: on ? "var(--pm-t)" : "var(--pm-t2)", boxShadow: on ? "var(--pm-sh)" : "none",
-});
-const segGrupo: CSSProperties = { display: "flex", gap: 2, padding: 2, background: "var(--pm-s2)", borderRadius: 8, flexWrap: "wrap" };
+// Visual "Gestão Ottz" (28/nov/2026): seções planas direto no fundo, separadas por uma linha, no lugar de cartões.
+const cartao: CSSProperties = { display: "flex", flexDirection: "column", gap: 12, minWidth: 0, paddingTop: 20, borderTop: "1px solid var(--pm-b)" };
+const selo: CSSProperties = { fontSize: 11, padding: "1px 7px", borderRadius: 999, border: "1px solid var(--pm-bc)", color: "var(--pm-t2)", whiteSpace: "nowrap" };
+const seloMes: CSSProperties = { fontSize: 11, fontWeight: 600, padding: "1px 8px", borderRadius: 999, background: "var(--pm-s2)", color: "var(--pm-t2)", whiteSpace: "nowrap" };
+const link: CSSProperties = { fontSize: 13.5, fontWeight: 500, textDecoration: "none", color: "var(--pm-at)" };
+const segGrupo: CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" };
 
 function Titulo({ children, quando, extra }: { children: ReactNode; quando?: string | null; extra?: ReactNode }) {
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "6px 14px" }}>
-      <span style={{ fontSize: 13, fontWeight: 600 }}>{children}</span>
-      {quando && <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>{quando}</span>}
+      <h2 className="gz-h2">{children}</h2>
+      {quando && <span className="gz-nota">{quando}</span>}
       {extra}
     </div>
   );
@@ -120,10 +117,10 @@ function Bloco({ h }: { h: number }) {
 }
 function Falhou({ msg, onTentar }: { msg: string; onTentar: () => void }) {
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "8px 10px", borderRadius: 10, background: "var(--pm-rs)", color: "var(--pm-r)", fontSize: 12.5 }}>
-      <b style={{ fontWeight: 600 }}>Não deu para ler agora.</b>
-      <span style={{ color: "var(--pm-t2)", fontSize: 12, wordBreak: "break-word" }}>{msg}</span>
-      <button type="button" onClick={onTentar} style={{ height: 24, padding: "0 9px", borderRadius: 7, border: "1px solid var(--pm-r)", background: "var(--pm-s)", color: "var(--pm-r)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>Tentar de novo</button>
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, padding: "8px 12px", borderRadius: 6, background: "var(--pm-rs)", color: "var(--pm-t)", fontSize: 14 }}>
+      <b style={{ fontWeight: 600, color: "var(--pm-r)" }}>Não deu para ler agora.</b>
+      <span style={{ color: "var(--pm-t2)", fontSize: 13, wordBreak: "break-word" }}>{msg}</span>
+      <button type="button" onClick={onTentar} className="gz-btn gz-btn--outline" style={{ marginLeft: "auto", height: 28 }}>tentar de novo</button>
     </div>
   );
 }
@@ -138,21 +135,21 @@ interface CartaoKpi {
 }
 function Kpi({ k, carregando }: { k: CartaoKpi; carregando: boolean }) {
   return (
-    <div style={{ ...cartao, gap: 5, minHeight: 118 }}>
+    <div className="gz-kpi" style={{ minHeight: 118 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--pm-t2)", flex: 1 }}>{k.label}</span>
+        <span style={{ fontSize: 13, fontWeight: 400, color: "var(--pm-t3)", flex: 1 }}>{k.label}</span>
         {k.mes && <span style={seloMes}>mês</span>}
       </div>
       {carregando ? (
         <>
-          <div style={{ width: "60%", height: 22, borderRadius: 7, background: "var(--pm-sk)" }} />
+          <div style={{ width: "60%", height: 24, borderRadius: 6, background: "var(--pm-sk)" }} />
           <div style={{ width: "90%", height: 24, borderRadius: 6, background: "var(--pm-sk)" }} />
         </>
       ) : (
         <>
           <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-            <span className={MONO} style={{ fontSize: 21, fontWeight: 600, letterSpacing: "-0.02em", color: k.valCor ?? "var(--pm-t)" }}>{k.v}</span>
-            {k.d && <span className={MONO} style={{ fontSize: 12, fontWeight: 600, color: k.dCor ?? "var(--pm-t3)" }}>{k.d}</span>}
+            <span className={MONO} style={{ fontSize: 24, lineHeight: "30px", fontWeight: 600, letterSpacing: "-0.01em", color: k.valCor ?? "var(--pm-t)" }}>{k.v}</span>
+            {k.d && <span className={MONO} style={{ fontSize: 13, fontWeight: 600, color: k.dCor ?? "var(--pm-t3)" }}>{k.d}</span>}
           </div>
           {k.pts ? (
             <svg viewBox="0 0 100 24" preserveAspectRatio="none" width="100%" height="24" style={{ display: "block" }}>
@@ -165,7 +162,7 @@ function Kpi({ k, carregando }: { k: CartaoKpi; carregando: boolean }) {
               <i style={{ position: "absolute", left: `${Math.min(100, k.barra.alvo)}%`, top: -3, bottom: -3, width: 2, background: "var(--pm-t)" }} />
             </div>
           ) : <div style={{ height: 24 }} />}
-          <span style={{ fontSize: 11.5, color: "var(--pm-t2)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 12.5, color: "var(--pm-t3)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             {k.sub}{k.est && <span style={selo}>estimado</span>}
           </span>
         </>
@@ -183,7 +180,10 @@ function Personalizado({ ativo, custom, onCustom }: { ativo: boolean; custom: { 
   return (
     <DropdownMenu open={aberto} onOpenChange={setAberto}>
       <DropdownMenuTrigger asChild>
-        <button type="button" style={seg(ativo)}>{ativo && custom ? `${ddmm(custom.from)}–${ddmm(custom.to)}` : "Personalizado"}</button>
+        <button type="button" className="gz-chip" data-on={ativo}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4" /></svg>
+          {ativo && custom ? `${ddmm(custom.from)} a ${ddmm(custom.to)}` : "personalizado"}
+        </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="pm-ui w-64" style={{ background: "var(--pm-s)", color: "var(--pm-t)" }}>
         <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -342,7 +342,7 @@ export function DesempenhoPeriodo(p: {
               </Link>
             );
           })}
-          <div style={{ padding: "8px 14px 12px", borderTop: "1px solid var(--pm-b)" }}><IrPara to="/relatorios">Abrir relatórios</IrPara></div>
+          <div style={{ padding: "10px 8px 14px", borderTop: "1px solid var(--pm-b)" }}><IrPara to="/relatorios">Abrir relatórios</IrPara></div>
         </>
       ),
     },
@@ -359,7 +359,7 @@ export function DesempenhoPeriodo(p: {
       key: "acos", titulo: "ACOS mês a mês", selo: "12 meses",
       resumo: acosMeses.length ? `traço = meta de cada mês · ${acosMeses.filter((x) => x.meta_acos != null && Number(x.acos_realizado ?? 0) > Number(x.meta_acos)).length} acima da meta` : "sem histórico",
       corpo: (
-        <div style={{ display: "flex", alignItems: "stretch", gap: 6, height: 150, padding: "12px 14px", borderTop: "1px solid var(--pm-b)" }}>
+        <div style={{ display: "flex", alignItems: "stretch", gap: 6, height: 150, padding: "12px 0", borderTop: "1px solid var(--pm-b)" }}>
           {acosMeses.map((x) => {
             const v = Number(x.acos_realizado ?? 0), mt = x.meta_acos != null ? Number(x.meta_acos) : null;
             const acima = mt != null && v > mt;
@@ -386,30 +386,37 @@ export function DesempenhoPeriodo(p: {
   const nomeAds = (c: string) => c.replace("Mercado Livre", "ML").replace(/\s*\((ACZ|SVL)[^)]*\)/, " $1");
 
   return (
-    <section className="pm-ui" style={{ display: "flex", flexDirection: "column", gap: 12, color: "var(--pm-t)", fontSize: 13 }}>
-      {/* cabeçalho fixo com o período */}
-      <div style={{ position: "sticky", top: 69, zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px", padding: "10px 14px", borderRadius: 14, background: "var(--pm-s)", border: "1px solid var(--pm-b)", boxShadow: "var(--pm-sh)" }}>
-        <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>Desempenho do período</h2>
+    <section className="pm-ui gz-ui" style={{ display: "flex", flexDirection: "column", gap: 16, color: "var(--pm-t)", fontSize: 14 }}>
+      {/* cabeçalho da tela: trilha + ações, título; filtros de período em pílula (fixos ao rolar) */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div className="gz-crumbs"><Link to={"/" as never}>início</Link><span>›</span><b>painel</b></div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" onClick={p.onAtualizar} disabled={p.atualizando} className="gz-btn gz-btn--text">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={p.atualizando ? "animate-spin" : undefined} aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
+              atualizar tudo
+            </button>
+          </div>
+        </div>
+        <h1 className="gz-title">Painel</h1>
+      </div>
+      <div style={{ position: "sticky", top: 69, zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px", padding: "8px 0", background: "var(--pm-bg)", borderBottom: "1px solid var(--pm-b)" }}>
         <div style={segGrupo}>
-          {p.presets.map((x) => <button key={x.id} type="button" style={seg(p.preset === x.id)} onClick={() => { setHover(null); p.onPreset(x.id); }}>{x.nome}</button>)}
+          {p.presets.map((x) => <button key={x.id} type="button" className="gz-chip" data-on={p.preset === x.id} onClick={() => { setHover(null); p.onPreset(x.id); }}>{x.nome.toLowerCase()}</button>)}
           <Personalizado ativo={p.preset === "custom"} custom={p.custom} onCustom={p.onCustom} />
         </div>
-        <span className={MONO} style={{ fontSize: 12, color: "var(--pm-t2)" }}>
-          {rotuloPeriodo(p.range.from, p.range.to)} × {p.comparado.replace(/^vs /, "")}
+        <span className={MONO} style={{ fontSize: 13.5, color: "var(--pm-t2)" }}>
+          {rotuloPeriodo(p.range.from, p.range.to)} <span style={{ color: "var(--pm-t3)" }}>comparado com</span> {p.comparado.replace(/^vs /, "")}
         </span>
         <div style={{ flex: 1 }} />
-        <span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>O período vale só para este bloco, menos o que tiver o selo “mês”. A posição da empresa, abaixo, é sempre de agora.</span>
-        <button type="button" onClick={p.onAtualizar} disabled={p.atualizando}
-          style={{ display: "flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", borderRadius: 8, border: "1px solid var(--pm-b)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12, color: "var(--pm-t2)" }}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={p.atualizando ? "animate-spin" : undefined}><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
-          Atualizar tudo
-        </button>
+        <span className="gz-nota" style={{ maxWidth: 460 }}>O período vale para o desempenho, menos o que tiver o selo “mês”. A posição da empresa, abaixo, é sempre de agora.</span>
       </div>
 
       {p.erro && <Falhou msg={p.erro} onTentar={p.onAtualizar} />}
 
-      {/* cartões */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(max(170px,calc((100% - 30px) / 4)),1fr))", gap: 10 }}>
+      {/* números do período, em faixa */}
+      <Titulo>Desempenho do período</Titulo>
+      <div className="gz-kpis" style={{ marginTop: -4 }}>
         {(carregandoKpis ? Array.from({ length: 8 }, (_, i) => ({ label: ["Receita líquida", "Margem de contribuição", "MC %", "Pedidos", "Gastos com ADS", "Lucro pós ADS", "Meta do mês", "ACOS × meta"][i], v: "", sub: "" } as CartaoKpi)) : kpis)
           .map((x) => <Kpi key={x.label} k={x} carregando={carregandoKpis} />)}
       </div>
@@ -473,38 +480,48 @@ export function DesempenhoPeriodo(p: {
                 </div>
               </div>
             )}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,210px),1fr))", gap: 8 }}>
-              {canais.map((c) => {
-                const integrado = temAdsIntegrado(c);
-                const ads = integrado ? Number(c.ads ?? 0) : null;
-                const pos = c.margem - (ads ?? 0);
-                const acos = ads != null && c.receita > 0 ? (ads / c.receita) * 100 : null;
-                const metaAcos = p.meta?.meta_acos != null ? Number(p.meta.meta_acos) : null;
-                return (
-                  <div key={`${c.canal}-${c.shop_id}`} style={{ border: "1px solid var(--pm-b)", borderRadius: 12, padding: "10px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span style={{ width: 22, height: 22, flex: "none", borderRadius: 6, background: "#fff", boxShadow: "0 0 0 1px var(--pm-b)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                        <img src={LOGO[c.marketplace] ?? LOGO.shopee} alt="" style={{ width: 18, height: 18, objectFit: "contain" }} />
-                      </span>
-                      <span style={{ fontWeight: 600, fontSize: 12.5 }}>{nomeLoja(c.shop_id, c.canal)}</span>
-                      <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--pm-t3)" }}>{int(c.pedidos)} ped.</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "2px 10px", fontSize: 12 }}>
-                      <span style={{ color: "var(--pm-t3)" }}>Receita</span><span className={MONO} style={{ textAlign: "right" }}>{L(c.receita)}</span>
-                      <span style={{ color: "var(--pm-t3)" }}>MC</span>
-                      <span className={MONO} style={{ textAlign: "right" }}>{L(c.margem)} <span style={{ color: c.mc_pct < 10 ? "var(--pm-am)" : "var(--pm-t2)" }}>· {pct(c.mc_pct)}</span></span>
-                      <span style={{ color: "var(--pm-t3)" }}>ADS</span><span className={MONO} style={{ textAlign: "right", color: "var(--pm-t2)" }}>{ads == null ? "sem integração" : L(ads)}</span>
-                      <span style={{ color: "var(--pm-t3)" }}>ACOS</span>
-                      <span className={MONO} style={{ textAlign: "right", color: acos != null && metaAcos != null && acos > metaAcos ? "var(--pm-am)" : "var(--pm-t2)" }}>{acos == null ? "—" : pct(acos)}</span>
-                      <span style={{ color: "var(--pm-t3)" }}>Pós-ADS</span>
-                      <span className={MONO} style={{ textAlign: "right", fontWeight: 600, color: pos < 0 ? "var(--pm-r)" : c.receita > 0 && pos / c.receita < 0.05 ? "var(--pm-am)" : "var(--pm-g)" }}>{L(pos)}</span>
-                    </div>
-                  </div>
-                );
-              })}
+            <div style={{ overflowX: "auto" }}>
+              <table className="gz-table" style={{ minWidth: 720 }}>
+                <thead>
+                  <tr>
+                    <th>Canal</th><th className="r">Pedidos</th><th className="r">Receita</th><th className="r">Margem de contribuição</th>
+                    <th className="r">MC %</th><th className="r">ADS</th><th className="r">ACOS</th><th className="r">Pós-ADS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {canais.map((c) => {
+                    const integrado = temAdsIntegrado(c);
+                    const ads = integrado ? Number(c.ads ?? 0) : null;
+                    const pos = c.margem - (ads ?? 0);
+                    const acos = ads != null && c.receita > 0 ? (ads / c.receita) * 100 : null;
+                    const metaAcos = p.meta?.meta_acos != null ? Number(p.meta.meta_acos) : null;
+                    const mcBaixa = c.mc_pct < 10;
+                    return (
+                      <tr key={`${c.canal}-${c.shop_id}`}>
+                        <td>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 10, fontWeight: 500 }}>
+                            <span style={{ width: 24, height: 24, flex: "none", borderRadius: 6, background: "#fff", boxShadow: "0 0 0 1px var(--pm-b)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                              <img src={LOGO[c.marketplace] ?? LOGO.shopee} alt="" style={{ width: 18, height: 18, objectFit: "contain" }} />
+                            </span>
+                            {nomeLoja(c.shop_id, c.canal)}
+                          </span>
+                        </td>
+                        <td className="r">{int(c.pedidos)}</td>
+                        <td className="r">{L(c.receita)}</td>
+                        <td className="r">{L(c.margem)}</td>
+                        <td className="r" style={{ fontWeight: 500, background: mcBaixa ? "var(--pm-ams)" : undefined }}>{pct(c.mc_pct)}</td>
+                        <td className="r" style={{ color: "var(--pm-t2)" }}>{ads == null ? "sem integração" : L(ads)}</td>
+                        <td className="r" style={{ color: acos != null && metaAcos != null && acos > metaAcos ? "var(--pm-am)" : "var(--pm-t2)" }}>{acos == null ? "—" : pct(acos)}</td>
+                        <td className="r" style={{ fontWeight: 600, color: pos < 0 ? "var(--pm-r)" : c.receita > 0 && pos / c.receita < 0.05 ? "var(--pm-am)" : "var(--pm-g)" }}>{L(pos)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
+            <span className="gz-nota">MC % em destaque: abaixo de 10%. ACOS em âmbar: acima da meta do mês.</span>
             {p.semIntegracao.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 14px", padding: "8px 10px", borderRadius: 10, background: "var(--pm-s2)", fontSize: 12, color: "var(--pm-t2)" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 14px", padding: "8px 12px", borderRadius: 6, background: "var(--pm-s2)", fontSize: 13, color: "var(--pm-t2)" }}>
                 <span style={{ fontWeight: 500 }}>Sem integração</span>
                 {p.semIntegracao.map((x) => <span key={x.canal}><b style={{ fontWeight: 600, color: "var(--pm-t)" }}>{x.canal}</b> <span className={MONO}>{L(x.receita)} · {int(x.pedidos)} ped.</span></span>)}
                 <span style={{ color: "var(--pm-t3)" }}>só receita e pedidos, informados pelo Tiny · fora dos totais acima</span>
@@ -521,12 +538,12 @@ export function DesempenhoPeriodo(p: {
             <Titulo quando={adsL?.atualizado_em ? `retrato das ${new Date(adsL.atualizado_em).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).replace(":", "h")}` : null}
               extra={<><div style={{ flex: 1 }} /><span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>não muda com o período · Amazon sem ADS</span></>}>ADS por loja</Titulo>
           </div>
-          {!ex ? <div style={{ margin: "0 14px 14px" }}><Bloco h={150} /></div>
-            : temErro(ex.ads_lojas) ? <div style={{ margin: "0 14px 14px" }}><Falhou msg={ex.ads_lojas.erro} onTentar={() => void extraQ.refetch()} /></div>
+          {!ex ? <div style={{ margin: "0 0 14px" }}><Bloco h={150} /></div>
+            : temErro(ex.ads_lojas) ? <div style={{ margin: "0 0 14px" }}><Falhou msg={ex.ads_lojas.erro} onTentar={() => void extraQ.refetch()} /></div>
               : (
                 <>
-                  <div style={{ overflowX: "auto" }}><div style={{ minWidth: 500 }}>
-                    <div style={{ display: "grid", gridTemplateColumns: "minmax(100px,1.2fr) 64px 44px 74px 66px 50px 76px", gap: "0 8px", alignItems: "end", padding: "6px 12px", background: "var(--pm-s2)", fontSize: 11, color: "var(--pm-t3)", fontWeight: 500 }}>
+                  <div style={{ overflowX: "auto" }}><div style={{ minWidth: 660 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.2fr) 80px 56px 92px 84px 64px 92px", gap: "0 8px", alignItems: "end", padding: "8px 8px", borderBottom: "1px solid var(--pm-b)", fontSize: 13, color: "var(--pm-t3)", fontWeight: 500 }}>
                       <span />
                       <span style={{ gridColumn: "span 3", display: "flex", alignItems: "center", gap: 6, borderBottom: "1px solid var(--pm-bs)", paddingBottom: 3 }}>Ontem · {ddmm(adsL!.ontem)} {adsL!.linhas.some((x) => x.provisorio) && <span style={selo}>provisório</span>}</span>
                       <span style={{ gridColumn: "span 3", borderBottom: "1px solid var(--pm-bs)", paddingBottom: 3 }}>7 dias até ontem</span>
@@ -537,7 +554,7 @@ export function DesempenhoPeriodo(p: {
                       const ruim = (a.pos1 ?? 0) < 0 || a.pos7 < 0;
                       const cor = (v: number | null) => (v == null ? "var(--pm-t3)" : v < 0 ? "var(--pm-r)" : "var(--pm-g)");
                       return (
-                        <div key={a.shop_id} style={{ display: "grid", gridTemplateColumns: "minmax(100px,1.2fr) 64px 44px 74px 66px 50px 76px", gap: "0 8px", alignItems: "center", padding: "9px 12px", borderTop: "1px solid var(--pm-b)", fontSize: 12, background: ruim ? "var(--pm-rs)" : "transparent" }}>
+                        <div key={a.shop_id} style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.2fr) 80px 56px 92px 84px 64px 92px", gap: "0 8px", alignItems: "center", padding: "10px 8px", borderBottom: "1px solid var(--pm-b)", fontSize: 14, background: ruim ? "var(--pm-rs)" : "transparent" }}>
                           <span style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: 500 }}><img src={LOGO[a.marketplace] ?? LOGO.shopee} alt="" style={{ width: 16, height: 16, objectFit: "contain", borderRadius: 4, background: "#fff" }} />{nomeAds(a.canal)}</span>
                           <span className={MONO} style={{ textAlign: "right" }}>{L(a.g1)}</span>
                           <span className={MONO} style={{ textAlign: "right", color: (a.pos1 ?? 0) < 0 ? "var(--pm-r)" : "var(--pm-t)" }}>{a.roas1 != null ? String(a.roas1.toFixed(1)).replace(".", ",") : "—"}</span>
@@ -550,14 +567,14 @@ export function DesempenhoPeriodo(p: {
                     })}
                   </div></div>
                   {adsM && (
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: 8, padding: "10px 14px", borderTop: "1px solid var(--pm-b)" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: 8, padding: "12px 0" }}>
                       <Mini v={int(adsM.campanhas)} t={`campanhas em 7 dias · ${L(adsM.gasto_7d_total)} gastos`} />
                       <Mini v={int(adsM.meta_abaixo_equilibrio)} cor={adsM.meta_abaixo_equilibrio > 0 ? "var(--pm-am)" : undefined} t="com meta abaixo do ROAS de equilíbrio" />
                       <Mini v={int(adsM.prejuizo_7d)} cor={adsM.prejuizo_7d > 0 ? "var(--pm-r)" : undefined} t="no prejuízo em 7 dias" />
                       <Mini v={L(-adsM.perda_7d_total)} cor={adsM.perda_7d_total > 0 ? "var(--pm-r)" : undefined} t="perda estimada em 7 dias" est />
                     </div>
                   )}
-                  <div style={{ display: "flex", gap: 14, padding: "0 14px 12px" }}><IrPara to="/ads-shopee">ADS Shopee</IrPara><IrPara to="/ads-ml">ADS ML</IrPara></div>
+                  <div style={{ display: "flex", gap: 14, padding: "0 0 4px" }}><IrPara to="/ads-shopee">ADS Shopee</IrPara><IrPara to="/ads-ml">ADS ML</IrPara></div>
                 </>
               )}
         </div>
@@ -606,7 +623,7 @@ export function DesempenhoPeriodo(p: {
             <div style={{ flex: 1 }} />
             <div style={segGrupo}>
               {([["top", "Mais vendidos"], ["sub", `Subiram · ${prod.nSub}`], ["cai", `Caíram · ${prod.nCai}`]] as const).map(([id, nome]) => (
-                <button key={id} type="button" style={seg(prodTab === id)} onClick={() => setProdTab(id)}>{nome}</button>
+                <button key={id} type="button" className="gz-chip" data-on={prodTab === id} onClick={() => setProdTab(id)}>{nome.toLowerCase()}</button>
               ))}
             </div>
           </>
@@ -626,12 +643,12 @@ export function DesempenhoPeriodo(p: {
       {recolhiveis.map((g) => {
         const ab = !!aberto[g.key];
         return (
-          <div key={g.key} style={{ ...cartao, padding: 0, gap: 0 }}>
+          <div key={g.key} style={{ ...cartao, paddingTop: 0, gap: 0 }}>
             <button type="button" onClick={() => setAberto((s) => ({ ...s, [g.key]: !ab }))}
-              style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", border: 0, background: "transparent", cursor: "pointer", textAlign: "left", width: "100%", color: "inherit" }}>
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 0", border: 0, background: "transparent", cursor: "pointer", textAlign: "left", width: "100%", color: "inherit" }}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: ab ? "rotate(90deg)" : "none", color: "var(--pm-t3)", flex: "none" }}><path d="m9 18 6-6-6-6" /></svg>
-              <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>{g.titulo}</span>
-              <span style={{ fontSize: 11.5, color: "var(--pm-t3)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.resumo}</span>
+              <span style={{ fontSize: 16, fontWeight: 600, whiteSpace: "nowrap" }}>{g.titulo}</span>
+              <span style={{ fontSize: 13, color: "var(--pm-t3)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.resumo}</span>
               <div style={{ flex: 1 }} />
               <span style={seloMes}>{g.selo}</span>
             </button>
@@ -645,7 +662,7 @@ export function DesempenhoPeriodo(p: {
 
 function Linha({ k, v, h, hCor, cor }: { k: string; v: string; h?: string; hCor?: string; cor?: string }) {
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(120px,220px) minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "9px 14px", borderTop: "1px solid var(--pm-b)", fontSize: 12.5 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(120px,220px) minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "10px 8px", borderTop: "1px solid var(--pm-b)", fontSize: 14 }}>
       <span style={{ fontWeight: 500, display: "flex", alignItems: "center", gap: 7 }}><i style={{ width: 7, height: 7, borderRadius: "50%", background: cor ?? "var(--pm-t3)", flex: "none" }} />{k}</span>
       <span style={{ color: "var(--pm-t2)", textWrap: "pretty" }}>{v}</span>
       <span style={{ fontSize: 11, color: hCor ?? "var(--pm-t3)", whiteSpace: "nowrap" }}>{h ?? ""}</span>
@@ -676,17 +693,17 @@ function TabelaProd({ titulo, linhas, delta }: {
   titulo: string; linhas: Array<{ key: string; nome: string; sub?: string; a: number; b: number }>;
   delta: (a: number, b: number) => { t: string; c: string };
 }) {
-  const cols = "minmax(0,1fr) 84px 84px 60px";
+  const cols = "minmax(0,1fr) 96px 96px 64px";
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
-      <div style={{ display: "grid", gridTemplateColumns: cols, gap: 8, fontSize: 11, color: "var(--pm-t3)", paddingBottom: 4 }}>
+      <div style={{ display: "grid", gridTemplateColumns: cols, gap: 8, fontSize: 13, fontWeight: 500, color: "var(--pm-t3)", padding: "0 0 8px", borderBottom: "1px solid var(--pm-b)" }}>
         <span>{titulo}</span><span style={{ textAlign: "right" }}>Atual</span><span style={{ textAlign: "right" }}>Anterior</span><span style={{ textAlign: "right" }}>Δ</span>
       </div>
       {linhas.length === 0 && <span style={{ fontSize: 12, color: "var(--pm-t3)", padding: "8px 0", borderTop: "1px solid var(--pm-b)" }}>Nada nesta lista no período.</span>}
       {linhas.map((x) => {
         const d = delta(x.a, x.b);
         return (
-          <div key={x.key} style={{ display: "grid", gridTemplateColumns: cols, gap: 8, alignItems: "center", padding: x.sub ? "6px 0" : "8px 0", borderTop: "1px solid var(--pm-b)", fontSize: 12 }}>
+          <div key={x.key} style={{ display: "grid", gridTemplateColumns: cols, gap: 8, alignItems: "center", padding: x.sub ? "8px 0" : "10px 0", borderBottom: "1px solid var(--pm-b)", fontSize: 14 }}>
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
               <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.nome}>{x.nome}</span>
               {x.sub && <span className={MONO} style={{ fontSize: 11, color: "var(--pm-t3)" }}>{x.sub}</span>}

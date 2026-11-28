@@ -122,15 +122,14 @@ export function HistoricoTiny({ tick = 0 }: { tick?: number }) {
   }, [est, meses]);
 
   const seg = (id: typeof empresa, nome: string) => (
-    <button key={id} type="button" onClick={() => setEmpresa(id)} className="pm-hv"
-      style={{ fontSize: 12, padding: "3px 10px", borderRadius: 6, cursor: "pointer", border: "1px solid var(--pm-bc)", background: empresa === id ? "var(--pm-a)" : "var(--pm-s)", color: empresa === id ? "#fff" : "var(--pm-t)" }}>{nome}</button>
+    <button key={id} type="button" onClick={() => setEmpresa(id)} className="gz-chip" data-on={empresa === id}>{nome}</button>
   );
 
   return (
-    <section className="pm-ui" style={{ display: "flex", flexDirection: "column", gap: 12, padding: 14, borderRadius: 18, background: "var(--pm-s2)", border: "1px solid var(--pm-b)", color: "var(--pm-t)", fontSize: 13 }}>
+    <section className="pm-ui gz-ui" style={{ display: "flex", flexDirection: "column", gap: 12, paddingTop: 18, borderTop: "1px solid var(--pm-b)", color: "var(--pm-t)", fontSize: 14 }}>
       <button type="button" onClick={alternar} style={{ all: "unset", cursor: "pointer", display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "6px 12px" }}>
-        <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{aberto ? "▾" : "▸"} Histórico de faturamento (Tiny e Shopee)</h2>
-        <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>mês a mês desde {meses.length ? rotulo(meses[0].mes) : "o primeiro pedido no Tiny"} · valor do pedido, sem taxas nem custo · cancelados à parte</span>
+        <h2 className="gz-h2">{aberto ? "▾" : "▸"} Histórico de faturamento (Tiny e Shopee)</h2>
+        <span className="gz-nota">mês a mês desde {meses.length ? rotulo(meses[0].mes) : "o primeiro pedido no Tiny"} · valor do pedido, sem taxas nem custo · cancelados à parte</span>
       </button>
 
       {aberto && (

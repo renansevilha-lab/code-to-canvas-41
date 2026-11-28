@@ -5378,6 +5378,20 @@ navegador. Tela nova que for aba de outra: só acrescentar em `abas`.
 
 ---
 
+## 9.0.1 Visual "Gestão Ottz" — estrutura do Tiny (28/nov/2026, aprovado pelo dono)
+
+Design system em https://claude.ai/artifact/GFNpewLUpxEmXJa2dmngoP (fonte local na pasta scratchpad da sessão; a página
+ainda não foi preenchida) e prévia do Painel em https://claude.ai/artifact/GRc5rC5drmxVyPfE8egrPj. Estrutura tirada do
+Tiny/Olist ERP (lista densa direto no fundo, trilha + título + ações, busca grande, filtros em pílula, abas com contagem,
+rodapé com páginas e totais); cores e marca nossas. Aplicado em **Dashboard** e **Pedidos Integrados** com TODOS os dados
+de antes (pedido do dono: "os dados devem ser todos mantidos"). Escopo CSS **`.gz-ui`** (fim de `src/styles.css`, junto de
+`.pm-ui`): fonte **Plus Jakarta Sans** (Google Fonts, link no `__root`), borda de controle 3:1, classes `gz-crumbs`,
+`gz-title`, `gz-h2`, `gz-btn`, `gz-chip` (`data-on`), `gz-search`, `gz-tabs`/`gz-tab` (`data-on`), `gz-kpis`/`gz-kpi`,
+`gz-table`, `gz-status`, `gz-pager`, `gz-filtros` (deixa em pílula os botões do shadcn de dentro). Dashboard: seções planas
+separadas por linha (sem cartão), números em faixa, canais em tabela, "Pede decisão" em lista. PI: abas por canal com a
+contagem de pedidos (consulta própria `pi-abas-canal` na `view_kpi_pedidos_dia`, só com o filtro de empresa) que filtram o
+canal; rodapé com páginas numeradas. Outras telas seguem no visual antigo até o dono pedir.
+
 ## 9.1 Site publicado — como saber se um recurso já está no ar
 
 **Migração para Cloudflare própria (29/set/2026, em andamento):** o site também está

@@ -575,7 +575,7 @@ function Dashboard() {
     anomalias.push({ cor: "amber", to: "/mapeamento-skus", titulo: `${alertaAmazon} SKUs da Amazon sem mapeamento`, detalhe: "Sem custo até vincular ao SKU interno" });
 
   return (
-    <div className="w-full px-6 md:px-8 py-6 flex flex-col gap-[18px]">
+    <div className="w-full px-4 md:px-10 py-5 flex flex-col gap-6" style={{ fontFamily: "'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif" }}>
       {/* Desempenho do período em cima, Posição da empresa (retrato de agora) embaixo — pedido do dono, 21/out/2026 */}
       <DesempenhoPeriodo
         tick={tick}

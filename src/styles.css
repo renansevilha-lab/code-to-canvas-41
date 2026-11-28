@@ -434,3 +434,102 @@
   border-radius: 14px;
   box-shadow: var(--pm-sh);
 }
+
+/* ===================================================================================
+   Visual "Gestão Ottz" (design system com a estrutura do Tiny, aprovado pelo dono em 28/nov/2026).
+   Escopo .gz-ui: por enquanto só Dashboard e Pedidos Integrados. Telas de lista densas, direto sobre o fundo,
+   controles em pílula, cabeçalho com trilha + título + ações, abas com contagem.
+   Referência de medidas: design system em claude.ai/artifact/GFNpewLUpxEmXJa2dmngoP (classes gz-*).
+   =================================================================================== */
+.gz-ui {
+  --gz-font: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  /* borda de CONTROLE com 3:1 sobre o fundo (campo, chip, botão contornado) */
+  --pm-bc: oklch(0.62 0.012 85);
+  --pm-b: oklch(0.915 0.006 85);
+  --pm-bg: oklch(0.987 0.003 85);
+  font-family: var(--gz-font);
+  font-variant-numeric: tabular-nums;
+  /* shadcn dentro do escopo (Pedidos Integrados) */
+  --border: oklch(0.915 0.006 85);
+  --input: oklch(0.62 0.012 85);
+  --background: oklch(0.987 0.003 85);
+}
+.dark .gz-ui {
+  --pm-bc: oklch(0.6 0.015 285);
+  --pm-b: oklch(0.31 0.012 285);
+  --pm-bg: oklch(0.15 0.008 285);
+  --border: oklch(0.31 0.012 285);
+  --input: oklch(0.6 0.015 285);
+  --background: oklch(0.15 0.008 285);
+}
+.gz-ui .pm-mono, .gz-ui .font-mono { font-family: var(--gz-font); font-variant-numeric: tabular-nums; }
+.gz-ui .gz-code { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.gz-ui :focus-visible { outline: 2px solid var(--pm-a); outline-offset: 2px; }
+
+/* cabeçalho da tela */
+.gz-ui .gz-crumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; color: var(--pm-t3); }
+.gz-ui .gz-crumbs a { color: inherit; text-decoration: none; }
+.gz-ui .gz-crumbs a:hover { color: var(--pm-t); }
+.gz-ui .gz-crumbs b { font-weight: 500; color: var(--pm-t); }
+.gz-ui .gz-title { margin: 0; font-size: 20px; line-height: 24px; font-weight: 600; color: var(--pm-t); letter-spacing: -0.01em; }
+.gz-ui .gz-h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; color: var(--pm-t); }
+.gz-ui .gz-nota { font-size: 12.5px; line-height: 18px; color: var(--pm-t3); }
+
+/* botões e chips em pílula */
+.gz-ui .gz-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 20px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--pm-t); font: 500 14px/20px var(--gz-font); white-space: nowrap; cursor: pointer; text-decoration: none; }
+.gz-ui .gz-btn:disabled { opacity: .5; cursor: default; }
+.gz-ui .gz-btn--primary { background: var(--pm-a); border-color: var(--pm-a); color: var(--pm-oa); }
+.gz-ui .gz-btn--primary:hover:not(:disabled) { background: var(--pm-ah); border-color: var(--pm-ah); }
+.gz-ui .gz-btn--text { padding: 0 10px; }
+.gz-ui .gz-btn--text:hover:not(:disabled) { background: var(--pm-hv); }
+.gz-ui .gz-btn--outline { background: var(--pm-s); border-color: var(--pm-bc); padding: 0 12px; }
+.gz-ui .gz-btn--outline:hover:not(:disabled) { background: var(--pm-hv); }
+.gz-ui .gz-link { color: var(--pm-at); font-weight: 500; text-decoration: none; }
+.gz-ui .gz-link:hover { text-decoration: underline; }
+.gz-ui .gz-chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--pm-bc); border-radius: 999px; background: var(--pm-s); color: var(--pm-t); font: 500 14px/20px var(--gz-font); white-space: nowrap; cursor: pointer; }
+.gz-ui .gz-chip:hover { background: var(--pm-hv); }
+.gz-ui .gz-chip[data-on="true"] { background: var(--pm-as); border-color: var(--pm-a); color: var(--pm-at); }
+.gz-ui .gz-chip--ghost { border-color: transparent; background: transparent; color: var(--pm-t2); }
+.gz-ui .gz-chip .gz-n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--pm-a); color: var(--pm-oa); font-size: 11px; font-weight: 600; }
+
+/* busca grande */
+.gz-ui .gz-search { display: flex; align-items: center; gap: 6px; width: 430px; max-width: 100%; height: 40px; padding: 0 14px; border: 1px solid var(--pm-bc); border-radius: 6px; background: var(--pm-s); }
+.gz-ui .gz-search:focus-within { border-color: var(--pm-a); box-shadow: 0 0 0 3px var(--pm-as); }
+.gz-ui .gz-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--pm-t); font: 400 15px var(--gz-font); }
+.gz-ui .gz-search input::placeholder { color: var(--pm-t3); }
+
+/* abas com contagem */
+.gz-ui .gz-tabs { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid var(--pm-b); overflow-x: auto; scrollbar-width: none; }
+.gz-ui .gz-tab { position: relative; display: flex; flex-direction: column; align-items: center; padding: 8px 18px 10px; border: 0; background: none; color: var(--pm-t3); font: 500 15px/20px var(--gz-font); white-space: nowrap; cursor: pointer; }
+.gz-ui .gz-tab small { font-size: 14px; line-height: 20px; font-weight: 500; }
+.gz-ui .gz-tab:hover { color: var(--pm-t); }
+.gz-ui .gz-tab[data-on="true"] { color: var(--pm-t); }
+.gz-ui .gz-tab[data-on="true"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--pm-a); }
+
+/* faixa de números (sem cartões) */
+.gz-ui .gz-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); border-top: 1px solid var(--pm-b); border-bottom: 1px solid var(--pm-b); }
+.gz-ui .gz-kpi { display: flex; flex-direction: column; gap: 3px; padding: 14px 18px 14px 0; min-width: 0; }
+
+/* tabela densa */
+.gz-ui .gz-table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; color: var(--pm-t); font-variant-numeric: tabular-nums; }
+.gz-ui .gz-table th { padding: 10px 8px; border-bottom: 1px solid var(--pm-b); color: var(--pm-t3); font-size: 13px; line-height: 18px; font-weight: 500; text-align: left; white-space: nowrap; background: var(--pm-bg); }
+.gz-ui .gz-table td { padding: 10px 8px; border-bottom: 1px solid var(--pm-b); vertical-align: middle; }
+.gz-ui .gz-table tbody tr:hover > td { background: var(--pm-hv); }
+.gz-ui .gz-table .r { text-align: right; }
+
+/* status com ponto */
+.gz-ui .gz-status { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border: 1px solid var(--pm-bc); border-radius: 999px; background: var(--pm-s); color: var(--pm-t); font-size: 13px; white-space: nowrap; }
+.gz-ui .gz-status i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+/* paginação */
+.gz-ui .gz-pager { display: flex; align-items: center; gap: 2px; font-size: 14px; font-weight: 500; }
+.gz-ui .gz-pager button { display: grid; place-items: center; min-width: 30px; height: 30px; padding: 0 6px; border: 0; border-radius: 999px; background: none; color: var(--pm-t3); cursor: pointer; font: inherit; }
+.gz-ui .gz-pager button:hover:not(:disabled) { background: var(--pm-hv); color: var(--pm-t); }
+.gz-ui .gz-pager button[data-on="true"] { color: var(--pm-t); font-weight: 700; }
+.gz-ui .gz-pager button:disabled { opacity: .4; cursor: default; }
+
+/* seção plana (no lugar de cartão): título + conteúdo direto no fundo */
+.gz-ui .gz-secao { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* filtros do shadcn (Pedidos Integrados) no formato pílula */
+.gz-ui .gz-filtros > button { border-radius: 999px; height: 32px; padding: 0 12px; border-color: var(--pm-bc); background: var(--pm-s); font-size: 14px; font-weight: 500; }
+.gz-ui .gz-filtros > button:hover { background: var(--pm-hv); }
