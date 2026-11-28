@@ -32,7 +32,11 @@ export interface MetaMes {
   projecao_pct_meta: number | null; dias_decorridos: number | null; dias_no_mes: number | null;
   acos_realizado: number | null; meta_acos: number | null; ads_realizado: number | null;
 }
-export interface Canal { canal: string; marketplace: string; shop_id: string | null; pedidos: number; receita: number; margem: number; mc_pct: number; ads: number | null }
+export interface Canal {
+  canal: string; marketplace: string; shop_id: string | null; pedidos: number; receita: number; margem: number; mc_pct: number; ads: number | null;
+  /** mesmo canal no período de comparação (null = o canal não vendeu nele) */
+  pedidos_ant?: number | null; receita_ant?: number | null; margem_ant?: number | null; ads_ant?: number | null;
+}
 export interface DiaSerie { data: string; receita: number; margem: number; pedidos: number; ads: number }
 export interface VendaSku { sku: string; nome: string | null; valor_atual: number; valor_anterior: number }
 export interface VendaMarca { marca: string; valor_atual: number; valor_anterior: number }
@@ -127,6 +131,20 @@ function Falhou({ msg, onTentar }: { msg: string; onTentar: () => void }) {
 function IrPara({ to, search, children }: { to: string; search?: Record<string, string>; children: ReactNode }) {
   return <Link to={to as never} search={search as never} style={link} className="hover:underline">{children} →</Link>;
 }
+
+// ---------------------------------------------------------------- variação na tabela de canais
+/** Valor com a variação embaixo. `d` já formatado; `cor` pela regra de corDelta. */
+function ComVar({ v, d, cor, forte, corV }: { v: ReactNode; d: string | null; cor: string; forte?: boolean; corV?: string }) {
+  return (
+    <span style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", lineHeight: "18px" }}>
+      <span style={{ fontWeight: forte ? 600 : undefined, color: corV }}>{v}</span>
+      <span style={{ fontSize: 12, fontWeight: 600, color: d ? cor : "var(--pm-t3)" }}>{d ?? "—"}</span>
+    </span>
+  );
+}
+/** variação % de absolutos (null sem base) */
+const varPct = (a: number, b: number | null | undefined): number | null => (b == null || b === 0 ? null : ((a - b) / Math.abs(b)) * 100);
+const fmtPp = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1).replace(".", ",")} p.p.`;
 
 // ---------------------------------------------------------------- cartão de KPI
 interface CartaoKpi {
@@ -489,6 +507,20 @@ export function DesempenhoPeriodo(p: {
                     const acos = ads != null && c.receita > 0 ? (ads / c.receita) * 100 : null;
                     const metaAcos = p.meta?.meta_acos != null ? Number(p.meta.meta_acos) : null;
                     const mcBaixa = c.mc_pct < 10;
+                    // período de comparação (mesmo canal); MC % e ACOS comparam em pontos percentuais sobre a receita
+                    const temAnt = c.receita_ant != null && c.receita_ant > 0;
+                    const adsAnt = integrado ? Number(c.ads_ant ?? 0) : null;
+                    const posAnt = temAnt ? Number(c.margem_ant ?? 0) - (adsAnt ?? 0) : null;
+                    const mcPp = temAnt && c.receita > 0 ? (c.margem / c.receita - Number(c.margem_ant ?? 0) / Number(c.receita_ant)) * 100 : null;
+                    const acosPp = temAnt && acos != null && adsAnt != null ? acos - (adsAnt / Number(c.receita_ant)) * 100 : null;
+                    const dv = (v: number | null, inverso = false) => (v == null ? { d: null, cor: "var(--pm-t3)" } : { d: sg(v), cor: corDelta(v, inverso) });
+                    const dp = (v: number | null, inverso = false) => (v == null ? { d: null, cor: "var(--pm-t3)" } : { d: fmtPp(v), cor: corDelta(v, inverso) });
+                    const vPed = dv(varPct(c.pedidos, c.pedidos_ant));
+                    const vRec = dv(varPct(c.receita, c.receita_ant));
+                    const vMc = dv(varPct(c.margem, c.margem_ant));
+                    const vAds = ads == null ? null : dv(varPct(ads, adsAnt), true);
+                    const vPos = posAnt == null ? dv(null) : dv(varPct(pos, posAnt));
+                    const corPos = pos < 0 ? "var(--pm-r)" : c.receita > 0 && pos / c.receita < 0.05 ? "var(--pm-am)" : "var(--pm-g)";
                     return (
                       <tr key={`${c.canal}-${c.shop_id}`}>
                         <td>
@@ -499,20 +531,26 @@ export function DesempenhoPeriodo(p: {
                             {nomeLoja(c.shop_id, c.canal)}
                           </span>
                         </td>
-                        <td className="r">{int(c.pedidos)}</td>
-                        <td className="r">{L(c.receita)}</td>
-                        <td className="r">{L(c.margem)}</td>
-                        <td className="r" style={{ fontWeight: 500, background: mcBaixa ? "var(--pm-ams)" : undefined }}>{pct(c.mc_pct)}</td>
-                        <td className="r" style={{ color: "var(--pm-t2)" }}>{ads == null ? "sem integração" : L(ads)}</td>
-                        <td className="r" style={{ color: acos != null && metaAcos != null && acos > metaAcos ? "var(--pm-am)" : "var(--pm-t2)" }}>{acos == null ? "—" : pct(acos)}</td>
-                        <td className="r" style={{ fontWeight: 600, color: pos < 0 ? "var(--pm-r)" : c.receita > 0 && pos / c.receita < 0.05 ? "var(--pm-am)" : "var(--pm-g)" }}>{L(pos)}</td>
+                        <td className="r"><ComVar v={int(c.pedidos)} d={vPed.d} cor={vPed.cor} /></td>
+                        <td className="r"><ComVar v={L(c.receita)} d={vRec.d} cor={vRec.cor} /></td>
+                        <td className="r"><ComVar v={L(c.margem)} d={vMc.d} cor={vMc.cor} /></td>
+                        <td className="r" style={{ background: mcBaixa ? "var(--pm-ams)" : undefined }}>
+                          <ComVar v={pct(c.mc_pct)} d={dp(mcPp).d} cor={dp(mcPp).cor} forte />
+                        </td>
+                        <td className="r" style={{ color: "var(--pm-t2)" }}>
+                          {ads == null || !vAds ? "sem integração" : <ComVar v={L(ads)} d={vAds.d} cor={vAds.cor} />}
+                        </td>
+                        <td className="r" style={{ color: acos != null && metaAcos != null && acos > metaAcos ? "var(--pm-am)" : "var(--pm-t2)" }}>
+                          {acos == null ? "—" : <ComVar v={pct(acos)} d={dp(acosPp, true).d} cor={dp(acosPp, true).cor} />}
+                        </td>
+                        <td className="r"><ComVar v={L(pos)} d={vPos.d} cor={vPos.cor} forte corV={corPos} /></td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
             </div>
-            <span className="gz-nota">MC % em destaque: abaixo de 10%. ACOS em âmbar: acima da meta do mês.</span>
+            <span className="gz-nota">Embaixo de cada número, a variação {p.comparado} (MC % e ACOS em pontos percentuais; ADS e ACOS subindo ficam em vermelho). MC % em destaque: abaixo de 10%. ACOS em âmbar: acima da meta do mês.</span>
             {p.semIntegracao.length > 0 && (
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 14px", padding: "8px 12px", borderRadius: 6, background: "var(--pm-s2)", fontSize: 13, color: "var(--pm-t2)" }}>
                 <span style={{ fontWeight: 500 }}>Sem integração</span>

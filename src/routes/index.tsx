@@ -595,7 +595,7 @@ function Dashboard() {
         serie={serieDiaria}
         meta={metaTodos}
         acosMeses={acosMeses}
-        canais={kpisVisiveis.map((c) => ({ canal: c.canal, marketplace: c.marketplace, shop_id: c.shop_id == null ? null : String(c.shop_id), pedidos: c.pedidos, receita: c.receita, margem: c.margem, mc_pct: c.mc_pct, ads: c.ads }))}
+        canais={kpisVisiveis.map((c) => ({ canal: c.canal, marketplace: c.marketplace, shop_id: c.shop_id == null ? null : String(c.shop_id), pedidos: c.pedidos, receita: c.receita, margem: c.margem, mc_pct: c.mc_pct, ads: c.ads, pedidos_ant: c.pedidos_ant, receita_ant: c.receita_ant, margem_ant: c.margem_ant, ads_ant: c.ads_ant }))}
         carregandoCanais={levas < 1}
         filtroCanal={<CanalFilter canais={canaisDisponiveis} selecionados={canaisFiltro} onChange={setCanaisFiltro} />}
         semIntegracao={canaisSemDados}
