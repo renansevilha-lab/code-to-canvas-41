@@ -15,7 +15,7 @@ import { LOGO, ddmm, idade, int } from "@/components/dashboard/formato";
 
 export type EmpF = "todas" | "ACZ Pet" | "SVL Store";
 export type MktF = "todos" | "amazon" | "mercadolivre" | "shopee";
-export type AbaF = "envios" | "reposicao" | "inventario" | "tarefas";
+export type AbaF = "envios" | "conferencia" | "reposicao" | "inventario" | "tarefas";
 export type Destino = { aba: AbaF; destaque?: string | null };
 
 type Erro = { erro: string };
@@ -189,6 +189,7 @@ export function CabecalhoFulfillment({ emp, mkt, aba, onEmp, onMkt, onAba, onIr,
   const tarOk = p && !temErro(p.tarefas) ? p.tarefas : null;
   const abas: Array<{ id: AbaF; nome: string; n: string | null }> = [
     { id: "envios", nome: "Envios", n: envOk ? String(envOk.abertos) : null },
+    { id: "conferencia", nome: "Conferência", n: null },
     { id: "reposicao", nome: "Reposição", n: contas.length ? int(somar("com_sugestao")) : null },
     { id: "inventario", nome: "Inventário", n: contas.length ? int(somar("anuncios")) : null },
     { id: "tarefas", nome: "Tarefas", n: tarOk ? `${tarOk.abertas} ${tarOk.abertas === 1 ? "aberta" : "abertas"}` : null },

@@ -2100,6 +2100,10 @@ concluir.
   dos STAGES), cartões brancos com faixa da cor da etapa, chips de responsável/prazo
   e **arrastar entre colunas** (soltar em Feito abre a tarefa para concluir).
 
+## 5.9.3.1 Fulfillment › Conferência — enviado × recebido no CD (29/nov/2026, pedido do dono)
+
+Aba **Conferência** (`?tab=conferencia`, `src/components/fulfillment/ui/Conferencia.tsx`): envios marcados enviados + os que passaram da data de coleta com algo contado (inclusive arquivados sem marcar enviado). Busca pelo número ignora período, situação e conta. Por SKU: enviado × **recebido digitado** × diferença × observação; concluir/reabrir grava quem e quando. Na Amazon (FBA…) mostra também a leitura ao vivo (`RecebimentoAmazon`), só para consulta. Não mexe no Tiny nem no Discord (o gatilho é só no INSERT). Campos novos `fulfillment_envio_itens.qtd_recebida/obs_recebimento` e `fulfillment_envios.full_conferido_em/_por`; contas nas views `view_fulfillment_conferencia` e `_itens` (security_invoker; enviado = `qtd_separada`, ou o planejado se ninguém contou nada no envio). SQL + rollback em `docs/fulfillment-conferencia.sql`. **ML automático: não deu ainda** — `/stock/fulfillment/operations/search` (type INBOUND_RECEPTION) respondeu 429 `over_quota` nas 5 chamadas da Ottz em 29/nov (4 juntas e 1 sozinha); não se sabe se traz o número do envio. Caso que originou: **80211200** (ML Ottz, 484 un contadas, coleta 14/11), arquivado pelo Vinicius em 18/11 ainda em "pronto_envio" e sem lançamento no Tiny pelo app — conferir no Tiny antes de lançar. Não conferida com login.
+
 ## 5.9.4 Amazon FBA — em trânsito pelos envios e modelos de caixa (14/out/2026)
 
 - **Problema (relato do dono):** o "Em trânsito" da Reposição somava o `inboundWorking` do inventário FBA

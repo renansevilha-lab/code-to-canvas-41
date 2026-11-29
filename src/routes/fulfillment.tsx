@@ -38,6 +38,7 @@ import { arredondarCaixa, chaveCaixa, useCaixasAmazon } from "@/components/fulfi
 import { TarefasTab } from "@/components/fulfillment/TarefasTab";
 import { CabecalhoFulfillment, Migalhas, nomeConta, usePainelFulfillment, type Destino, type EmpF } from "@/components/fulfillment/ui/Cabecalho";
 import { ConfirmacaoPm, ETAPAS, QuadroEnvios, idxEtapa, type EnvioQ } from "@/components/fulfillment/ui/QuadroEnvios";
+import { ConferenciaTab } from "@/components/fulfillment/ui/Conferencia";
 import { ImportarEnviosAmazon, NotaRemessaML, RecebimentoAmazon } from "@/components/fulfillment/EnviosIntegracao";
 import { EncaixotamentoAmazon } from "@/components/fulfillment/EncaixotamentoAmazon";
 import { PackingNovo, ProtecaoPacking } from "@/components/fulfillment/ui/Packing";
@@ -168,7 +169,7 @@ function MKT_SOFT(mkt: string): string {
 }
 
 type MktFiltro = "todos" | "amazon" | "mercadolivre" | "shopee";
-type SubTab = "inventario" | "reposicao" | "envios" | "tarefas";
+type SubTab = "inventario" | "reposicao" | "envios" | "conferencia" | "tarefas";
 
 const num = (v: unknown): number => {
   const n = typeof v === "number" ? v : parseFloat(String(v ?? ""));
@@ -244,7 +245,7 @@ type SearchParams = { tab: SubTab; mkt: MktFiltro; emp: EmpFiltro; q: string; so
 export const Route = createFileRoute("/fulfillment")({
   validateSearch: (s: Record<string, unknown>): SearchParams => ({
     // Envios é a aba padrão (pedido do dono, 17/set): é o quadro que a equipe usa todo dia.
-    tab: s.tab === "inventario" ? "inventario" : s.tab === "reposicao" ? "reposicao" : s.tab === "tarefas" ? "tarefas" : "envios",
+    tab: s.tab === "inventario" ? "inventario" : s.tab === "reposicao" ? "reposicao" : s.tab === "tarefas" ? "tarefas" : s.tab === "conferencia" ? "conferencia" : "envios",
     emp: (["todas", "ACZ Pet", "SVL Store"].includes(s.emp as string) ? (s.emp as EmpFiltro) : "todas"),
     mkt: (["todos", "amazon", "mercadolivre", "shopee"].includes(s.mkt as string)
       ? (s.mkt as MktFiltro)
@@ -424,6 +425,8 @@ function FulfillmentPage() {
             onReposicao={() => irPara({ aba: "reposicao" })}
           />
         )}
+
+        {tab === "conferencia" && <ConferenciaTab emp={search.emp} mkt={mkt} onAbrirEnvio={abrirEnvio} />}
 
         {tab === "tarefas" && <TarefasTab ativo />}
       </div>
