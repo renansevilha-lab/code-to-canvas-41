@@ -36,6 +36,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { MultiSkuPanel } from "@/components/separacao/MultiSkuPanel";
 import { FaltaEstoqueDialog, type AlvoFalta, desfazerZeramento, useConferenciaFalta, ConferenciaBadge } from "@/components/separacao/FaltaEstoqueDialog";
+import { ExcessoPesoDialog, ExcessoPesoPainel, type AlvoExcesso, useExcessoPeso } from "@/components/separacao/ExcessoPeso";
 import {
   Select,
   SelectContent,
@@ -1619,6 +1620,7 @@ function PedidosDoSku({
   const obsQ = useObsSeparacao();
   const [reportando, setReportando] = useState<number | null>(null);
   const [alvoFalta, setAlvoFalta] = useState<AlvoFalta | null>(null);
+  const [alvoPeso, setAlvoPeso] = useState<AlvoExcesso | null>(null);
 
   /**
    * Reportar falta de estoque: abre o FaltaEstoqueDialog (confirmação com o
@@ -1689,6 +1691,7 @@ function PedidosDoSku({
           onClose={() => { setAlvoFalta(null); setReportando(null); }}
           onFeito={() => { void qc.invalidateQueries({ queryKey: ["separacao"] }); }}
         />
+        <ExcessoPesoDialog alvo={alvoPeso} onClose={() => setAlvoPeso(null)} />
         <div style={{ minWidth: 660 }}>
           <div style={{ display: "grid", gridTemplateColumns: cols, gap: 10, padding: "6px 10px", background: "var(--pm-s2)", borderRadius: 8, fontSize: 11, color: "var(--pm-t3)", fontWeight: 500 }}>
             <span>Pedido</span><span>Loja</span><span>Prazo</span><span>TAG</span><span>Impressão</span><span />
@@ -1719,6 +1722,10 @@ function PedidosDoSku({
               },
               { t: "Marcar este embalado", sub: liberado ? undefined : estado === "sent" ? "aguardando a impressora" : "imprima antes", disabled: !liberado || embalandoKey !== null, onClick: () => onEmbalar(p) },
               { t: "Reportar falta de estoque…", disabled: reportando !== null || p.separacao_id == null, onClick: () => reportarFalta(p) },
+              {
+                t: "Reportar excesso de peso…", sub: "passou do peso do canal", disabled: p.separacao_id == null,
+                onClick: () => { const id = p.separacao_id; if (id != null) setAlvoPeso({ rotulo: `pedido ${p.numero_ecommerce ?? id}`, ids: async () => [id] }); },
+              },
               ...(p.falta_estoque_em && p.sku_unico ? [{
                 t: "Estoque voltou", sub: "desfaz o balanço 0 no Tiny",
                 onClick: () => { void desfazerZeramento(String(p.sku_unico), perfil?.nome ?? null).then((ok) => { if (ok) void qc.invalidateQueries({ queryKey: ["separacao"] }); }); },
@@ -2042,6 +2049,7 @@ function LotesDoDia({
   const [embalandoLote, setEmbalandoLote] = useState(false);
   const [reportandoFalta, setReportandoFalta] = useState<string | null>(null);
   const [alvoFalta, setAlvoFalta] = useState<AlvoFalta | null>(null);
+  const [alvoPeso, setAlvoPeso] = useState<AlvoExcesso | null>(null);
   const obsQ = useObsSeparacao();
 
   /**
@@ -2361,6 +2369,7 @@ function LotesDoDia({
           onClose={() => { setAlvoFalta(null); setReportandoFalta(null); }}
           onFeito={() => { void qc.invalidateQueries({ queryKey: ["separacao"] }); }}
         />
+        <ExcessoPesoDialog alvo={alvoPeso} onClose={() => setAlvoPeso(null)} />
         <MensagemLoteDialog alvo={msgLote ? { tipo: "tag", tag: msgLote, rotulo: `lote ${msgLote}` } : null} onClose={() => setMsgLote(null)} enviadoPor={perfil?.nome ?? null} />
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 14px" }}>
           <Segmento<"hoje" | "ontem">
@@ -2458,6 +2467,17 @@ function LotesDoDia({
                   { t: "Mensagem aos clientes", sub: "pelo chat da Shopee", onClick: () => setMsgLote(l.tag) },
                   { t: obs ? "Editar observação…" : "Observação…", onClick: () => { void editarObsSeparacao("lote", l.tag, obs?.texto, perfil?.nome ?? null).then((mudou) => { if (mudou) void qc.invalidateQueries({ queryKey: ["separacao", "obs"] }); }); } },
                   ...(!embalada ? [{ t: "Reportar falta de estoque (lote)…", disabled: reportandoFalta !== null, onClick: () => reportarFaltaLote(l) }] : []),
+                  {
+                    t: "Reportar excesso de peso (lote)…", sub: "passou do peso do canal",
+                    onClick: () => setAlvoPeso({
+                      rotulo: `lote ${l.tag}`,
+                      ids: async () => {
+                        const { data: d, error: e } = await supabaseExternal.from("separacao_tiny").select("separacao_id").eq("tag_lote", l.tag);
+                        if (e) throw e;
+                        return (d ?? []).map((x) => Number(x.separacao_id));
+                      },
+                    }),
+                  },
                   ...(!embalada ? [{
                     t: "Reimprimir (forçar)…", sub: "gera etiqueta em dobro", perigo: true, disabled: imprimindo !== null,
                     onClick: () => {
@@ -3149,7 +3169,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
   const novo = visual === "novo";
   const isMobile = useIsMobile();
   const navigate = useNavigate();
-  const [aba, setAba] = useState<"fila" | "multi" | "lotes">("fila");
+  const [aba, setAba] = useState<"fila" | "multi" | "lotes" | "peso">("fila");
   // "Meu turno": leves (até 4 kg) · pesados (acima de 4 kg) · todos. Linha sem
   // peso no cadastro aparece nos dois turnos (não dá para saber de quem é).
   const [turno, setTurno] = useState<TurnoSep>(() => {
@@ -3216,6 +3236,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
 
   const [reportandoLinha, setReportandoLinha] = useState<string | null>(null);
   const [alvoFalta, setAlvoFalta] = useState<AlvoFalta | null>(null);
+  const [alvoPeso, setAlvoPeso] = useState<AlvoExcesso | null>(null);
+  const excessoQ = useExcessoPeso();
   const confFaltaQ = useConferenciaFalta();
 
   const [msgLinha, setMsgLinha] = useState<AlvoMensagem | null>(null);
@@ -3239,6 +3261,21 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       sku: item.sku ?? null,
       via: "menu_linha",
       log: { grupo: item.tag_sugerida },
+    });
+  }
+
+  /** Excesso de peso da LINHA: os mesmos pedidos que o drill-down mostra (grupo exato). */
+  function reportarExcessoLinha(item: PriorizadaRow) {
+    setAlvoPeso({
+      rotulo: `${item.sku ?? "?"} · ${item.tipo_envio ?? ""} (${item.qtd_pedidos ?? "?"} pedido${item.qtd_pedidos === 1 ? "" : "s"})`,
+      ids: async () => {
+        const base = supabaseExternal.from("view_separacao_pedidos").select("separacao_id");
+        const { data: d, error: e } = await (item.tag_sugerida
+          ? base.eq("tag_sugerida", item.tag_sugerida)
+          : base.eq("sku_unico", item.sku ?? "").eq("tipo_envio", item.tipo_envio ?? ""));
+        if (e) throw e;
+        return (d ?? []).map((x) => Number(x.separacao_id));
+      },
     });
   }
 
@@ -4112,6 +4149,10 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     if (falta > 0) {
       cartoes.push({ chave: "falta", tom: "a", label: "Falta de estoque", n: `${intBR(falta)} pedidos`, ctx: faltaNomes.join(" · "), onClick: () => irFila({ semEst: true }) });
     }
+    const pesoPendentes = (excessoQ.data ?? []).filter((a) => a.situacao === "pendente").length;
+    if (pesoPendentes > 0) {
+      cartoes.push({ chave: "peso", tom: "a", label: "Excesso de peso", n: `${intBR(pesoPendentes)} anúncio${pesoPendentes === 1 ? "" : "s"}`, ctx: "pedidos passaram do peso do canal · conferir o peso do anúncio", onClick: () => setAba("peso") });
+    }
     if (pedMulti > 0) {
       cartoes.push({ chave: "multi", tom: "n", label: "Multi SKU pendentes", n: `${intBR(pedMulti)} pedidos`, ctx: `${multisTodos.length} combinações · fora da impressão em massa`, onClick: () => setAba("multi") });
     }
@@ -4266,6 +4307,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           },
         },
         { t: "Reportar falta de estoque…", sub: "lê o saldo no Tiny", onClick: () => reportarFaltaLinha(item), disabled: reportandoLinha !== null },
+        { t: "Reportar excesso de peso…", sub: "passou do peso do canal", onClick: () => reportarExcessoLinha(item) },
         ...(f > 0 && item.sku ? [{
           t: "Estoque voltou", sub: "desfaz o balanço 0 no Tiny",
           onClick: () => { void desfazerZeramento(String(item.sku), perfil?.nome ?? null).then((ok) => { if (ok) void qc.invalidateQueries({ queryKey: ["separacao"] }); }); },
@@ -4402,6 +4444,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           onFeito={() => { void qc.invalidateQueries({ queryKey: ["separacao"] }); }}
         />
         <MensagemLoteDialog alvo={msgLinha} onClose={() => setMsgLinha(null)} enviadoPor={perfil?.nome ?? null} />
+        <ExcessoPesoDialog alvo={alvoPeso} onClose={() => setAlvoPeso(null)} />
 
         <header style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px" }}>
           <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
@@ -4448,6 +4491,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
             { id: "fila", nome: "Fila", n: pedFila, onClick: () => setAba("fila") },
             { id: "multi", nome: "Multi SKU", n: pedMulti, onClick: () => setAba("multi") },
             { id: "lotes", nome: "Lotes do dia", n: lotesHoje?.length ?? null, onClick: () => setAba("lotes") },
+            { id: "peso", nome: "Excesso de peso", n: pesoPendentes, onClick: () => setAba("peso") },
             { id: "monitor", nome: "Monitoramento", onClick: () => void navigate({ to: "/monitoramento" }) },
             { id: "hist", nome: "Histórico", onClick: () => void navigate({ to: "/historico-separacao", search: { modo: "tag" } }) },
           ]}
@@ -4469,6 +4513,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
         />
 
         {aba === "multi" && <MultiSkuPanel />}
+        {aba === "peso" && <ExcessoPesoPainel />}
         {aba === "lotes" && (
           <LotesDoDia
             printerId={printerId}

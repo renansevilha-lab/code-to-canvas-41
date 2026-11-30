@@ -34,6 +34,7 @@ import {
 } from "@/components/separacao/ui/kit";
 import { VisualNovoSep, confirmarSep, BotaoPm } from "@/components/separacao/ui/dialogos";
 import { FaltaEstoqueDialog, type AlvoFalta } from "@/components/separacao/FaltaEstoqueDialog";
+import { ExcessoPesoDialog, type AlvoExcesso } from "@/components/separacao/ExcessoPeso";
 
 // ============================================================================
 // Separação de pedidos MULTI SKU (aba própria em /separacao, 16/set/2026).
@@ -251,6 +252,7 @@ export function MultiSkuPanel() {
   const [pedidosAbertos, setPedidosAbertos] = useState<Set<number>>(new Set());
   const [sel, setSel] = useState<Set<string>>(new Set()); // chaves de combinação selecionadas
   const [alvoFalta, setAlvoFalta] = useState<AlvoFalta | null>(null);
+  const [alvoPeso, setAlvoPeso] = useState<AlvoExcesso | null>(null);
 
   // progresso (mesma barra da fila): enviando → impressora → concluído
   const [prog, setProg] = useState<{ etapa: string; etiquetas: number; fase: "enviando" | "impressora" | "concluido"; impressas?: number; pendentes?: number } | null>(null);
@@ -580,6 +582,10 @@ export function MultiSkuPanel() {
         { t: impressa(p) ? "Reimprimir (forçar)…" : "Imprimir só este", sub: impressa(p) ? "gera etiqueta em dobro" : undefined, perigo: impressa(p), disabled: ocupado, onClick: () => void imprimirUmPedido(p) },
         { t: "Marcar este embalado", sub: impressa(p) ? undefined : "imprima antes", disabled: ocupado || !impressa(p), onClick: () => void marcarEmbalado([p]) },
         { t: obs ? "Editar observação…" : "Observação…", onClick: () => { const chave = String(p.separacao_id); void editarObsSeparacao("pedido", chave, obs?.texto, perfil?.nome ?? null).then(recarregarObs); } },
+        {
+          t: "Reportar excesso de peso…", sub: "passou do peso do canal",
+          onClick: () => setAlvoPeso({ rotulo: `pedido ${p.numero_ecommerce ?? p.separacao_id}`, ids: async () => [p.separacao_id] }),
+        },
         ...p.itens.map((it) => ({
           t: `Falta de estoque · ${it.sku}`,
           sub: (it.nome ?? "").slice(0, 40) || undefined,
@@ -864,6 +870,7 @@ export function MultiSkuPanel() {
           )}
 
         {painel}
+        <ExcessoPesoDialog alvo={alvoPeso} onClose={() => setAlvoPeso(null)} />
         <FaltaEstoqueDialog alvo={alvoFalta} onClose={() => setAlvoFalta(null)} por={perfil?.nome ?? null}
           onFeito={() => { void qc.invalidateQueries({ queryKey: ["separacao"] }); }} />
         {!painel && modo === "pedido" && sel.size > 0 && (

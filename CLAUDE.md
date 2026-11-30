@@ -1366,6 +1366,31 @@ destino** (regra `CAPA_DO_DESTINO` da anuncio-publicar) e **onde está anunciado
 último envio pelo app). Telas antigas de reserva (`ProtecaoPacking`). **Fase 3 pendente:** conferência do envio como painel lateral
 em seções, aba Fotos como galeria única com "Adicionar fotos" e revisão foto a foto. **Não conferido na tela** (pede login).
 
+## 5.5.1.1 Excesso de peso: reporte na Separação e peso certo no anúncio (30/nov/2026, pedido do dono)
+
+- **Causa (50 pedidos acima do limite lidos ao vivo na Shopee):** a Shopee soma o peso DECLARADO no anúncio (o da variação, quando há) e só
+  oferece o envio se couber no limite. Limites de `logistics/get_channel_list`: **Entrega Rápida 10 kg, Turbo 18, Xpress/Retirada/Aéreo 30**.
+  Vários anúncios declaram menos que o real (16686, 16 kg, com 12,1; 16457, 10 kg, com 6,01). Xpress: 31 de 31 somavam ≤ 30 kg declarados com
+  32 a 60 kg reais. Entrega Rápida/Turbo: 14 de 19 abaixo do limite, 3 em 10,02 kg e **2 sem explicação** (item 49265190330: declara 12 kg hoje;
+  pode ter mudado depois da venda). `item_list[].weight` do pedido é o peso do ANÚNCIO, não o da variação.
+- **Custo (Shopee, 30 dias até 30/11, com os pesos de cadastro errados acertados na conta):** 82 pedidos acima do limite; **28% viraram
+  ITEM_MISSING** (0,44% nos demais), R$ 2.302 em reembolsos. A bancada mandava a quantidade que cabia ("Pesado. Enviando 6" em `separacao_obs`).
+- **Edge fn `separacao-excesso-peso`** (fonte no repositório; sessão de usuário): `previa`, `reportar`, `lista`, `anuncio` = módulo galpao ou ia;
+  `corrigir` e `resolver` = módulo **ia**. O servidor decide o valor: peso real do cadastro (kit = composição), **só aumenta**, uma chamada sem
+  repetir (Shopee `update_model` / `update_item`; ML `SELLER_PACKAGE_WEIGHT`), relê e só marca resolvido se conferir; registro em
+  `debug_fulfillment` (`modulo 'excesso-peso'`). ML: a API não dá o limite do envio; anúncio com peso MEDIDO pelo ML, no Full ou com variações
+  antigas fica bloqueado (limitar a quantidade no painel — pela API não dá, §5.11.5). Ensaio só de leitura por chave (hash no código) até
+  01/12 03:00 UTC.
+- **Sem tabela nova (DDL é fora do horário comercial):** eventos `excesso_peso` (1 por pedido, com os anúncios) e `excesso_peso_resolvido` em
+  `separacao_log`. Pedido feito depois da correção reabre o anúncio.
+- **Trava do cadastro:** areia/granulado cujo peso difere do nome em mais de 15% (e 0,5 kg) fica sem peso real e não é corrigida. Em 30/11:
+  **15679** (o mais vendido) está com 2 kg no espelho e **4 kg no Tiny** — o `produtos-peso` lê cada SKU uma vez só e nunca relê. No próprio Tiny
+  estão errados 14760 (1,25 × 4,25), 16723 (4,01 × 3), 15625/15626 (4 × 10), 15110 (2 × 4) e 14756 (4 × 5). O botão "Reler o peso do Tiny" grava
+  `produtos.peso_bruto` e muda também a divisão leves/pesados da fila e o prazo do Full. **Nenhum peso foi relido nem corrigido ainda.**
+- **Tela (só o visual novo):** "Reportar excesso de peso…" no menu ⋯ do pedido, da linha, do lote e do Multi SKU; aba "Excesso de peso" e cartão em
+  "Pede ação" (`src/components/separacao/ExcessoPeso.tsx`). Reportar avisa no Discord (canal pedidos) e não muda pedido nem anúncio.
+  **Nenhuma correção real feita:** o 1º uso confirma se a Shopee e o ML aceitam o peso novo (podem recusar com um envio ligado acima do limite).
+
 ## 5.5.2 Produção — envase da areia Bumi a partir do big bag (28/out/2026)
 
 A ACZ passou a FABRICAR: farinha de mandioca em big bag de 1.000 kg (Lotus, NF 19532, 4 bags, R$ 2,548/kg) envasada em
@@ -4813,6 +4838,7 @@ Desenho aprovado em https://claude.ai/artifact/L5QjFtFBfWJDaAmDx7uUQy, com o ped
 | `shopee-flashsale` | v11 (deploy 24, 21/out — escrita com `confirmar=1` só com login de usuário ou service role; a chave pública só lê e faz prévia; exceção: a rodada do robô `programar&auto=1` sem `dia`, cron 87; o front `chamarFlashsale` manda a sessão) · v10 (deploy 23 — limite de 50 VARIAÇÕES por relâmpago, §5.9.1.1); antes: v9 (deploy 22; a descrição ao lado é da v3 — ver §5.9.1 para v8/v9) | Relâmpago da Loja: leitura (slots/criteria/list/sale/catalogo) + escrita gated `confirmar=1` (criar/add-items/ativar/remover-itens/excluir) + **`programar` = RECONCILIAÇÃO**: compara `flashsale_programacao` com o que JÁ existe no slot de amanhã na Shopee e adiciona só o que falta — completa blocos existentes e cria blocos novos de até `flashsale_config.max_itens_bloco` produtos (default 10, limite do Seller Center), ativando só os novos. **ARMADILHA:** `get_time_slot_id` ESCONDE slot que já tem sale — o timeslot do dia vem das sales existentes primeiro. Cron jobid 87 (21h UTC; `&auto=1` respeita `automacao_ativa`, default OFF). Guarda de preço: pula promo ≥ original ou < 50%. Tela `/flash-sale` (busca no espelho `shopee_anuncios`; MC% via RPC `flashsale_mc_base` = comissão/imposto efetivos 60d + CMV kit-aware; grant só authenticated) |
 | `tiny-separacao` | v41 (deploy 48, 27/nov: `embalar-fila` — o app marca embalado na hora e o Tiny recebe depois, §5.5.0; fonte em `supabase/functions/tiny-separacao/`) · v33 | Sync da fila, tags de lote, embalar. `processar-abertos` confere o Tiny **ao vivo** e espelha na hora o que falta (fecha o gap de ~10 min do espelho); apos aprovar, marca `aprovada` no espelho (evita reprocesso/marcador duplicado) |
 | `separacao-falta` | v6 (deploy 9) | Reportar falta de estoque: marcador "FALTA ESTOQUE" no Tiny + aviso no Discord (canal `estoque` = #estoque-pedido-sem-estoque) + **balanço 0 no depósito Geral do Tiny** (`zerar=1`, kit exige `sku_zerar`) + agenda a conferência da Shopee. `?separacao_id=` um pedido; `?tag=` lote; `?grupo=` linha da fila; `&preview=1` lê o saldo ao vivo sem aplicar nada; `?desfazer=1&sku=` "estoque voltou". Grava `separacao_tiny.falta_estoque_em/_por`. Ver §5.0.2. Separada da tiny-separacao de propósito |
+| `separacao-excesso-peso` | v1 (deploy 3) | Excesso de peso: lê limite do envio, peso real e peso do anúncio (Shopee/ML), grava o reporte da bancada e corrige o peso do anúncio — ver §5.5.1.1 |
 | `produtos-peso` | v2 | Peso real do produto (`dimensoes.pesoBruto` do Tiny) → `produtos.peso_bruto`. Base da divisão de separação por peso — ver §5.0.3. `?modulo=preencher` (cron jobid 113, `9,39`), `refresh`, `sku=X`, `&dry=1` |
 | `estoque-conferir` | v1 | Fecha o ciclo da falta: lê o estoque **ao vivo** dos anúncios Shopee do SKU (`get_model_list` / `get_item_base_info`, duas lojas) e avisa no canal `estoque` se, depois do balanço 0 no Tiny, a Shopee ainda mostra estoque. `?modulo=conferir` (cron jobid 109, `4-59/5`), `&sku=X` força, `?modulo=estoque&sku=X` só leitura. Ver §5.0.2 |
 | `shopee-sync` | v20 | Pedidos Shopee |

@@ -10,6 +10,8 @@ export type EventoSep =
   | "tag_finalizada"
   | "embalado"
   | "falta_estoque"
+  | "excesso_peso"           // gravado pela separacao-excesso-peso (1 por pedido)
+  | "excesso_peso_resolvido" // idem, quando o anúncio é corrigido
   | "estoque_zerado"      // gravado pela separacao-falta (balanço 0 no Tiny)
   | "estoque_restaurado"; // idem, "estoque voltou"
 
