@@ -135,6 +135,11 @@ export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa
     for (const c of Object.values(out)) if (!("erro" in c)) for (const a of c.faltam ?? []) if (!m.has(a.id)) m.set(a.id, a);
     setPedidos((ant) => [...new Map([...ant, ...m.values()].map((a) => [a.id, a])).values()]);
     setConfDe(assinatura(t)); setOcupado("");
+    // o quadro desses campos fica abaixo da tabela e passava despercebido: avisa e rola até ele
+    if (m.size) {
+      toast.warning(`Falta preencher: ${[...m.values()].map((a) => a.nome).join(", ")}`, { description: "Uma vez só, no quadro amarelo abaixo da tabela: vale para o pai e todas as variações.", duration: 10000 });
+      setTimeout(() => document.getElementById("familia-amazon-campos")?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+    }
   }
 
   const cPai = conf[PAI];
@@ -266,7 +271,7 @@ export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa
           </div>
           {repetidas.length > 0 && <p className="text-xs text-destructive">{repetidas.map((l) => l.sku).join(", ")}: mesmo valor de outra variação — a Amazon não aceita dois iguais na família.</p>}
           {pedidos.length > 0 && (
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5 space-y-2">
+            <div id="familia-amazon-campos" className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5 space-y-2">
               <div className="text-xs text-amber-700 dark:text-amber-400">A Amazon exige estes campos. Preencha uma vez: vale para o pai e todas as variações. Depois, confira de novo.</div>
               <div className="flex flex-wrap gap-2">
                 {pedidos.map((a) => (
