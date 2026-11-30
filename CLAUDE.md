@@ -404,7 +404,8 @@ SQL + rollback em `docs/margem-flex-transportadora.sql`; definição anterior em
 **28/nov — a lista do Pedidos Integrados voltava vazia (500, statement timeout):** a `flex_frete_pedido` rodava com as
 permissões do usuário (RLS de produtos sem índice = varredura por pedido) e o LATERAL da view era achatado (a função
 rodava em todo pedido). Corrigido: `OFFSET 0` no LATERAL, peso por `LATERAL … LIMIT 1` e a função `security definer`
-(como a view). 8,2 s cancelado → ~1 s; md5 da view idêntico. Efeito extra: quem não tinha o módulo financeiro via o
+(como a view). 8,2 s cancelado → ~1 s. md5 da view idêntico só depois do OFFSET 0; depois da troca do peso ele mudou (nº de linhas, soma da margem e o
+peso dos 1.451 pedidos Flex iguais; causa não provada, talvez dados que mudaram entre as leituras) e não foi refeito depois do security definer. Efeito extra: quem não tinha o módulo financeiro via o
 crédito Flex "estimado". **Medir view pesada SEMPRE como authenticated** — como administrador o RLS some e o tempo engana.
 SQL e rollback em `docs/flex-frete-pedido-rapido.sql`.
 
@@ -1389,7 +1390,8 @@ em seções, aba Fotos como galeria única com "Adicionar fotos" e revisão foto
   `produtos.peso_bruto` e muda também a divisão leves/pesados da fila e o prazo do Full. **Nenhum peso foi relido nem corrigido ainda.**
 - **Tela (só o visual novo):** "Reportar excesso de peso…" no menu ⋯ do pedido, da linha, do lote e do Multi SKU; aba "Excesso de peso" e cartão em
   "Pede ação" (`src/components/separacao/ExcessoPeso.tsx`). Reportar avisa no Discord (canal pedidos) e não muda pedido nem anúncio.
-  **Nenhuma correção real feita:** o 1º uso confirma se a Shopee e o ML aceitam o peso novo (podem recusar com um envio ligado acima do limite).
+  Conferido no site com login: menu da linha, conferência (16581 ×10: 40,1 kg × 24,02 no anúncio) e a aba vazia; não conferidos: reportar de
+  verdade, os menus do pedido/lote/Multi SKU, a tela de pesos e o celular. **Nenhuma correção real feita:** o 1º uso confirma se a Shopee e o ML aceitam o peso novo (podem recusar com um envio ligado acima do limite).
 
 ## 5.5.2 Produção — envase da areia Bumi a partir do big bag (28/out/2026)
 
