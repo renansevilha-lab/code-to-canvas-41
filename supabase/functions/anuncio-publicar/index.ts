@@ -87,6 +87,11 @@
 //   preço nem código de barras; SKU na Amazon = o SKU do pai) e uma vez por VARIAÇÃO (opcoes.variacao = {sku} +
 //   opcoes.familia_amz = {pai_sku, tema, valor}: ficha nova com SKU, cadastro, peso, EAN e preço da variação, texto e
 //   fotos do pai, parentage_level child ligado ao pai e o atributo do tema = valor). "Já criou" passa a ser por SKU.
+// v19 (30/nov/2026, relato do dono com o pai 16837): AMAZON, ficha nova — (1) o TIPO DE PRODUTO sai do título do
+//   anúncio antes do nome do cadastro (o cadastro "Farinha de Mandioca Fina Bumi 4kg" virava FLOUR, alimento, e a
+//   Amazon pedia "Caminhos de Navegação Recomendados"; pelo título é ANIMAL_LITTER); (2) produto sem marca no espelho
+//   (pai e kits criados pelo app) herda a do produto base / componente do kit / pai, em vez de ir como "Genérico";
+//   (3) variação que é kit de 1 unidade de um produto usa o código de barras dele (é o mesmo produto).
 // v18 (28/nov/2026, opção B do dono): CAPA PRINCIPAL ESCOLHIDA NA CONFERÊNCIA — opcoes.capa = caminho de uma capa
 //   aprovada; a prévia devolve capas (todas as capas aprovadas) e capa_principal (a que vai). Sem escolha, a regra da loja.
 // v17 (06/nov/2026, opção B do dono): TÍTULO PRÓPRIO DA LOJA NA SHOPEE. Ottz e Bumi aparecem na mesma busca: a loja
@@ -1514,11 +1519,20 @@ async function montarCriarAmz(d: Dados, op: Opcoes, c: ContaAmz, existentes: Exi
     db.from("produto_kits").select("sku_componente, quantidade").eq("sku_kit", sku),
     cestTiny(d.cad?.id_tiny ? Number(d.cad.id_tiny) : null),
   ]);
+  const kit = (kitR.data ?? []) as any[];
+  const unidades = kit.length ? kit.reduce((s, k) => s + (Number(k.quantidade) || 1), 0) : 1;
+  // v19: kit de UMA unidade de um produto só = o mesmo produto, vale o código de barras dele
+  const umaUnidadeDe = kit.length === 1 && (Number(kit[0].quantidade) || 1) === 1 ? String(kit[0].sku_componente) : "";
+  const eanDoBase = umaUnidadeDe
+    ? String((await db.from("produtos").select("gtin").eq("sku", umaUnidadeDe).maybeSingle()).data?.gtin ?? "").replace(/\D/g, "")
+    : "";
   const digitado = ehPai ? "" : String(op.gtin ?? "").replace(/\D/g, "");
-  let ean: string | null = ehPai ? null : (digitado || String(d.extra?.gtin ?? tiny.gtin ?? cadR.data?.gtin ?? "").replace(/\D/g, "") || null);
+  let ean: string | null = ehPai ? null : (digitado || String(d.extra?.gtin ?? tiny.gtin ?? cadR.data?.gtin ?? "").replace(/\D/g, "") || eanDoBase || null);
   if (ean && !gtinValido(ean)) {
     pendencias.push(`o código de barras ${ean} não é válido (o EAN tem 13 dígitos e o último confere os outros)`);
     ean = null;
+  } else if (ean && !digitado && eanDoBase && ean === eanDoBase) {
+    avisos.push(`código de barras ${ean}: o do produto ${umaUnidadeDe} (esta variação é 1 unidade dele)`);
   } else if (ean && !digitado) {
     const { data: outros } = await db.from("produtos").select("sku").eq("gtin", ean).neq("sku", sku).eq("ativo", true).limit(3);
     if ((outros ?? []).length) {
@@ -1526,8 +1540,6 @@ async function montarCriarAmz(d: Dados, op: Opcoes, c: ContaAmz, existentes: Exi
       ean = null;
     }
   }
-  const kit = (kitR.data ?? []) as any[];
-  const unidades = kit.length ? kit.reduce((s, k) => s + (Number(k.quantidade) || 1), 0) : 1;
 
   // o produto já existe no catálogo? (pelo EAN; ASIN pai de variação não vende)
   let asins: { asin: string; titulo: string | null; marca: string | null; tipo: string | null; foto: string | null; url: string }[] = [];
@@ -1555,11 +1567,19 @@ async function montarCriarAmz(d: Dados, op: Opcoes, c: ContaAmz, existentes: Exi
   let tipo = String(op.tipo_produto ?? "").trim();
   if (caminho === "oferta") tipo = alvoAsin?.tipo || tipo || "PRODUCT";
   else {
-    const nome = String(cadR.data?.nome ?? b.titulo);
-    const tp = await API_AMZ(c, "GET", "/definitions/2020-09-01/productTypes", { marketplaceIds: c.mkt, keywords: nome.split(/\s+/).slice(0, 4).join(" "), locale: "pt_BR" });
-    const sug = ((tp.body?.productTypes ?? []) as any[]).map((x) => String(x.name));
+    // v19: o TÍTULO do anúncio (o que o comprador lê) manda; o nome do cadastro é só reserva — nome interno
+    // ("Farinha de Mandioca Fina…") fazia a Amazon sugerir FLOUR (alimento) para areia de gato.
+    const nomeCad = String(cadR.data?.nome ?? "");
+    const sugerir = async (texto: string): Promise<string[]> => {
+      const palavras = texto.split(/\s+/).filter(Boolean).slice(0, 4).join(" ");
+      if (!palavras) return [];
+      const tp = await API_AMZ(c, "GET", "/definitions/2020-09-01/productTypes", { marketplaceIds: c.mkt, keywords: palavras, locale: "pt_BR" });
+      return ((tp.body?.productTypes ?? []) as any[]).map((x) => String(x.name));
+    };
+    let sug = await sugerir(String(b.titulo ?? ""));
+    if (!sug.length) sug = await sugerir(nomeCad);
     tipos = [...new Set([...sug.slice(0, 6), ...TIPOS_AMZ_BASE])];
-    if (!tipo) tipo = /areia|granulado|s[ií]lica/i.test(nome) ? "ANIMAL_LITTER" : sug[0] || "PET_SUPPLIES";
+    if (!tipo) tipo = /areia|granulado|s[ií]lica/i.test(`${b.titulo ?? ""} ${nomeCad}`) ? "ANIMAL_LITTER" : sug[0] || "PET_SUPPLIES";
     if (!tipos.includes(tipo)) tipos.unshift(tipo);
   }
   const requisitos = caminho === "oferta" ? "LISTING_OFFER_ONLY" : "LISTING";
@@ -1593,7 +1613,20 @@ async function montarCriarAmz(d: Dados, op: Opcoes, c: ContaAmz, existentes: Exi
   // ---------------- formulário: campos que a pessoa confere (com sugestão) + os que a Amazon exigir
   const nomeProd = String(cadR.data?.nome ?? b.titulo);
   // Regra do dono (19/out): na Amazon, só a Bumi vai com a marca própria; o resto vai como "Genérico".
-  const marcaCad = String(d.produto?.marca ?? "").trim();
+  let marcaCad = String(d.produto?.marca ?? "").trim();
+  if (!marcaCad) {
+    // v19: pai e kits criados pelo app nascem sem marca no espelho: vale a do produto base, do componente do kit ou do pai
+    const { data: eu } = await db.from("produtos").select("sku_base").eq("sku", sku).maybeSingle();
+    const de = [...new Set([String(eu?.sku_base ?? ""), ...kit.map((k) => String(k.sku_componente)), String(d.skuPai ?? "")].filter(Boolean))];
+    if (de.length) {
+      const { data: ms } = await db.from("ia_produto").select("sku, marca").in("sku", de);
+      const achada = de.map((s) => ((ms ?? []) as any[]).find((m) => String(m.sku) === s)).find((m) => String(m?.marca ?? "").trim());
+      if (achada) {
+        marcaCad = String(achada.marca).trim();
+        if (caminho === "ficha") avisos.push(`marca "${marcaCad}": a do produto ${achada.sku} (este SKU está sem marca no cadastro)`);
+      }
+    }
+  }
   const ehBumi = /bumi/i.test(marcaCad);
   const marca = ehBumi ? marcaCad : "Genérico";
   if (caminho === "ficha" && !ehBumi) avisos.push(`marca na Amazon: "Genérico" (regra da casa: só a Bumi vai com a marca própria; no cadastro está "${marcaCad || "sem marca"}")`);
@@ -1602,8 +1635,9 @@ async function montarCriarAmz(d: Dados, op: Opcoes, c: ContaAmz, existentes: Exi
   const eanFicha = op.sem_gtin ? null : (ehBumi || digitado ? ean : null);
   // v14: palavras-chave escondidas (generic_keyword) = termos de busca que o título NÃO cobre
   const palavrasFicha = caminho === "ficha" ? (await termosDoAnuncio(sku, b.titulo)).palavras : "";
-  const liquido = /\b\d+\s*ml\b|spray|l[ií]quid|shampoo|lo[cç][aã]o|perfume|col[oô]nia/i.test(nomeProd);
-  const uso = /gat/i.test(nomeProd) && /c[aã]es|cachorr/i.test(nomeProd) ? "Cães e gatos" : /gat/i.test(nomeProd) ? "Gatos" : /c[aã]es|cachorr/i.test(nomeProd) ? "Cães" : "Animais de estimação";
+  const textoProd = `${b.titulo ?? ""} ${nomeProd}`; // v19: título do anúncio + nome do cadastro
+  const liquido = /\b\d+\s*ml\b|spray|l[ií]quid|shampoo|lo[cç][aã]o|perfume|col[oô]nia/i.test(textoProd);
+  const uso = /gat/i.test(textoProd) && /c[aã]es|cachorr/i.test(textoProd) ? "Cães e gatos" : /gat/i.test(textoProd) ? "Gatos" : /c[aã]es|cachorr/i.test(textoProd) ? "Cães" : "Animais de estimação";
   const sugestoes: Record<string, string> = caminho === "ficha" ? {
     brand: marca, manufacturer: marca, model_name: nomeProd.slice(0, 60), color: "",
     directions: "Siga as instruções da embalagem.", specific_uses_for_product: uso,

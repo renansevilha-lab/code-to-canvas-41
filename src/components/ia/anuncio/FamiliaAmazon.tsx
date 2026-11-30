@@ -21,11 +21,18 @@ import { calcularPreco, chamarPublicar, chamarVariacoes, type IaRascunho } from 
 
 interface Linha { sku: string; nome: string; valor: string; preco: string; ean: string; incluir: boolean }
 interface Atributo { id: string; nome: string; obrigatorio: boolean; valor: string; opcoes: string[] }
-interface Conferido { pendencias: string[]; avisos: string[]; titulo?: string; skuAmz?: string; temas?: string[]; tema?: string; faltam?: Atributo[] }
+interface Conferido { pendencias: string[]; avisos: string[]; titulo?: string; skuAmz?: string; temas?: string[]; tema?: string; faltam?: Atributo[]; tipo?: string; tipos?: string[]; marca?: string }
 interface Feito { sku: string; ok: boolean; item_id?: string; url?: string | null; erro?: string; pulado?: boolean }
 
 const numero = (s: string) => { const n = Number(String(s).replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) && n > 0 ? n : null; };
-const ehMedida = (vs: string[]) => vs.length > 0 && vs.every((v) => /\d/.test(v) && /(kg|g|ml|l|cm|un|unid|x)\b/i.test(v));
+const ehMedida = (vs: string[]) => vs.length > 0 && vs.every((v) => /\d/.test(v) && /(kg|g|ml|l|cm|un|unid|unidades?|x)\b/i.test(v));
+// nomes dos tipos de produto da Amazon que mais usamos (o resto aparece pelo código)
+const NOME_TIPO: Record<string, string> = { ANIMAL_LITTER: "Areia / granulado para pets", PET_SUPPLIES: "Artigos para pets", FLOUR: "Farinha (alimento)" };
+const nomeTipo = (t: string) => (NOME_TIPO[t] ? `${NOME_TIPO[t]} (${t})` : t);
+/** Roda as tarefas em grupos de `n` (a Amazon limita chamadas por segundo). */
+async function emGrupos<T>(itens: T[], n: number, f: (x: T) => Promise<void>) {
+  for (let i = 0; i < itens.length; i += n) await Promise.all(itens.slice(i, i + n).map(f));
+}
 const JA_EXISTE = /já existe o anúncio/i;
 
 export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa: string; rascunho: IaRascunho | null }) {
@@ -39,6 +46,10 @@ export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa
   // campos que a Amazon exige e vieram vazios (ex.: Cor em areia): preenchidos uma vez, valem para o pai e as variações
   const [extras, setExtras] = useState<Record<string, string>>({});
   const [pedidos, setPedidos] = useState<Atributo[]>([]);
+  // tipo de produto na Amazon: "" = o que a função escolher pelo título; o pai e as variações vão SEMPRE com o mesmo
+  const [tipo, setTipo] = useState("");
+  const [tipos, setTipos] = useState<string[]>([]);
+  const [marca, setMarca] = useState("");
 
   // variações ativas, com o valor da grade do Tiny (ou o fim do nome)
   const baseQ = useQuery({
@@ -78,43 +89,52 @@ export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa
 
   const escolhidas = (linhas ?? []).filter((l) => l.incluir);
   const repetidas = escolhidas.filter((l, i) => escolhidas.findIndex((o) => o.valor.trim().toLowerCase() === l.valor.trim().toLowerCase()) !== i);
-  const pedido = JSON.stringify({ tema, extras, l: escolhidas.map((l) => [l.sku, l.valor, l.preco, l.ean]) });
+  const assinatura = (t: string) => JSON.stringify({ tema, tipo: t, extras, l: escolhidas.map((l) => [l.sku, l.valor, l.preco, l.ean]) });
+  const pedido = assinatura(tipo);
   const atributos = () => { const a = Object.fromEntries(Object.entries(extras).filter(([, v]) => v.trim()).map(([k, v]) => [k, v.trim()])); return Object.keys(a).length ? { atributos: a } : {}; };
   const conferidoAgora = confDe === pedido;
   const destino = { canal: "amazon", empresa };
   const PAI = "__pai__";
 
-  const opPai = () => ({ modo: "criar", pai_amz: { tema }, ...atributos() });
-  const opFilho = (l: Linha) => ({
-    modo: "criar", preco: numero(l.preco), ...atributos(), ...(l.ean.trim() ? { gtin: l.ean.trim() } : {}),
+  const comTipo = (t: string) => (t ? { tipo_produto: t } : {});
+  const opPai = (t = tipo) => ({ modo: "criar", pai_amz: { tema }, ...comTipo(t), ...atributos() });
+  const opFilho = (l: Linha, t = tipo) => ({
+    modo: "criar", preco: numero(l.preco), ...comTipo(t), ...atributos(), ...(l.ean.trim() ? { gtin: l.ean.trim() } : {}),
     variacao: { sku: l.sku }, familia_amz: { pai_sku: sku, tema, valor: l.valor.trim() },
   });
   const ler = (r: any): Conferido => ({
     pendencias: r.pendencias ?? [], avisos: r.avisos ?? [], titulo: r.previa?.titulo,
     skuAmz: r.previa?.amazon?.sku_amazon, temas: r.previa?.amazon?.familia?.temas ?? [], tema: r.previa?.amazon?.familia?.tema,
     faltam: ((r.previa?.atributos ?? []) as Atributo[]).filter((a) => a.obrigatorio && !String(a.valor ?? "").trim()),
+    tipo: r.previa?.amazon?.tipo, tipos: r.previa?.amazon?.tipos ?? [], marca: r.previa?.amazon?.marca,
   });
 
   async function conferir() {
     if (!rascunho) return;
     setOcupado("conferindo"); setConf({}); setFeitos([]);
     const out: Record<string, Conferido | { erro: string }> = {};
+    // o pai primeiro: ele diz o tipo de produto, e as variações vão com o MESMO tipo
+    let t = tipo;
     try {
-      const p = ler(await chamarPublicar("previa", { rascunho_id: rascunho.id, destino, opcoes: opPai() }));
+      const p = ler(await chamarPublicar("previa", { rascunho_id: rascunho.id, destino, opcoes: opPai(t) }));
       out[PAI] = p;
       if (p.temas?.length) setTemas(p.temas);
+      if (p.tipos?.length) setTipos(p.tipos);
+      if (p.marca) setMarca(p.marca);
+      if (!t && p.tipo) { t = p.tipo; setTipo(p.tipo); }
     } catch (e) { out[PAI] = { erro: (e as Error).message }; }
     setConf({ ...out });
-    for (const l of escolhidas) {
-      try { out[l.sku] = ler(await chamarPublicar("previa", { rascunho_id: rascunho.id, destino, opcoes: opFilho(l) })); }
+    // as variações, 3 por vez (uma por vez levava ~5 s cada)
+    await emGrupos(escolhidas, 3, async (l) => {
+      try { out[l.sku] = ler(await chamarPublicar("previa", { rascunho_id: rascunho.id, destino, opcoes: opFilho(l, t) })); }
       catch (e) { out[l.sku] = { erro: (e as Error).message }; }
       setConf({ ...out });
-    }
+    });
     // junta os campos exigidos e vazios de todos (sem repetir), para a pessoa preencher uma vez
     const m = new Map<string, Atributo>();
     for (const c of Object.values(out)) if (!("erro" in c)) for (const a of c.faltam ?? []) if (!m.has(a.id)) m.set(a.id, a);
     setPedidos((ant) => [...new Map([...ant, ...m.values()].map((a) => [a.id, a])).values()]);
-    setConfDe(pedido); setOcupado("");
+    setConfDe(assinatura(t)); setOcupado("");
   }
 
   const cPai = conf[PAI];
@@ -177,7 +197,7 @@ export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa
   };
 
   return (
-    <Card><CardContent className="p-4 space-y-3">
+    <Card id="familia-amazon" className="scroll-mt-24"><CardContent className="p-4 space-y-3">
       <div className="flex items-center gap-2 text-sm font-medium"><Layers className="h-4 w-4" />Família na Amazon ({empresa === "svl" ? "SVL" : "ACZ"})</div>
       <p className="text-xs text-muted-foreground">
         Cria o anúncio <b>pai</b> (agrupa, não se vende) e um anúncio por <b>variação</b>, já ligados na mesma página da Amazon.
@@ -202,6 +222,21 @@ export function FamiliaAmazon({ sku, empresa, rascunho }: { sku: string; empresa
             )}
             <span className="text-muted-foreground">(SIZE = tamanho/peso, STYLE = tipo/estilo; a lista completa aparece depois de conferir)</span>
           </label>
+          {(tipo || marca) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+              {tipo && (
+                <label className="flex items-center gap-2">
+                  Tipo de produto na Amazon
+                  <select className="h-7 rounded border bg-background px-2 text-xs" value={tipo} disabled={!!ocupado}
+                    onChange={(e) => { setTipo(e.target.value); setPedidos([]); /* cada tipo exige campos diferentes */ }}>
+                    {[...new Set([tipo, ...tipos])].filter(Boolean).map((t) => <option key={t} value={t}>{nomeTipo(t)}</option>)}
+                  </select>
+                </label>
+              )}
+              {marca && <span>Marca: <b>{marca}</b></span>}
+              <span className="text-muted-foreground">vale para o pai e todas as variações</span>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead><tr className="text-left text-muted-foreground">

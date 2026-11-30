@@ -641,6 +641,23 @@ function Envio({ rascunho, canal, empresa, jaExiste, abertoInicial, abrirSinal, 
     }
   }
 
+  // produto PAI na Amazon (30/nov): em vez de uma conferência cheia de pendências, só o caminho certo.
+  // Com anúncio já existente, o padrão segue sendo atualizar (a conferência normal); o aviso só entra em "criar".
+  if (amz && paiSemVariacoes && (d ? true : jaExiste != null && jaExiste.length === 0)) {
+    const filhas = variacoesQ.data?.variacoes ?? [];
+    return (
+      <div className="rounded-md border px-3 py-2.5 text-sm space-y-2">
+        <div>
+          Este é um produto <b>com variações</b>{filhas.length ? ` (${filhas.join(", ")})` : ""}. Na Amazon ele entra pelo bloco{" "}
+          <b>Família na Amazon</b>, mais acima nesta aba: lá o sistema cria o anúncio pai e um anúncio por variação, já ligados.
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => document.getElementById("familia-amazon")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Ir para Família na Amazon</Button>
+          {existentes.length > 0 && <Button size="sm" variant="outline" onClick={() => trocar({ modo: "atualizar" })}>Atualizar anúncio existente</Button>}
+        </div>
+      </div>
+    );
+  }
   if (!aberto) {
     const n = jaExiste?.length ?? 0;
     return (
