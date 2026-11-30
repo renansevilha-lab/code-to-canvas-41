@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { BotaoAnexar, GaleriaAnexos, JanelaAnexos, MiniaturasPendentes } from "@/components/devolucoes/Anexos";
 import { Copiavel } from "@/components/devolucoes/Copiavel";
-import { useQuery } from "@tanstack/react-query";
-import { PackageSearch, Loader2, Check, ScanLine, AlertTriangle, Package as PackageIcon, Minus, Plus, ClipboardCheck } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { PackageSearch, Loader2, Check, ScanLine, AlertTriangle, Package as PackageIcon, Minus, Plus, ClipboardCheck, Paperclip } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { toast } from "sonner";
 
@@ -13,6 +14,9 @@ import { cn } from "@/lib/utils";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { useAuth } from "@/hooks/useAuth";
 import { rotuloCanal } from "@/lib/canais";
+import {
+  contarAnexos, descartarPendentes, prepararAnexos, registrarAnexos, subirArquivos, type AnexoPendente,
+} from "@/lib/devolucaoAnexos";
 
 // ============================================================================
 // Devoluções recebidas (Fase A) — o pacote físico chega, o operador bipa/digita
@@ -28,6 +32,8 @@ import { rotuloCanal } from "@/lib/canais";
 // ml_envio_devolucao). É o único caminho: não há nº de pedido na etiqueta.
 // TikTok Shop: a etiqueta J&T (999881…) casa por tiktok_rastreios (edge fn
 // tiktok-rastreio); status/itens/motivo vêm de tiktok_pedidos/_itens/_devolucoes.
+// Anexos (30/nov/2026): foto/vídeo/PDF por item ou gerais, na conferência e pela lista
+// (botão Anexos, inclusive nas já conferidas) — src/lib/devolucaoAnexos.ts.
 // ============================================================================
 
 type Estado = "ok" | "quebrado" | "furado" | "faltando";
@@ -82,7 +88,7 @@ interface Recebida {
   status: string; recebido_em: string; recebido_por: string | null;
   conferido_ok: boolean | null; observacao: string | null;
   devolucao_recebida_itens?: {
-    sku: string | null; estado?: string | null; observacao?: string | null;
+    sku: string | null; nome_produto?: string | null; estado?: string | null; observacao?: string | null;
     qtd_esperada?: number | null; qtd_recebida?: number | null;
   }[];
 }
@@ -159,6 +165,7 @@ function Pill({ cor, children }: { cor: string; children: ReactNode }) {
 
 export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo: string; n: number } | null } = {}) {
   const { user } = useAuth();
+  const qc = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
   const [termo, setTermo] = useState("");
   const [buscando, setBuscando] = useState(false);
@@ -171,6 +178,11 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
   const [conferindoId, setConferindoId] = useState<string | null>(null);
   // Etiqueta do ML que a API não mostra (devolução ao remetente): lista de candidatos
   const [mostrarRemetente, setMostrarRemetente] = useState(false);
+  // Anexos escolhidos e ainda não salvos. O id da devolução nova nasce aqui (e não no
+  // banco) porque os arquivos sobem antes dela, e tentar de novo reaproveita o mesmo id.
+  const [anexos, setAnexos] = useState<AnexoPendente[]>([]);
+  const novoId = useRef<string | null>(null);
+  const [janela, setJanela] = useState<Recebida | null>(null);
 
   useEffect(() => { inputRef.current?.focus(); }, []);
 
@@ -206,7 +218,7 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
     queryFn: async (): Promise<Recebida[]> => {
       const { data, error } = await supabaseExternal
         .from("devolucoes_recebidas")
-        .select("id, order_sn, tiny_numero, marca_canal, shopee_status, forma_envio, motivo_devolucao, status, recebido_em, recebido_por, conferido_ok, observacao, devolucao_recebida_itens(sku, estado, observacao, qtd_esperada, qtd_recebida)")
+        .select("id, order_sn, tiny_numero, marca_canal, shopee_status, forma_envio, motivo_devolucao, status, recebido_em, recebido_por, conferido_ok, observacao, devolucao_recebida_itens(sku, nome_produto, estado, observacao, qtd_esperada, qtd_recebida)")
         .order("recebido_em", { ascending: false })
         .limit(100);
       if (error) throw error;
@@ -216,14 +228,42 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
   });
 
   const lista = listaQ.data ?? [];
+  const idsLista = lista.map((r) => r.id);
+  const qtdAnexosQ = useQuery({
+    queryKey: ["devolucao-anexos", "contagem", idsLista],
+    enabled: idsLista.length > 0,
+    queryFn: () => contarAnexos(idsLista),
+    placeholderData: (ant) => ant,
+  });
   const fotosItens = useFotos(conf.map((c) => c.sku));
   const fotosLista = useFotos(lista.map((r) => r.devolucao_recebida_itens?.[0]?.sku));
 
-  function limpar() { setTermo(""); setPedido(null); setConf([]); setObs(""); setConferindoId(null); inputRef.current?.focus(); }
+  /** salvos = os arquivos já pertencem a uma devolução gravada: não apagar do armazenamento. */
+  function limparAnexos(salvos = false) {
+    descartarPendentes(anexos, !salvos);
+    setAnexos([]);
+    novoId.current = null;
+  }
+  function anexar(arquivos: File[], indice: number | null) {
+    const c = indice == null ? null : conf[indice];
+    const { ok, recusados } = prepararAnexos(arquivos, indice, c ? { sku: c.sku, nome: c.nome } : null);
+    if (recusados.length) toast.error("Arquivo não anexado", { description: recusados.join(" · ") });
+    setAnexos((v) => [...v, ...ok]);
+  }
+  function tirarAnexo(p: AnexoPendente) {
+    descartarPendentes([p], true);
+    setAnexos((v) => v.filter((x) => x.chave !== p.chave));
+  }
+
+  function limpar(anexosSalvos = false) {
+    limparAnexos(anexosSalvos);
+    setTermo(""); setPedido(null); setConf([]); setObs(""); setConferindoId(null); inputRef.current?.focus();
+  }
 
   async function buscar(valor?: string) {
     const raw = (valor ?? termo).trim();
-    if (!raw) return;
+    if (!raw || salvando) return;
+    limparAnexos();
     setBuscando(true); setErro(null); setPedido(null); setConf([]); setConferindoId(null); setObs(""); setMostrarRemetente(false);
     try {
       // Blocos alfanuméricos do valor bipado (>= 8) + o texto inteiro se for puro
@@ -447,6 +487,8 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
 
   // Abre a conferência de um registro JÁ recebido (pendente) a partir da lista.
   async function abrirConferencia(r: Recebida) {
+    if (salvando) return;
+    limparAnexos();
     const { data: itens } = await supabaseExternal
       .from("devolucao_recebida_itens")
       .select("sku, nome_produto, qtd_esperada, qtd_recebida, estado, observacao")
@@ -475,6 +517,9 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
     setSalvando(true);
     try {
       const conferidoOk = conferir ? conf.every((c) => c.estado === "ok" && c.qtd_recebida === c.qtd_esperada) : null;
+      // Arquivos primeiro: se um falhar, nada é salvo e a conferência continua na tela.
+      const idAlvo = conferindoId ?? (novoId.current ??= crypto.randomUUID());
+      await subirArquivos(idAlvo, anexos);
 
       if (conferindoId) {
         // Conferência de um registro já existente -> UPDATE.
@@ -493,19 +538,22 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
         }
         toast.success(`Conferência do pedido ${pedido.order_sn} salva`, { description: conferidoOk ? "Tudo certo ✓" : "Com ressalva" });
       } else {
-        // Novo registro (scan) -> INSERT (só registrar OU já conferido).
-        const { data: dev, error } = await supabaseExternal.from("devolucoes_recebidas").insert({
-          order_sn: pedido.order_sn, tiny_numero: pedido.tiny_numero, rastreio: pedido.rastreio,
+        // Novo registro (scan) -> grava com o id desta tela (só registrar OU já conferido).
+        // Upsert + limpar itens: tentar de novo depois de uma falha não duplica nada.
+        const devId = idAlvo;
+        const { error } = await supabaseExternal.from("devolucoes_recebidas").upsert({
+          id: devId, order_sn: pedido.order_sn, tiny_numero: pedido.tiny_numero, rastreio: pedido.rastreio,
           marketplace: marketplaceDoCanal(pedido.marca_canal), marca_canal: pedido.marca_canal,
           empresa: empresaDoCanal(pedido.marca_canal), shopee_status: pedido.shopee_status,
           forma_envio: pedido.forma_envio,
           motivo_devolucao: pedido.motivo_devolucao, texto_devolucao: pedido.texto_devolucao,
           status: conferir ? "conferida" : "recebida", recebido_por: user?.email ?? null,
           conferido_ok: conferidoOk, observacao: obs.trim() || null,
-        }).select("id").single();
+        }, { onConflict: "id" });
         if (error) throw error;
-        const devId = (dev as { id: string }).id;
         if (conf.length) {
+          const { error: e1 } = await supabaseExternal.from("devolucao_recebida_itens").delete().eq("devolucao_id", devId);
+          if (e1) throw e1;
           const linhas = conf.map((c) => ({
             devolucao_id: devId, sku: c.sku, nome_produto: c.nome, qtd_esperada: c.qtd_esperada,
             qtd_recebida: conferir ? c.qtd_recebida : null, estado: conferir ? c.estado : null, observacao: c.obs.trim() || null,
@@ -518,7 +566,17 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
           { description: conferir ? (conferidoOk ? "Tudo certo ✓" : "Com ressalva") : "Confira os itens quando quiser, pela lista." },
         );
       }
-      limpar();
+      // A devolução já está salva: se só o registro dos anexos falhar, avisa e segue
+      // (sem apagar os arquivos — a resposta pode ter se perdido com o registro feito).
+      try {
+        await registrarAnexos(idAlvo, anexos);
+      } catch (e) {
+        toast.error("A devolução foi salva, mas os anexos podem ter ficado de fora", {
+          description: `Confira no botão Anexos da lista e anexe de novo se faltar. (${(e as Error).message})`, duration: 15000,
+        });
+      }
+      void qc.invalidateQueries({ queryKey: ["devolucao-anexos"] });
+      limpar(true);
       listaQ.refetch();
     } catch (e) {
       toast.error("Falha ao salvar devolução", { description: (e as Error).message });
@@ -540,7 +598,7 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
             placeholder="Rastreio (BR…) ou nº do pedido"
             className="flex-1 min-w-0 bg-transparent border-0 outline-none font-mono text-[22px] font-semibold text-foreground placeholder:text-muted-foreground/60"
           />
-          <Button type="submit" className="h-12 px-6 text-[14.5px] font-bold gap-2 shrink-0" disabled={buscando || !termo.trim()}>
+          <Button type="submit" className="h-12 px-6 text-[14.5px] font-bold gap-2 shrink-0" disabled={buscando || salvando || !termo.trim()}>
             {buscando ? <Loader2 className="h-4 w-4 animate-spin" /> : <PackageSearch className="h-4 w-4" />}
             Buscar
           </Button>
@@ -672,16 +730,23 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
                     </div>
                     <Input value={c.obs} onChange={(e) => setConfItem(i, { obs: e.target.value })} placeholder="Observação do item"
                       className="h-8 flex-1 min-w-[140px] text-[12.5px]" />
+                    <BotaoAnexar onArquivos={(a) => anexar(a, i)} disabled={salvando}
+                      rotulo={tint ? "Anexar divergência" : "Anexar"} cor={tint} />
+                    <MiniaturasPendentes pendentes={anexos.filter((p) => p.indice === i)} onTirar={tirarAnexo} disabled={salvando} />
                   </div>
                 );
               })}
             </div>
           )}
 
+          {conferindoId && <GaleriaAnexos devolucaoId={conferindoId} titulo="Anexos já salvos" />}
+          <MiniaturasPendentes pendentes={anexos.filter((p) => p.indice == null)} onTirar={tirarAnexo} disabled={salvando} />
+
           <div className="flex items-center gap-3 flex-wrap">
             <Input value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Observação geral"
               className="flex-1 min-w-[220px] h-11 bg-muted/50" />
-            <Button variant="outline" className="h-11 px-4" onClick={limpar}>Cancelar</Button>
+            <BotaoAnexar onArquivos={(a) => anexar(a, null)} disabled={salvando} rotulo="Anexo geral" className="h-11 px-4 text-sm" />
+            <Button variant="outline" className="h-11 px-4" disabled={salvando} onClick={() => limpar()}>Cancelar</Button>
             {conferindoId ? (
               <Button className="h-11 px-5 gap-2 font-bold" disabled={salvando} onClick={() => void salvar(true)}>
                 {salvando ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardCheck className="h-4 w-4" />}
@@ -724,6 +789,7 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
                     <th className="text-left py-3 px-2 font-bold whitespace-nowrap">Pedido</th>
                     <th className="text-left py-3 px-2 font-bold whitespace-nowrap">Canal</th>
                     <th className="text-left py-3 px-2 font-bold whitespace-nowrap">Conferência / Observação</th>
+                    <th className="text-left py-3 px-2 font-bold whitespace-nowrap">Anexos</th>
                     <th className="text-left py-3 px-2 font-bold whitespace-nowrap">Por</th>
                   </tr>
                 </thead>
@@ -791,6 +857,13 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
                             </div>
                           )}
                         </td>
+                        <td className="py-3 px-2">
+                          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={() => setJanela(r)}
+                            title="Ver ou incluir fotos, vídeos e PDF desta devolução">
+                            <Paperclip className="h-3.5 w-3.5" />
+                            {qtdAnexosQ.data?.[r.id] ? <span className="font-bold tabular-nums">{qtdAnexosQ.data[r.id]}</span> : "Anexar"}
+                          </Button>
+                        </td>
                         <td className="py-3 px-2 text-[12.5px] whitespace-nowrap">{(r.recebido_por ?? "").split("@")[0]}</td>
                       </tr>
                     );
@@ -801,6 +874,12 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
           </Card>
         )}
       </div>
+
+      <JanelaAnexos onFechar={() => setJanela(null)}
+        devolucao={janela && {
+          id: janela.id, order_sn: janela.order_sn,
+          itens: (janela.devolucao_recebida_itens ?? []).map((it) => ({ sku: it.sku, nome: it.nome_produto ?? null })),
+        }} />
     </div>
   );
 }

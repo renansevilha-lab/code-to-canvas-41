@@ -1153,6 +1153,24 @@ Shopee + [SVLL] ML); depois Ottz.
   kit na SVL ou criar essas notas à mão). Estado SVL em 23/nov: 1.083 criadas (R$ 59.956), 950 autorizadas, 87
   pendentes sem kit (autorizam a ~12/h), 1 rejeitada (002803/12).
 
+## 5.2.3 Anexos na conferência de devolução (30/nov/2026)
+
+Pedido do dono: quem confere já sobe ali mesmo as fotos dos itens com divergência. Aba **Recebidas** de `/devolucoes`
+(`DevolucoesRecebidas.tsx` + `src/components/devolucoes/Anexos.tsx` + `src/lib/devolucaoAnexos.ts`):
+- **Onde:** botão em cada item ("Anexar"; vira "Anexar divergência" na cor do problema), "Anexo geral" no rodapé e, na
+  lista, o botão **Anexos** (com a contagem) que vale também para devolução **já conferida**. No painel do caso (Pede
+  resposta), a galeria "Anexos da conferência" é só leitura. Foto, vídeo (MP4/MOV/WebM/3GP) ou PDF, até 50 MB; foto é
+  reduzida no navegador (2000 px, JPG). Anexar NÃO é obrigatório. Sem `capture`: o celular oferece câmera ou galeria.
+- **Banco:** bucket privado `devolucoes-anexos` (pasta `<devolucao_id>/`) + tabela **`devolucao_anexos`** por devolução +
+  `sku`/`item_nome` (nulos = geral). **Não aponta para `devolucao_recebida_itens`**: salvar a conferência apaga e recria
+  os itens. Módulos `devolucoes`/`galpao`/`financeiro`; apagar só quem enviou ou `todos`; sem UPDATE; autor e data pelo
+  banco (grant por coluna). Migração `devolucao_anexos`, SQL + rollback em `docs/devolucao-anexos.sql`.
+- **Ordem ao salvar:** arquivos → devolução → itens → registro dos anexos. Falhou o arquivo = nada salvo e o formulário
+  fica. O id da devolução nova nasce na tela (`novoId`) e a gravação é upsert + limpar itens: repetir não duplica. A busca
+  fica travada enquanto salva. Cancelar ou bipar outro pedido apaga o que já tinha subido.
+- Testado: permissões e repetição no banco (transação desfeita) e a tela com Supabase simulado (falha + nova tentativa,
+  celular). **Não conferido com login** (envio real ao Storage).
+
 ## 5.3 DRE — categorização de despesas e camada de override
 
 **Fonte das despesas:** `contas_pagar` é **espelho do Tiny**, re-sincronizado

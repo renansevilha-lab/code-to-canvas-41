@@ -19,6 +19,7 @@ import { Foto, Spinner } from "@/components/separacao/ui/kit";
 import { InfoDevolucaoCampos } from "@/components/InfoDevolucaoShopee";
 import type { InfoDevolucao } from "@/lib/shopeeDevolucao";
 import { AcoesMl } from "./AcoesMl";
+import { GaleriaAnexos } from "./Anexos";
 import {
   acaoEsperada, arquivoParaBase64, brl, chamarShopee, contarUsoModelo, dia, diaHora, lerCaso, lerSugestoes, linkMarketplace, lojaDe,
   marcarCausaNaEntrada, modoEnvioPt, motivoPt, prazoTexto, registrarResposta, salvarModelo, GRUPO_CAUSA_PT, SOLUCAO_PT,
@@ -386,6 +387,7 @@ export function PainelCaso({ caso, causas, onFechar, onMudou, embutido }: { caso
                 <span>{det.entrada.itens.map((i) => `${i.sku}: ${ESTADO_ITEM_PT[i.estado ?? "ok"] ?? i.estado}${i.qtd_recebida != null && i.qtd_esperada != null && i.qtd_recebida !== i.qtd_esperada ? ` (${i.qtd_recebida}/${i.qtd_esperada})` : ""}${i.observacao ? ` — ${i.observacao}` : ""}`).join(" · ")}</span>
               </div>
             )}
+            {det?.entrada && <GaleriaAnexos devolucaoId={det.entrada.id} titulo="Anexos da conferência" somenteLeitura />}
             <div style={linha}><span style={rot}>Quem separou</span><span>{det?.separador ?? caso.separador ?? <span style={{ color: "var(--pm-t3)" }}>sem TAG finalizada</span>}</span></div>
             {det?.tiny && (
               <div style={linha}><span style={rot}>Tiny</span>
