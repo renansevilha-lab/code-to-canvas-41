@@ -3,7 +3,7 @@
 // ----------------------------------------------------------------------------
 // Pedido do dono: botão "Reportar excesso de peso" — pedido que passou do peso permitido no canal — e alterar
 // o anúncio na Shopee / no Mercado Livre para não acontecer de novo.
-// Por que acontece (50 pedidos conferidos ao vivo em 30/nov): a Shopee soma o peso DECLARADO no anúncio (o da
+// Por que acontece (98 de 107 pedidos, com o peso do anúncio lido em 30/nov; ver CLAUDE.md §5.5.1.1): a Shopee soma o peso DECLARADO no anúncio (o da
 // variação, quando há) e só oferece o envio se a soma cabe no limite do canal (get_channel_list: Entrega Rápida
 // 10 kg, Turbo 18, Xpress/Retirada 30). Anúncio declarando menos que o real = carrinho acima do limite.
 // A correção é pôr no anúncio o peso REAL (cadastro; kit = soma da composição). Só AUMENTA, nunca diminui.

@@ -1369,13 +1369,17 @@ em seções, aba Fotos como galeria única com "Adicionar fotos" e revisão foto
 
 ## 5.5.1.1 Excesso de peso: reporte na Separação e peso certo no anúncio (30/nov/2026, pedido do dono)
 
-- **Causa (50 pedidos acima do limite lidos ao vivo na Shopee):** a Shopee soma o peso DECLARADO no anúncio (o da variação, quando há) e só
+- **Causa (107 pedidos acima do limite, 60 dias até 30/11, comparados com o peso do anúncio lido ao vivo em 30/11):** a Shopee soma o peso DECLARADO no anúncio (o da variação, quando há) e só
   oferece o envio se couber no limite. Limites de `logistics/get_channel_list`: **Entrega Rápida 10 kg, Turbo 18, Xpress/Retirada/Aéreo 30**.
-  Vários anúncios declaram menos que o real (16686, 16 kg, com 12,1; 16457, 10 kg, com 6,01). Xpress: 31 de 31 somavam ≤ 30 kg declarados com
-  32 a 60 kg reais. Entrega Rápida/Turbo: 14 de 19 abaixo do limite, 3 em 10,02 kg e **2 sem explicação** (item 49265190330: declara 12 kg hoje;
-  pode ter mudado depois da venda). `item_list[].weight` do pedido é o peso do ANÚNCIO, não o da variação.
-- **Custo (Shopee, 30 dias até 30/11, com os pesos de cadastro errados acertados na conta):** 82 pedidos acima do limite; **28% viraram
-  ITEM_MISSING** (0,44% nos demais), R$ 2.302 em reembolsos. A bancada mandava a quantidade que cabia ("Pesado. Enviando 6" em `separacao_obs`).
+  Vários anúncios declaram menos que o real (16686, 16 kg, com 12,1; 16457, 10 kg, com 6,01). **98 dos 107**
+  cabiam no limite pelo peso do anúncio; 5 somavam 10,02 kg na Entrega Rápida (16330 ×2); 2 são da variação 16697, que não existe mais; **2 sem
+  explicação** (item 49265190330: declara 12 kg hoje; pode ter mudado depois da venda). **Erro corrigido no mesmo dia:** o 1º teste (50 pedidos)
+  contava 7 do 16745 como 12 kg declarados 9; ele é 3 × 16723 de 3 kg = **9 kg, e os dois anúncios (40086485946 e 50371018942) estão CERTOS**
+  (3/6/9 kg). O dono autorizou a correção com base nesse erro; **nada foi alterado**. `item_list[].weight` do pedido é o peso do ANÚNCIO, não o da variação.
+- **Custo (Shopee sem Full, 60 dias até 30/11, com os pesos errados ou zerados acertados na conta — também 16452, 16454, 16453 e 15822, que
+  estão com peso 0):** 127 pedidos acima do limite (84 em 30 dias), 30 cancelados; dos 97 restantes, **36 (37%) têm devolução ITEM_MISSING**
+  (0,47% nos demais), R$ 4.207,86 pedidos nelas. Os que mais passam: kits de 20 kg comprados ×2 no Xpress (15825, 16305, 16716, 15191, 15996,
+  16027). ML sem Full: 1 pedido acima de 30 kg (cancelado). 137 pedidos da Shopee ficaram fora por falta de peso. A bancada mandava a quantidade que cabia ("Pesado. Enviando 6" em `separacao_obs`).
 - **Edge fn `separacao-excesso-peso`** (fonte no repositório; sessão de usuário): `previa`, `reportar`, `lista`, `anuncio` = módulo galpao ou ia;
   `corrigir` e `resolver` = módulo **ia**. O servidor decide o valor: peso real do cadastro (kit = composição), **só aumenta**, uma chamada sem
   repetir (Shopee `update_model` / `update_item`; ML `SELLER_PACKAGE_WEIGHT`), relê e só marca resolvido se conferir; registro em
