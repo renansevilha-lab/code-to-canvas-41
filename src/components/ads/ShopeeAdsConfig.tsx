@@ -36,6 +36,9 @@ export interface ShopeeAdsConfig {
   lojas: ConfigLoja[];
 }
 
+export async function chamarShopeeAds(body: Record<string, unknown>) {
+  return chamar(body);
+}
 async function chamar(body: Record<string, unknown>) {
   const { data, error } = await supabaseExternal.functions.invoke(FN, { body });
   if (error) {

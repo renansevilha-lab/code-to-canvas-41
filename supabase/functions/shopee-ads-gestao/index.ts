@@ -134,8 +134,15 @@ async function lerConfig(ctx: Ctx, ids: string[]): Promise<{ lista: Config[]; er
 }
 
 /** O que muda e se a campanha aceita (só "manual"; meta de ROAS só com lance automático). */
-function planejar(c: Config, budget: number | null, roas: number | null) {
-  const pend: string[] = []; const trocas: { acao: string; campo: string; de: number | null; para: number }[] = [];
+function planejar(c: Config, budget: number | null, roas: number | null, status: string | null = null) {
+  const pend: string[] = []; const trocas: { acao: string; campo: string; de: any; para: any }[] = [];
+  // ligar/pausar (30/nov/2026): edit_action "pause" / "resume"
+  if (status != null) {
+    if (status !== "paused" && status !== "ongoing") pend.push("situação precisa ser paused ou ongoing");
+    else if (status === "paused" && c.status === "ongoing") trocas.push({ acao: "pause", campo: "status", de: c.status, para: "paused" });
+    else if (status === "ongoing" && c.status === "paused") trocas.push({ acao: "resume", campo: "status", de: c.status, para: "ongoing" });
+    else if (c.status !== status) pend.push(`a campanha está "${c.status}": só dá para pausar uma campanha em andamento ou religar uma pausada`);
+  }
   if (c.ad_type !== "manual") pend.push(`campanha do tipo "${c.ad_type}" — a API só edita campanhas de anúncio de produto (tipo manual)`);
   if (budget != null) {
     if (!(budget > 0)) pend.push("orçamento precisa ser maior que zero");
@@ -375,7 +382,8 @@ serve(async (req: Request) => {
       const { lista, erros } = await lerConfig(ctx, [campaignId]);
       const atual = lista[0];
       if (!atual) return json({ ok: false, erro: `campanha ${campaignId} não encontrada nesta loja ${erros.join("; ")}` }, { status: 404 });
-      const { pend, trocas } = planejar(atual, budget, roas);
+      const status = p("status") != null && p("status") !== "" ? String(p("status")) : null;
+      const { pend, trocas } = planejar(atual, budget, roas, status);
       if (!confirmar || pend.length) return json({ ok: !pend.length, previa: true, atual, trocas, pendencias: pend });
 
       // escrita: só com login de usuário
@@ -386,7 +394,8 @@ serve(async (req: Request) => {
 
       const resultados: any[] = [];
       for (const t of trocas) {
-        const corpo = { reference_id: crypto.randomUUID(), campaign_id: Number(campaignId), edit_action: t.acao, [t.campo]: t.para };
+        const corpo: Record<string, unknown> = { reference_id: crypto.randomUUID(), campaign_id: Number(campaignId), edit_action: t.acao };
+        if (t.campo !== "status") corpo[t.campo] = t.para;
         const r = await shopeePost(ctx, "/api/v2/ads/edit_manual_product_ads", corpo);
         const ok = !r.error;
         resultados.push({ ...t, ok, erro: r.error || null, mensagem: r.message || null, resposta: r.response ?? null });

@@ -124,6 +124,7 @@ const ROTA_MODULO: Array<[string, string]> = [
   ["/amazon", "produtos"],
   ["/produtos", "produtos"],
   ["/ads-shopee", "ads"],
+  ["/ads", "ads"],
   ["/ads-ml", "ads"],
   ["/ads-amazon", "ads"],
   ["/saude-ml", "ads"],

@@ -17,7 +17,7 @@ import { supabaseExternal } from "@/integrations/supabase/external-client";
 
 const FN = "amazon-ads-sync";
 
-async function chamarGestao(body: Record<string, unknown>) {
+export async function chamarGestao(body: Record<string, unknown>) {
   const { data, error } = await supabaseExternal.functions.invoke(FN, { body: { modulo: "gestao", ...body } });
   if (error) {
     let msg = error.message;

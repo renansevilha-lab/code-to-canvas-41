@@ -115,11 +115,9 @@ export const NAV_GROUPS: NavGroup[] = [
     cor: "#F472B6",
     items: [
       {
-        title: "ADS", url: "/ads-shopee", icon: Megaphone, modulo: "ads",
+        title: "ADS", url: "/ads", icon: Megaphone, modulo: "ads",
         abas: [
-          { nome: "Shopee", url: "/ads-shopee" },
-          { nome: "Mercado Livre", url: "/ads-ml" },
-          { nome: "Amazon", url: "/ads-amazon" },
+          { nome: "Campanhas", url: "/ads" },
           { nome: "Saúde dos anúncios ML", url: "/saude-ml" },
         ],
       },

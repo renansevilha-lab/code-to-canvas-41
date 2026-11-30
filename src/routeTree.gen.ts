@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AEnviarRouteImport } from './routes/a-enviar'
+import { Route as AdsRouteImport } from './routes/ads'
 import { Route as AdsAmazonRouteImport } from './routes/ads-amazon'
 import { Route as AdsMlRouteImport } from './routes/ads-ml'
 import { Route as AdsShopeeRouteImport } from './routes/ads-shopee'
@@ -67,6 +68,11 @@ const IndexRoute = IndexRouteImport.update({
 const AEnviarRoute = AEnviarRouteImport.update({
   id: '/a-enviar',
   path: '/a-enviar',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdsRoute = AdsRouteImport.update({
+  id: '/ads',
+  path: '/ads',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdsAmazonRoute = AdsAmazonRouteImport.update({
@@ -308,6 +314,7 @@ const IaPromptsRoute = IaPromptsRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/a-enviar': typeof AEnviarRoute
+  '/ads': typeof AdsRoute
   '/ads-amazon': typeof AdsAmazonRoute
   '/ads-ml': typeof AdsMlRoute
   '/ads-shopee': typeof AdsShopeeRoute
@@ -359,6 +366,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/a-enviar': typeof AEnviarRoute
+  '/ads': typeof AdsRoute
   '/ads-amazon': typeof AdsAmazonRoute
   '/ads-ml': typeof AdsMlRoute
   '/ads-shopee': typeof AdsShopeeRoute
@@ -411,6 +419,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/a-enviar': typeof AEnviarRoute
+  '/ads': typeof AdsRoute
   '/ads-amazon': typeof AdsAmazonRoute
   '/ads-ml': typeof AdsMlRoute
   '/ads-shopee': typeof AdsShopeeRoute
@@ -464,6 +473,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/a-enviar'
+    | '/ads'
     | '/ads-amazon'
     | '/ads-ml'
     | '/ads-shopee'
@@ -515,6 +525,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/a-enviar'
+    | '/ads'
     | '/ads-amazon'
     | '/ads-ml'
     | '/ads-shopee'
@@ -566,6 +577,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/a-enviar'
+    | '/ads'
     | '/ads-amazon'
     | '/ads-ml'
     | '/ads-shopee'
@@ -618,6 +630,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AEnviarRoute: typeof AEnviarRoute
+  AdsRoute: typeof AdsRoute
   AdsAmazonRoute: typeof AdsAmazonRoute
   AdsMlRoute: typeof AdsMlRoute
   AdsShopeeRoute: typeof AdsShopeeRoute
@@ -681,6 +694,13 @@ declare module '@tanstack/react-router' {
       path: '/a-enviar'
       fullPath: '/a-enviar'
       preLoaderRoute: typeof AEnviarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ads': {
+      id: '/ads'
+      path: '/ads'
+      fullPath: '/ads'
+      preLoaderRoute: typeof AdsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ads-amazon': {
@@ -1018,6 +1038,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AEnviarRoute: AEnviarRoute,
+  AdsRoute: AdsRoute,
   AdsAmazonRoute: AdsAmazonRoute,
   AdsMlRoute: AdsMlRoute,
   AdsShopeeRoute: AdsShopeeRoute,
