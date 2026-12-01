@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v13 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v13.1 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -209,9 +209,11 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
     const e = fila[id];
     const base = { b: String(c.to_id), n: c.to_name ?? null, f: c.to_avatar ?? null };
     if (!daLoja(c)) { if (!e || e.l !== ult || e.p !== 1) fila[id] = { ...base, t: ts, l: ult, p: 1 }; continue; }
-    if (e) { if (e.l !== ult) conferir.push(id); else if (e.p === 0 && !(c.unread_count > 0)) delete fila[id]; continue; }
+    // cartao de sistema da Shopee por cima esconde a mensagem do cliente: confere uma vez e guarda o resultado
+    const cartao = !TIPOS_MSG.has(c.latest_message_type);
+    if (e) { if (e.l !== ult) { fila[id] = { ...e, ...base }; conferir.push(id); } else if (e.p === 0 && !(c.unread_count > 0) && !cartao) delete fila[id]; continue; }
     // ultima e da loja e a conversa nao estava anotada: so interessa se sobrou mensagem do cliente sem ler
-    if (c.unread_count > 0 || (!atual && autos.porConversa.has(id))) { fila[id] = { ...base, t: ts, l: "", p: 1 }; conferir.push(id); }
+    if (c.unread_count > 0 || cartao || (!atual && autos.porConversa.has(id))) { fila[id] = { ...base, t: ts, l: "", p: 1 }; conferir.push(id); }
   }
   // sobras de rodadas anteriores que nao deu tempo de conferir
   for (const [id, e] of Object.entries(fila)) if (e.l === "" && !conferir.includes(id)) conferir.push(id);
@@ -224,7 +226,7 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
       const ms: any[] = rm.body.response.messages || [];
       const real = ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && !autos.ehAuto(m));
       const ult = String(ms[0]?.message_id ?? "-");
-      if (!real || String(real.from_id) !== e.b) fila[id] = { ...e, l: ult, p: 0 };
+      if (!real || String(real.from_id) !== e.b) fila[id] = { ...e, l: ult, p: 0, n: null, f: null };
       else fila[id] = { ...e, l: ult, p: 1, t: Number(real.created_timestamp) * 1000 || e.t };
     }));
   }
@@ -433,7 +435,7 @@ const TOM_PADRAO = 'TOM: simpatico, humano e natural, sem formalidade de robo e 
 // v6 (26/nov): cliente que so agradece/encerra ("obrigada", "ok, valeu") recebe a resposta curta
 // padrao do dono, sem cumprimento nem repetir o pedido — e sem gastar chamada da IA.
 const RESPOSTA_AGRADECIMENTO = "Imagina, estamos à disposição.\n\nQualquer dúvida é só nos chamar! :)";
-const RE_AGRADECIMENTO = /^(?:(?:muit[oa]s?|mt|mto|desde ja|ja|entao|ah|ahh|ta bom|tá bom|ta|tá|beleza|blz|ok|okay|certo|perfeito|otimo|ótimo|show|maravilha|entendi|combinado|tudo bem|tudo certo|aguardo|vou aguardar|fico no aguardo)[\s,.!]*)*(?:obrigad[oa]s?|obg|brigad[oa]|grat[oa]|gratidao|gratidão|agradeco|agradeço|valeu|vlw|thanks|ok|okay|blz|beleza|show|perfeito|certo|entendi|combinado|aguardo|fico no aguardo)?(?:[\s,.!]*(?:pela atencao|pela atenção|pelo retorno|pela ajuda|pela informacao|pela informação|mesmo|demais|viu|ta|tá|ate mais|até mais|bom dia|boa tarde|boa noite|abs|abraços?|[:;]-?\)|❤️|🙏|😊|🙂|👍|😀|😉|🥰|☺️))*[\s,.!]*$/i;
+const RE_AGRADECIMENTO = /^(?:(?:muit[oa]s?|muitissimo|mt|mto|mtu|mtoo|eu que|eu quem|nos que|nós que|eu|que bom|desde ja|ja|entao|ah|ahh|ta bom|tá bom|ta|tá|beleza|blz|ok|okay|certo|perfeito|otimo|ótimo|show|maravilha|entendi|combinado|tudo bem|tudo certo|aguardo|vou aguardar|fico no aguardo)[\s,.!]*)*(?:obrigad[oa]s?|obrigadinh[oa]|obrigadao|obrigadão|obgd[oa]?|obg|obgad[oa]|obrg|brigad[oa]|brigadinh[oa]|agradecemos|grat[oa]|gratidao|gratidão|agradeco|agradeço|valeu|vlw|thanks|ok|okay|blz|beleza|show|perfeito|certo|entendi|combinado|aguardo|fico no aguardo)?(?:[\s,.!]*(?:pela atencao|pela atenção|pelo retorno|pela ajuda|pela informacao|pela informação|mesmo|demais|viu|ta|tá|ate mais|até mais|bom dia|boa tarde|boa noite|abs|abraços?|[:;]-?\)|❤️|🙏|😊|🙂|👍|😀|😉|🥰|☺️|☺|❤|💚|💙|💛|💜|🧡|🤍|💖|💕|🫶|🥹|👏|😍|😘|🐱|🐾|🏻|🏼|🏽|🏾|🏿|\ufe0f))*[\s,.!]*$/i;
 function soAgradecimento(conversa: { de: string; texto: string }[] | undefined): boolean {
   const c = (conversa || []).filter((m) => m.texto && !/^\[.*\]$/.test(m.texto.trim()));
   const ult = c[c.length - 1];
