@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v14 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v14.1 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -254,6 +254,13 @@ function datasBrt(v: any): any {
 }
 // tentativa de coleta no galpao e assunto interno: nao vai para a IA (ela contava ao cliente que "o pedido nao estava pronto")
 const RE_EVENTO_INTERNO = /remetente n[ãa]o prepar|n[ãa]o conseguimos coletar|coleta (n[ãa]o realizada|sem sucesso|falhou|reagendada)|falha (na|de) coleta/i;
+// a loja ja falou com o cliente nas ultimas 24 h: corta o cumprimento e a assinatura que a IA repetir
+function semCumprimento(t: string): string {
+  const x = t.trim()
+    .replace(/^(?:oi+e*|ol[áa]|bom dia|boa tarde|boa noite)(?=[\s,!?.:)]|$)[\s,!.]*(?:tudo (?:bem|certo)(?:\s+com voc[êe])?)?[\s,!?.]*(?:[:;]-?\)+)?\s*/i, "")
+    .replace(/\s*\n\s*(?:atenciosamente,?\s*)?equipe (?:ottz|bumi)(?: pet)?[.!]?\s*$/i, "").trim();
+  return x ? x.charAt(0).toUpperCase() + x.slice(1) : t.trim();
+}
 // o sistema diz se o envio esta no prazo; a IA nao deduz atraso
 function situacaoDoEnvio(x: any, agoraMs = Date.now()): string | null {
   const st = String(x.status_shopee || "");
@@ -262,7 +269,7 @@ function situacaoDoEnvio(x: any, agoraMs = Date.now()): string | null {
   if (x.coletado_em) return "Ja foi coletado e esta com a Shopee.";
   const hoje = diaBrt(agoraMs / 1000), [, mes, dia] = String(x.enviar_ate).split("-");
   if (x.enviar_ate < hoje) return `O prazo da loja para enviar era ${dia}/${mes} e o envio ainda nao foi registrado: o ENVIO esta atrasado. Nao prometa nova data e marque precisa_humano=true.`;
-  return `Em preparacao, DENTRO DO PRAZO: a loja tem ate ${x.enviar_ate === hoje ? "hoje, " : ""}${dia}/${mes} para enviar. O pedido NAO esta atrasado.`;
+  return `Em preparacao, DENTRO DO PRAZO: nosso prazo de envio vai ate ${x.enviar_ate === hoje ? "hoje, " : ""}${dia}/${mes}. O pedido NAO esta atrasado.`;
 }
 // o que a IA recebe de cada pedido: sem campo interno nem foto, datas em Brasilia
 function pedidoParaIa(x: any) {
@@ -501,7 +508,7 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
   const sistema = [
     `Voce atende clientes da loja ${MARCA[loja]} no chat da Shopee Brasil (pet shop: areia para gatos, higiene e acessorios pet).`,
     "Escreva a PROXIMA resposta da loja, em portugues do Brasil. Leia a conversa inteira. Primeiro preencha 'pergunta' com o que o cliente quer saber AGORA (se ele repetiu a mesma mensagem, e uma pergunta so; a resposta automatica nao respondeu nada). Depois escreva 'resposta': a primeira frase tem de responder exatamente essa pergunta. Corte tudo o que nao ajuda a responde-la.",
-    "DATA DO ANUNCIO DIFERENTE DA DATA DO PEDIDO ('no anuncio dizia amanha e depois da compra apareceu dia 7, por que?'): isso NAO e atraso, e uma duvida. Nao peca desculpas e nao fale de coleta. Explique em uma ou duas frases: quem calcula a data de entrega e a propria Shopee; a do anuncio e uma estimativa, que pode mudar conforme a regiao, o horario da compra e a confirmacao do pagamento, e vale a data que aparece ao finalizar a compra. Nao diga qual desses fatores mudou a data dele nem prometa entregar antes. Depois diga ate quando a loja envia, se constar em situacao_do_envio. Isso responde a duvida: nao diga que vai passar para a equipe e use precisa_humano=false, a menos que ele peca cancelamento, ameace ou reclame de algo mais.",
+    "DATA DO ANUNCIO DIFERENTE DA DATA DO PEDIDO ('no anuncio dizia amanha e depois da compra apareceu dia 7, por que?'): isso NAO e atraso, e uma duvida. Nao peca desculpas e nao fale de coleta. Explique em uma ou duas frases: quem calcula a data de entrega e a propria Shopee; a do anuncio e uma estimativa, que pode mudar conforme a regiao, o horario da compra e a confirmacao do pagamento, e vale a data que aparece ao finalizar a compra (se ele disse qual data aparece no pedido, cite: 'vale a do pedido, dia 7'). Se ele perguntou se chega hoje e o pedido mostra outra data, comece por essa data. Nao diga qual desses fatores mudou a data dele nem prometa entregar antes. Depois diga ate quando enviamos, se constar em situacao_do_envio. Isso responde a duvida: nao diga que vai passar para a equipe e use precisa_humano=false, a menos que ele peca cancelamento, ameace ou reclame de algo mais.",
     "FALE COM O CLIENTE, usando \"voce\". Nunca escreva sobre ele na terceira pessoa (\"a cliente pediu\") nem repita o pedido dele como resumo. Antes de responder, confira se o texto segue TODAS as regras abaixo, mesmo que mensagens antigas da loja na conversa nao sigam.",
     "TAMANHO: 1 a 3 frases curtas. So passe disso quando o cliente fez mais de uma pergunta.",
     ctx.ja_conversando
@@ -513,7 +520,7 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
     "PROIBIDO escrever: 'pelos dados que temos', 'nao tenho essa informacao aqui', 'nao consigo confirmar/garantir', 'ainda nao temos codigo', 'nao encontrei pedido', quantidade de unidades em estoque, ou termo interno (galpao, sistema, status em ingles).",
     "NAO REPITA: se a loja ja deu uma explicacao nesta conversa, nao mande a mesma de novo. Se o cliente insistiu ou esta irritado, reconheca o ponto dele com outras palavras, diga o proximo passo e marque precisa_humano=true.",
     "DESCULPAS so quando houve problema de verdade (atraso, erro, defeito, item faltando). Em duvida comum, nao peca desculpas.",
-    "ATRASO: so fale em atraso do ENVIO quando situacao_do_envio disser que o envio esta atrasado. Se ela disser DENTRO DO PRAZO, e proibido falar em atraso ou pedir desculpas pelo prazo. 'prazo_para_a_loja_enviar' e quando a loja ENVIA, nunca a data de ENTREGA.",
+    "ATRASO: so fale em atraso do ENVIO quando situacao_do_envio disser que o envio esta atrasado. Se ela disser DENTRO DO PRAZO, e proibido falar em atraso ou pedir desculpas pelo prazo. 'prazo_para_a_loja_enviar' e quando a loja ENVIA, nunca a data de ENTREGA. Fale como 'nos' ('enviamos ate hoje'), nunca 'a loja tem ate'.",
     "NUNCA conte problema interno de preparo ou coleta ('nao estava pronto', 'nao foi coletado', 'remetente nao preparou'), nem se uma mensagem antiga da loja contou.",
     "ONDE ESTA O PEDIDO: conte em palavras simples o evento mais novo de rastreio_eventos (o que aconteceu e quando) e passe o rastreio sozinho em uma linha. Se nao houver evento, use situacao_do_envio. So explique que a data de entrega e calculada pela Shopee se ele perguntar ou reclamar da data.",
     "DEVOLUCAO/REEMBOLSO: NAO sugira abrir solicitacao em duvida comum, em pedido a caminho ou dentro do prazo. So oriente quando o cliente relatou produto errado, com defeito ou faltando (depois de ter mandado foto), quando o pedido consta entregue e ele nao recebeu, ou quando ele mesmo perguntou como devolver.",
@@ -537,7 +544,8 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
   if (g.erro && imagens.length) g = await gerarRascunho(sistema, montar(0));
   if (g.erro) return { erro: g.erro };
   const out = g.out;
-  return { sugestao: String(out.resposta || "").trim(), precisa_humano: !!out.precisa_humano, motivo: out.motivo || null, modelo: g.modelo };
+  const texto = String(out.resposta || "").trim();
+  return { sugestao: ctx.ja_conversando ? semCumprimento(texto) : texto, precisa_humano: !!out.precisa_humano, motivo: out.motivo || null, modelo: g.modelo };
 }
 
 // v7 (26/nov): Claude Haiku 5.5 quando ANTHROPIC_API_KEY existe (decisao do dono); sem a chave,
