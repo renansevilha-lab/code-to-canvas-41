@@ -214,7 +214,13 @@ Deno.serve(async (req) => {
       const a = folhas(infO), b = folhas(infN); const dif: Record<string, unknown> = {};
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) dif[k] = { tiny: a[k] ?? null, nosso: b[k] ?? null };
       const baseIbs = dados.itens.map((i) => ({ tiny: i.ibscbs?.vBC ?? null, formula: Math.round((i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0) - (i.cstICMS === "00" ? i.vICMS ?? 0 : 0) - i.vPIS - i.vCOFINS - (i.difal?.vDifal ?? 0) - (i.difal?.vFCP ?? 0)) * 100) / 100 }));
-      return json({ ok: true, chave: r.chave, base_ibs: baseIbs, diferencas: dif, lote: lote(r.xml, String(Date.now()).slice(-12)) });
+      const xmlLote = lote(r.xml, String(Date.now()).slice(-12));
+      if (u.searchParams.get("enviar") === "1") {
+        const e = await soapBanco("acz", SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", xmlLote);
+        const prot = /<protNFe[sS]*</protNFe>/.exec(e.texto)?.[0] ?? "";
+        return json({ ok: true, chave: r.chave, enviado_pelo_banco: true, http: e.http, lote_cStat: tag(e.texto, "cStat"), cStat: tag(prot, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt") });
+      }
+      return json({ ok: true, chave: r.chave, base_ibs: baseIbs, diferencas: dif, lote: xmlLote });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "teste-evento") {
