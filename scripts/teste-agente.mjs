@@ -2,7 +2,7 @@
 globalThis.Deno = { env: { get: (k) => (k === "ANTHROPIC_API_KEY" ? "teste" : undefined) } };
 console.error = () => {};
 const { rodarAgente, registrarCorrecao, aprender } = await import("../supabase/functions/_shared/atendimento-agente.ts");
-const { checarLicao, faltaAcento, foiCorrigida, orientacoesDaEquipe } = await import("../supabase/functions/_shared/atendimento-regras.ts");
+const { checarLicao, diferencas, faltaAcento, foiCorrigida, orientacoesDaEquipe } = await import("../supabase/functions/_shared/atendimento-regras.ts");
 let ruins = 0;
 const ok = (nome, v, esp) => { const a = JSON.stringify(v), b = JSON.stringify(esp); if (a !== b) { ruins++; console.log("FALHOU:", nome, a, "esperado", b); } };
 
@@ -25,6 +25,15 @@ ok("só espaço não é correção", foiCorrigida("Oi, tudo bem?\n\nJá enviamos
 ok("texto mudou", foiCorrigida("Oi, tudo bem?", "Oi! Já enviamos."), true);
 ok("botão não é orientação", orientacoesDaEquipe(["Deixe a resposta mais curta e direta.", null, ""]), "");
 ok("orientação escrita", orientacoesDaEquipe([null, "diga que é fina", "diga que é fina"]), "diga que é fina");
+
+{ // caso real em que a IA disse que a equipe cortou a devolução (que foi enviada)
+  const fica = 'Você pode acompanhar pelo app da Shopee. Se o prazo passar, abra uma solicitação em "Devolução/Reembolso".\n\nEquipe Bumi';
+  const d = diferencas("Oi, tudo certo? Já foi enviado. Não consigo garantir a chegada hoje.\n\n" + fica, "Oi, tudo certo? Já foi enviado. \n\n" + fica);
+  ok("corte exato", [d.cortado, d.acrescentado], [["Não consigo garantir a chegada hoje."], []]);
+  ok("devolução foi mantida", d.mantido.some((x) => x.includes("Devolução")), true);
+}
+ok("pontuação não é diferença", diferencas("Oi, tudo bem?", "Oi tudo bem !").cortado, []);
+ok("frase trocada", diferencas("Não temos. Equipe", "Temos outro! Equipe"), { cortado: ["Não temos."], acrescentado: ["Temos outro!"], mantido: ["Equipe"] });
 
 // ---- o laço do agente
 function claude(respostas) {

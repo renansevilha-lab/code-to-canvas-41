@@ -16,6 +16,14 @@ const enxuto = (t: string) => t.normalize("NFC").replace(/\s+/g, " ").replace(/\
 /** Mudou de verdade? Espaco e quebra de linha nao contam. */
 export const foiCorrigida = (sugestao: string, enviado: string) => enxuto(sugestao) !== enxuto(enviado);
 
+// A IA errava ao comparar os dois textos (dizia que a equipe cortou uma frase que foi enviada): quem compara e o codigo.
+export function diferencas(sugestao: string, enviado: string): { cortado: string[]; acrescentado: string[]; mantido: string[] } {
+  const frases = (t: string) => String(t || "").split(/(?<=[.!?…])\s+|\n+/).map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x));
+  const chave = (t: string) => enxuto(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const a = frases(sugestao), b = frases(enviado), ka = new Set(a.map(chave)), kb = new Set(b.map(chave));
+  return { cortado: a.filter((x) => !kb.has(chave(x))), acrescentado: b.filter((x) => !ka.has(chave(x))), mantido: b.filter((x) => ka.has(chave(x))) };
+}
+
 const PROIBIDO: [RegExp, string][] = [
   [/\b\d{6}[0-9A-Z]{8,9}\b|\b2000\d{12}\b/, "tem número de pedido"],
   [/\bBR\d{9,}|\b[A-Z]{2}\d{9}BR\b/i, "tem código de rastreio"],
