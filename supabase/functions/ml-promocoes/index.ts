@@ -1,6 +1,13 @@
 // Central de Promocoes ML: espelha promocoes do vendedor + cacheia inputs pra MC.
 // PINADO na conta Ottz (user_id 1107117809) desde 31/ago — multi-conta no banco;
 // as tabelas ml_promocoes/ml_promocao_itens nao tem coluna de conta.
+// v28 (01/dez): FRETE DE CADA PREÇO (opção A do dono). O frete do vendedor muda de faixa com o preço e o app
+//      usava a mediana do SKU em qualquer preço (ou a mediana geral, se o SKU não vendeu): o 15433 a R$ 235,90
+//      aparecia com MC +53,22 e o frete real (70,95) dá -8,98. Agora vale o que o ML informa para AQUELE preço
+//      (freteNoPreco), conferido em 305 vendas reais: 297 iguais ao centavo, as outras até R$ 0,30.
+//      frete_vendedor = frete no preço da PROMOÇÃO; sem resposta do ML = mediana, com frete_estimado.
+//      O robô relê o frete ao vivo antes de entrar, trocar ou ajustar o preço; sem o frete, não mexe.
+//      modulo=auto&dry=1 = simulação, com a regra ligada.
 // v27 (16/nov): sair de promoção (troca do robô e botão remover) manda offer_id — SMART recusa sem ele ("Offer id is required").
 // v27 (16/nov): listas do ML lidas com arr() (429 devolve objeto, não lista); erro 500 traz onde.
 // v27 (16/nov): SYNC — (1) paginação pelo search_after do ML: o offset é IGNORADO (devolvia sempre a
@@ -30,7 +37,7 @@
 //   com motivo. Toda tentativa vai pro historico ml_promocao_acoes com a resposta do ML.
 //   SEGURANCA: aplicar/remover/item exigem JWT de USUARIO logado (antes aceitava a chave
 //   publica do bundle). sync/simular/estado seguem abertos (cron 73 chama o sync).
-// modulo=sync            -> lista promos + itens; preco=suggested; frete=mediana por SKU (fallback mediana global)
+// modulo=sync            -> lista promos + itens; preco=suggested; frete=o do ML no preço da promoção (reserva: mediana do SKU, depois a global)
 // modulo=estado  &mlb=   -> promocoes do item AO VIVO no ML (leitura, nao grava)
 // modulo=relampago[&max=] -> Relâmpago dos anúncios COM VENDA em 30d, ao vivo, em rodízio (cron)
 // modulo=item    &mlb=   -> TODAS as promocoes elegiveis do item (item-promos)
@@ -84,6 +91,23 @@ async function saleFee(token: string, price: number, categoryId: string, listing
   const out = v != null ? Number(v) : null;
   if (r.ok) feeCache.set(k, out);
   return out;
+}
+/** Frete pago pelo vendedor NESTE anúncio a ESTE preço, como o ML informa; null = não deu para ler. */
+const freteCache = new Map<string, { v: number; em: number }>();
+async function freteNoPreco(token: string, mlb: string, preco: number | null): Promise<number | null> {
+  if (!preco || !mlb) return null;
+  const k = `${mlb}|${preco}`, c = freteCache.get(k);
+  if (c && Date.now() - c.em < 10 * 60e3) return c.v;
+  for (let t = 0; t < 2; t++) {
+    try {
+      const r = await mlGet(token, `/users/${OTTZ_USER_ID}/shipping_options/free?item_id=${mlb}&item_price=${preco}&verbose=true`);
+      const bruto = r.body?.coverage?.all_country?.list_cost, v = bruto == null ? NaN : Number(bruto);
+      if (r.ok && Number.isFinite(v) && v >= 0) { freteCache.set(k, { v, em: Date.now() }); return v; }
+      if (r.status !== 429 && r.status < 500) return null;
+    } catch { /* tenta mais uma vez */ }
+    if (t === 0) await new Promise((res) => setTimeout(res, 400));
+  }
+  return null;
 }
 /** Motivo legível a partir da resposta de erro do ML. */
 function motivoML(body: any): string {
@@ -222,11 +246,11 @@ async function trocarItem(supabase: any, token: string, a: { mlb: string; de: st
 }
 
 /** MC (R$) num preço, mesma conta da view_ml_promocoes para item sem co-financiamento:
- *  preço − comissão (listing_prices ao vivo) − frete − imposto − CMV. */
-async function mcNoPreco(token: string, p: number, x: { cat: string; lt: string; frete: number; aliquota: number; cmv: number }) {
-  const fee = await saleFee(token, p, x.cat, x.lt);
-  if (fee == null) return null;
-  const mc = p - fee - x.frete - Math.round(p * x.aliquota * 100) / 100 - x.cmv;
+ *  preço − comissão − frete (os dois ao vivo, NESTE preço) − imposto − CMV. */
+async function mcNoPreco(token: string, p: number, x: { mlb: string; cat: string; lt: string; aliquota: number; cmv: number }) {
+  const [fee, frete] = await Promise.all([saleFee(token, p, x.cat, x.lt), freteNoPreco(token, x.mlb, p)]);
+  if (fee == null || frete == null) return null;
+  const mc = p - fee - frete - Math.round(p * x.aliquota * 100) / 100 - x.cmv;
   return { mc: Math.round(mc * 100) / 100, pct: mc / p };
 }
 
@@ -318,13 +342,14 @@ serve(async (req) => {
             num(p.original_price) && d ? saleFee(token, Number(p.original_price), d.cat, d.lt) : Promise.resolve(null),
           ]);
           const freteReal = sku && freteMap.has(sku) ? freteMap.get(sku)! : null;
+          const freteP = await freteNoPreco(token, mlb, preco);
           await supabase.from("ml_promocao_itens").upsert({
             promocao_id: p.id, mlb, sku, status: p.status === "candidate" ? "candidate" : "started", offer_id: p.offer_id ?? null,
             original_price: num(p.original_price), promo_price: preco, preco_sugerido: num(p.suggested_discounted_price) ?? num(p.price), preco_min: pmin, preco_max: pmax,
             meli_percentage: p.meli_percentage ?? null, seller_percentage: p.seller_percentage ?? null,
             category_id: d?.cat ?? null, listing_type_id: d?.lt ?? null, logistic_type: d?.logistic ?? null, free_shipping: d?.free ?? null,
             sold_quantity: d?.sold ?? null, date_created: d?.dc ?? null,
-            comissao_promo: comissaoPromo, comissao_atual: comissaoAtual, frete_vendedor: freteReal ?? medFallback, frete_estimado: freteReal == null,
+            comissao_promo: comissaoPromo, comissao_atual: comissaoAtual, frete_vendedor: freteP ?? freteReal ?? medFallback, frete_estimado: freteP == null,
             estoque_min: p.stock?.min ?? null, estoque_max: p.stock?.max ?? null, item_inicio: p.start_date ?? null, item_fim: p.finish_date ?? null,
             atualizado_em: new Date().toISOString(),
           }, { onConflict: "promocao_id,mlb" });
@@ -375,7 +400,7 @@ serve(async (req) => {
       // ---- 1) entradas pelo sugerido
       const { data: cands } = await supabase.from("view_ml_promo_decisao").select("promocao_id, mlb, sku, promocao_nome, promocao_tipo, promo_price, offer_id, mc_promo, mc_promo_pct")
         .eq("decisao", "auto").order("mc_promo_pct", { ascending: false }).limit(vagas);
-      const lista = (cands ?? []) as any[];
+      let lista = (cands ?? []) as any[];
 
       // ---- 2) trocas
       const { data: trocasV } = await supabase.from("view_ml_promo_decisao")
@@ -384,7 +409,7 @@ serve(async (req) => {
       const idsAtivos = [...new Set(((trocasV ?? []) as any[]).map((t) => t.ativo_promocao_id).filter(Boolean))];
       const { data: promAtivas } = idsAtivos.length ? await supabase.from("ml_promocoes").select("promocao_id, status, nome").in("promocao_id", idsAtivos) : { data: [] as any[] };
       const statusPromo = new Map(((promAtivas ?? []) as any[]).map((p) => [p.promocao_id, String(p.status ?? "")]));
-      const trocas: any[] = []; const trocasPuladas: any[] = [];
+      let trocas: any[] = []; const trocasPuladas: any[] = []; const semMargem: any[] = [];
       for (const t of (trocasV ?? []) as any[]) {
         const motivo = t.ganho_troca == null || Number(t.ganho_troca) < ganhoMin ? "ganho da troca não conhecido ou abaixo do mínimo"
           : exigirFrete && t.frete_estimado ? "frete estimado"
@@ -395,6 +420,45 @@ serve(async (req) => {
         if (motivo) trocasPuladas.push({ mlb: t.mlb, sku: t.sku, de: t.ativo_nome ?? t.ativo_promocao_id, para: t.promocao_nome ?? t.promocao_id, motivo });
         else trocas.push(t);
       }
+
+      // ---- frete AO VIVO (v28): a margem da view é refeita com o frete do preço exato; sem ele, não mexe
+      const mlbsConf12 = [...new Set([...lista, ...trocas].map((c) => c.mlb))];
+      const { data: guardados } = mlbsConf12.length
+        ? await supabase.from("view_ml_promocoes").select("promocao_id, mlb, promo_price, mc_promo, frete").in("mlb", mlbsConf12)
+        : { data: [] as any[] };
+      const guardado = new Map(((guardados ?? []) as any[]).map((g) => [`${g.promocao_id}|${g.mlb}`, g]));
+      const mcAoVivo = async (promocaoId: string, mlb: string) => {
+        const g = guardado.get(`${promocaoId}|${mlb}`), preco = num(g?.promo_price);
+        if (!g || !preco || g.mc_promo == null) return null;
+        const f = await freteNoPreco(token, mlb, preco);
+        if (f == null) return null;
+        if (Math.abs(f - Number(g.frete)) >= 0.01) await supabase.from("ml_promocao_itens").update({ frete_vendedor: f, frete_estimado: false }).eq("promocao_id", promocaoId).eq("mlb", mlb);
+        const mc = Math.round((Number(g.mc_promo) + Number(g.frete) - f) * 100) / 100;
+        return { mc, pct: mc / preco };
+      };
+      const conferir = async (itens: any[], julgar: (c: any) => Promise<string | null>) => {
+        const ok: any[] = [];
+        for (let k = 0; k < itens.length; k += 5) {
+          const parte = itens.slice(k, k + 5);
+          const motivos = await Promise.all(parte.map((c) => Date.now() - inicioA < 6000 ? julgar(c) : Promise.resolve("sem tempo para conferir o frete nesta rodada")));
+          parte.forEach((c, n) => { if (motivos[n]) semMargem.push({ mlb: c.mlb, sku: c.sku, promocao: c.promocao_nome ?? c.promocao_id, motivo: motivos[n] }); else ok.push(c); });
+        }
+        return ok;
+      };
+      const semFrete = "não consegui ler o frete deste preço no Mercado Livre";
+      const abaixo = (pct: number) => `com o frete deste preço a MC é ${(pct * 100).toFixed(1)}%, abaixo da regra`;
+      lista = await conferir(lista, async (c) => {
+        const n = await mcAoVivo(c.promocao_id, c.mlb);
+        if (!n) return semFrete;
+        c.mc_promo = n.mc; c.mc_promo_pct = n.pct;
+        return n.pct < minPct ? abaixo(n.pct) : null;
+      });
+      trocas = await conferir(trocas, async (t) => {
+        const [n, a] = await Promise.all([mcAoVivo(t.promocao_id, t.mlb), mcAoVivo(t.ativo_promocao_id, t.mlb)]);
+        if (!n || !a) return semFrete;
+        t.mc_promo_pct = n.pct; t.ganho_troca = Math.round((n.mc - a.mc) * 100) / 100;
+        return n.pct < minPct ? abaixo(n.pct) : t.ganho_troca < ganhoMin ? `com o frete de cada preço a troca renderia R$ ${t.ganho_troca.toFixed(2)} por unidade, abaixo do mínimo` : null;
+      });
 
       // ---- 3) preço dentro da faixa
       const { data: confV } = await supabase.from("view_ml_promo_decisao").select("promocao_id, mlb, sku, promocao_nome, promocao_tipo, promo_price, mc_promo_pct, frete_estimado")
@@ -418,16 +482,19 @@ serve(async (req) => {
         const aliq = Number(d.aliquota ?? 0.1), frete = Number(d.frete ?? 0), cmv = Number(d.cmv);
         const est = (pmax - pmax * (com / sug) - frete - pmax * aliq - cmv) / pmax;
         if (est < minPct - 0.04) continue;
-        faixa.push({ ...c, est, pmax, sug, pmin: num(d.preco_min), x: { cat: d.category_id, lt: d.listing_type_id, frete, aliquota: aliq, cmv } });
+        faixa.push({ ...c, est, pmax, sug, pmin: num(d.preco_min), x: { mlb: c.mlb, cat: d.category_id, lt: d.listing_type_id, aliquota: aliq, cmv } });
       }
       faixa.sort((a, b) => b.est - a.est);
       const ajustes: any[] = [];
       for (const f of faixa) {
         if (!avaliarOk() || ajustes.length >= vagas) break;
-        const noMax = await mcNoPreco(token, f.pmax, f.x);
-        if (!noMax || noMax.pct < minPct) continue;
-        // menor preço (maior desconto) em [sugerido, máximo] que ainda dá MC >= regra
-        let lo = f.sug, hi = f.pmax, best = { p: f.pmax, mc: noMax.mc, pct: noMax.pct };
+        // o frete salta em R$ 79: abaixo dele a margem pode passar mesmo que no máximo não passe
+        const tetos = f.sug < 78.99 && f.pmax >= 79 ? [78.99, f.pmax] : [f.pmax];
+        let teto = 0, noMax: { mc: number; pct: number } | null = null;
+        for (const t of tetos) { const m = await mcNoPreco(token, t, f.x); if (m && m.pct >= minPct) { teto = t; noMax = m; break; } }
+        if (!noMax) continue;
+        // menor preço (maior desconto) em [sugerido, teto] que ainda dá MC >= regra
+        let lo = teto === f.pmax && tetos.length > 1 ? 79 : f.sug, hi = teto, best = { p: teto, mc: noMax.mc, pct: noMax.pct };
         for (let it = 0; it < 6 && hi - lo > 0.05 && avaliarOk(); it++) {
           const mid = Math.round(((lo + hi) / 2) * 100) / 100;
           const m = await mcNoPreco(token, mid, f.x);
@@ -437,8 +504,9 @@ serve(async (req) => {
         ajustes.push({ ...f, preco: best.p, mc_pct_novo: best.pct, mc_novo: best.mc });
       }
 
-      if (modoR !== "ligado") {
-        return json({ modulo, modo: modoR, aplicaria: lista.length, itens: lista,
+      const simulacao = url.searchParams.get("dry") === "1";
+      if (modoR !== "ligado" || simulacao) {
+        return json({ modulo, modo: simulacao ? `simulação (regra: ${modoR})` : modoR, ms: Date.now() - inicioA, sem_margem: semMargem, aplicaria: lista.length, itens: lista,
           trocaria: trocas.map((t) => ({ mlb: t.mlb, sku: t.sku, de: t.ativo_nome, para: t.promocao_nome, mc_pct: t.mc_promo_pct, ganho: t.ganho_troca })),
           trocas_puladas: trocasPuladas,
           ajustaria: ajustes.map((a) => ({ mlb: a.mlb, sku: a.sku, promocao: a.promocao_nome, sugerido: a.sug, preco: a.preco, mc_pct: a.mc_pct_novo })) });
@@ -503,7 +571,7 @@ serve(async (req) => {
         }).catch(() => {});
       }
       return json({ modulo, modo: modoR, entraram: entraram.length, ja_estavam: feitos.filter((f) => f.ja_estava).length, falhas: falhas.length, pendentes,
-        trocas_puladas: trocasPuladas, avaliados_faixa: faixa.length, itens: feitos, ms: Date.now() - inicioA });
+        trocas_puladas: trocasPuladas, sem_margem: semMargem, avaliados_faixa: faixa.length, itens: feitos, ms: Date.now() - inicioA });
     }
 
     if (modulo === "trocar") {
@@ -545,12 +613,13 @@ serve(async (req) => {
         const promoPrice = sug ?? price;
         const comissaoPromo = promoPrice && cat && lt ? await saleFee(token, promoPrice, cat, lt) : null;
         const comissaoAtual = num(p.original_price) && cat && lt ? await saleFee(token, Number(p.original_price), cat, lt) : null;
+        const freteP = await freteNoPreco(token, mlb, promoPrice);
         await supabase.from("ml_promocao_itens").insert({
           promocao_id: p.id, mlb, sku, status: p.status ?? "candidate", offer_id: p.offer_id ?? null,
           original_price: num(p.original_price), promo_price: promoPrice, preco_sugerido: sug, preco_min: num(p.min_discounted_price), preco_max: num(p.max_discounted_price),
           meli_percentage: p.meli_percentage ?? null, seller_percentage: p.seller_percentage ?? null,
           category_id: cat ?? null, listing_type_id: lt ?? null, logistic_type: logistic, free_shipping: free, sold_quantity: sold, date_created: dc,
-          comissao_promo: comissaoPromo, comissao_atual: comissaoAtual, frete_vendedor: freteReal ?? medFallback, frete_estimado: freteReal == null,
+          comissao_promo: comissaoPromo, comissao_atual: comissaoAtual, frete_vendedor: freteP ?? freteReal ?? medFallback, frete_estimado: freteP == null,
           estoque_min: p.stock?.min ?? null, estoque_max: p.stock?.max ?? null, item_inicio: p.start_date ?? null, item_fim: p.finish_date ?? null,
           atualizado_em: new Date().toISOString(),
         });
@@ -566,11 +635,12 @@ serve(async (req) => {
       if (!v) return json({ erro: "item nao encontrado" }, { status: 404 });
       const comissao = await saleFee(token, preco, (v as any).category_id, (v as any).listing_type_id);
       const cmv = (v as any).cmv != null ? Number((v as any).cmv) : null;
-      const frete = Number((v as any).frete ?? 0);
+      const freteP = await freteNoPreco(token, mlb, preco); // v28: o frete DESTE preço
+      const frete = freteP ?? Number((v as any).frete ?? 0);
       const aliquota = Number((v as any).aliquota ?? 0.10);
       const imposto = +(preco * aliquota).toFixed(2);
       const mc = comissao != null && cmv != null ? +(preco - comissao - frete - imposto - cmv).toFixed(2) : null;
-      return json({ modulo, mlb, preco, comissao, cmv, frete, imposto, mc, mc_pct: mc != null ? +(mc / preco).toFixed(4) : null });
+      return json({ modulo, mlb, preco, comissao, cmv, frete, frete_estimado: freteP == null, imposto, mc, mc_pct: mc != null ? +(mc / preco).toFixed(4) : null });
     }
 
     if (modulo === "aplicar" || modulo === "remover") {
@@ -693,6 +763,7 @@ serve(async (req) => {
       const comissaoPromo = det && i.promo_price ? await saleFee(token, i.promo_price, det.cat, det.lt) : null;
       const comissaoAtual = det && i.original_price ? await saleFee(token, i.original_price, det.cat, det.lt) : null;
       const freteReal = sku && freteMap.has(sku) ? freteMap.get(sku)! : null;
+      const freteP = await freteNoPreco(token, i.mlb, i.promo_price);
       await supabase.from("ml_promocao_itens").upsert({
         promocao_id: i.promocao_id, mlb: i.mlb, sku, status: i.status, offer_id: i.offer_id,
         original_price: i.original_price, promo_price: i.promo_price, preco_sugerido: i.sugerido, preco_min: i.pmin, preco_max: i.pmax,
@@ -700,7 +771,7 @@ serve(async (req) => {
         category_id: det?.cat ?? null, listing_type_id: det?.lt ?? null,
         logistic_type: det?.logistic ?? null, free_shipping: det?.free ?? null, sold_quantity: det?.sold ?? null, date_created: det?.dc ?? null,
         comissao_promo: comissaoPromo, comissao_atual: comissaoAtual,
-        frete_vendedor: freteReal ?? medFallback, frete_estimado: freteReal == null,
+        frete_vendedor: freteP ?? freteReal ?? medFallback, frete_estimado: freteP == null,
         estoque_min: i.estMin, estoque_max: i.estMax, item_inicio: i.ini, item_fim: i.fim,
         atualizado_em: new Date().toISOString(),
       }, { onConflict: "promocao_id,mlb" });
