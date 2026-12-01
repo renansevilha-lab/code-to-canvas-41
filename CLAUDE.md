@@ -1984,6 +1984,13 @@ Antes: rota **`/promocoes-shopee`** (menu "Promoções Shopee", módulo ads; `?a
   confirma. **v6 (05/out):** PREÇO/LIMITE também propaga — "Revisar e aplicar" manda
   `atualizar-itens&propagar=1` e o sincronizar compara (`compararComSnapshot` → novos = add,
   alterados = `update_discount_item`). **REMOVER ainda NÃO propaga** (vale só naquele dia).
+- **"Preço e promoção" mostra só o DIA da repetição (30/nov/2026, pedido do dono):** na janela do Pedidos Integrados e na aba do
+  anúncio (`PrecoPromocao.tsx`; regra em `promocoes/repeticao.ts`), os dias da mesma promoção diária viram UMA linha: a em andamento
+  ou, se o produto não está na de hoje, a próxima. Aplicar = `atualizar-itens&propagar=1` (hoje + dias programados + lista de onde
+  saem os novos). A linha confere na Shopee os outros dias e a lista: com outro preço ou sem o produto, avisa e oferece "Igualar ao
+  preço de hoje" / "Pôr na repetição" (1ª chamada com `propagar=1`, o resto dia a dia, SÓ a variação). Isso é preciso porque o
+  `recorrente-sincronizar` compara com a LISTA: dia que a Shopee recusou fica para trás depois que a lista já mudou. Testado com a
+  Shopee simulada; "Igualar" e "Pôr na repetição" ainda sem uso real.
 - **Teto da relâmpago** (`tetoRelampago` em `promocoes/comum.tsx`): `get_item_criteria` da loja =
   `min_discount 1`, `need_lowest_price false`, mas o erro **10014** (acima do menor preço de 7 dias)
   existe e a API não expõe esse piso → teto = min(1% abaixo do preço atual, menor preço vendido

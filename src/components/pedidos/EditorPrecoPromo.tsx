@@ -52,7 +52,8 @@ export function EditorPrecoPromo({ pedido }: { pedido: PedidoBase }) {
                 </label>
               </div>
               <p className="text-[11.5px] text-muted-foreground">
-                O preço da Minha Promoção muda na Shopee na hora (com confirmação). A relâmpago diária vale a partir da próxima que o app criar.
+                O preço da Minha Promoção muda na Shopee na hora (com confirmação). Promoção que se repete todo dia aparece só com a
+                do dia, e o preço dela vale também para os próximos. A relâmpago diária vale a partir da próxima que o app criar.
                 O preço cheio do anúncio não muda por aqui.
               </p>
               {atual && <PrecoPromocao key={`${atual}-${outraLoja}`} sku={atual} empresa={empresa} soDaEmpresa={!outraLoja} semRodape focoNoSku />}
