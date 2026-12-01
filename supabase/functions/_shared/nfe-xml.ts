@@ -166,3 +166,22 @@ export async function nfeAssinada(d: DadosNfe, a: Assinador) {
 
 /** Lote síncrono de uma nota, pronto para o NFeAutorizacao4. */
 export const lote = (nfeXml: string, idLote: string) => `<enviNFe xmlns="${NS}" versao="4.00"><idLote>${idLote}</idLote><indSinc>1</indSinc>${nfeXml}</enviNFe>`;
+
+// ---------- eventos: cancelamento (110111) e carta de correção (110110) ----------
+const COND_USO = "A Carta de Correcao e disciplinada pelo paragrafo 1o-A do art. 7o do Convenio S/N, de 15 de dezembro de 1970 e pode ser utilizada para regularizacao de erro ocorrido na emissao de documento fiscal, desde que o erro nao esteja relacionado com: I - as variaveis que determinam o valor do imposto tais como: base de calculo, aliquota, diferenca de preco, quantidade, valor da operacao ou da prestacao; II - a correcao de dados cadastrais que implique mudanca do remetente ou do destinatario; III - a data de emissao ou de saida.";
+export type EventoNfe = { tipo: "cancelamento" | "cce"; chave: string; cnpj: string; ambiente: 1 | 2; seq?: number; nProt?: string; texto: string; dhEvento?: string };
+
+/** Lote com um evento assinado, pronto para o NFeRecepcaoEvento4. O texto precisa ter de 15 a 255 (cancelamento) ou 1000 (correção) caracteres. */
+export async function eventoAssinado(e: EventoNfe, a: Assinador) {
+  const tp = e.tipo === "cancelamento" ? "110111" : "110110"; const seq = e.seq ?? 1;
+  const id = `ID${tp}${e.chave}${String(seq).padStart(2, "0")}`;
+  const det = e.tipo === "cancelamento"
+    ? `<detEvento versao="1.00"><descEvento>Cancelamento</descEvento>${t("nProt", e.nProt)}${t("xJust", e.texto)}</detEvento>`
+    : `<detEvento versao="1.00"><descEvento>Carta de Correcao</descEvento>${t("xCorrecao", e.texto)}${t("xCondUso", COND_USO)}</detEvento>`;
+  const corpo = t("cOrgao", e.chave.slice(0, 2)) + t("tpAmb", e.ambiente) + t("CNPJ", dig(e.cnpj)) + t("chNFe", e.chave) + t("dhEvento", e.dhEvento ?? dhBrasilia()) +
+    t("tpEvento", tp) + t("nSeqEvento", seq) + t("verEvento", "1.00") + det;
+  const canon = `<infEvento xmlns="${NS}" Id="${id}">${corpo}</infEvento>`;
+  const sig = await assinatura(canon, id, a);
+  const evento = `<evento xmlns="${NS}" versao="1.00"><infEvento Id="${id}">${corpo}</infEvento>${sig}</evento>`;
+  return { id, evento, lote: `<envEvento xmlns="${NS}" versao="1.00"><idLote>${String(Date.now()).slice(-12)}</idLote>${evento}</envEvento>` };
+}

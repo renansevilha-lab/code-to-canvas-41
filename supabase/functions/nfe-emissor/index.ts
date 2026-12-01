@@ -3,7 +3,7 @@
 import forge from "npm:node-forge@1.3.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { lerXml, lista } from "../_shared/nfe.ts";
-import { type DadosNfe, type ItemNfe, dhBrasilia, lote, nfeAssinada } from "../_shared/nfe-xml.ts";
+import { type DadosNfe, type ItemNfe, dhBrasilia, eventoAssinado, lote, nfeAssinada } from "../_shared/nfe-xml.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -151,7 +151,7 @@ function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
     vol: vol ? { qVol: vol.qVol ? N(vol.qVol) : undefined, esp: vol.esp, pesoL: N(vol.pesoL), pesoB: N(vol.pesoB) } : null,
     pag: lista(inf.pag?.detPag).map((x: any) => ({ tPag: x.tPag, xPag: x.xPag, vPag: N(x.vPag), tpIntegra: x.card?.tpIntegra })),
     intermed: inf.infIntermed ? { CNPJ: inf.infIntermed.CNPJ, idCadIntTran: inf.infIntermed.idCadIntTran } : null,
-    infCpl: inf.infAdic?.infCpl, respTec: inf.infRespTec ? { CNPJ: inf.infRespTec.CNPJ, xContato: inf.infRespTec.xContato, email: inf.infRespTec.email, fone: inf.infRespTec.fone } : null,
+    infCpl: inf.infAdic?.infCpl, respTec: null, // o responsável técnico das notas do Tiny é o Tiny: nas nossas não vai
   };
 }
 /** folhas do XML como "caminho = valor", para comparar o original com o refeito */
@@ -205,6 +205,16 @@ Deno.serve(async (req) => {
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) dif[k] = { tiny: a[k] ?? null, nosso: b[k] ?? null };
       const baseIbs = dados.itens.map((i) => ({ tiny: i.ibscbs?.vBC ?? null, formula: Math.round((i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0) - (i.cstICMS === "00" ? i.vICMS ?? 0 : 0) - i.vPIS - i.vCOFINS - (i.difal?.vDifal ?? 0) - (i.difal?.vFCP ?? 0)) * 100) / 100 }));
       return json({ ok: true, chave: r.chave, base_ibs: baseIbs, diferencas: dif, lote: lote(r.xml, String(Date.now()).slice(-12)) });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "teste-evento") {
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    try {
+      const b = await req.json();
+      const chave = String(b.chave ?? "").replace(/D/g, "");
+      if (chave.length !== 44 || chave.slice(6, 20) !== "37393638000140" || chave.slice(22, 25) !== "026") return json({ erro: "só notas de teste da série 26 da ACZ" }, 400);
+      const r = await eventoAssinado({ tipo: b.tipo === "cce" ? "cce" : "cancelamento", chave, cnpj: "37393638000140", ambiente: 2, seq: Number(b.seq ?? 1), nProt: b.nProt, texto: String(b.texto ?? "") }, assinadorDe("acz"));
+      return json({ ok: true, id: r.id, lote: r.lote });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   return json({ erro: "módulo desconhecido" }, 400);
