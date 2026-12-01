@@ -183,6 +183,10 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const cMun = await cMunDoCep(String(end.cep ?? ""), String(end.municipio ?? ""), uf);
   const ie = String(cli.inscricaoEstadual ?? "").replace(/\D/g, ""); const indIE = doc.length === 14 && ie ? "1" : "9";
   const itensP = (p.itens ?? []) as any[]; if (!itensP.length) throw new Error("o pedido está sem itens");
+  // Full do Mercado Livre e FBA da Amazon: quem emite a nota é o próprio marketplace (série própria). Nunca emitir por aqui.
+  const serieTiny = String(p.notaFiscal?.serie ?? "");
+  if (/amazon/i.test(String(p.ecommerce?.nome ?? "")) || /fulfillment|full/i.test(String(p.transportador?.formaEnvio?.nome ?? "")) || (serieTiny && serieTiny !== "20" && serieTiny !== String(em.serie)))
+    throw new Error(`pedido do Full/FBA ou de outra série (${serieTiny || "sem nota"}): a nota é emitida pelo marketplace, não por nós`);
   const prods = [] as any[];
   for (const it of itensP) { const g = await tinyGet(conta, `/produtos/${it.produto.id}`); if (g.http !== 200) throw new Error(`o Tiny não devolveu o produto ${it.produto.sku} (${g.http})`); prods.push(g.corpo); }
   const vProds = itensP.map((it) => r2(Number(it.quantidade) * Number(it.valorUnitario)));
@@ -227,7 +231,9 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     pag: pg.length && Math.abs(pg.reduce((a, x) => a + Number(x.valor ?? 0), 0) - vNF) > 0.005 ? [{ tPag: "90", vPag: 0 }]
       : pg.length ? pg.map((x) => x.cnpjIntermediador && x.codigoAutorizacao
       ? { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
-      : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" }) : [{ tPag: "99", xPag: "Outros", vPag: vNF }],
+      : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })
+      // sem pagamento informado no pedido: como o Tiny faz por canal (Mercado Livre = "Outros"; os demais = carteira digital)
+      : /mercado livre/i.test(String(p.ecommerce?.nome ?? "")) ? [{ tPag: "99", xPag: "Outros", vPag: vNF }] : [{ tPag: "18", vPag: vNF, tpIntegra: "2" }],
     entrega: entregaDif ? { doc: String(ent.cpfCnpj), xNome: semAcento(ent.nomeDestinatario) || undefined,
       ender: { xLgr: semAcento(ent.endereco), nro: semAcento(ent.numero) || "S/N", xCpl: semAcento(ent.complemento) || undefined, xBairro: semAcento(ent.bairro), cMun: cMunEnt, xMun: semAcento(ent.municipio), UF: String(ent.uf).toUpperCase(), CEP: String(ent.cep ?? "") } } : null,
     infCpl: `Ref. ao pedido numero ${p.ecommerce?.numeroPedidoEcommerce ?? ""}<br />N Pedido: ${p.numeroPedido}`, respTec: null,
