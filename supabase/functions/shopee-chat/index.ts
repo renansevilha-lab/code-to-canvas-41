@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v18 (01/dez: "Ola, td bem sim. Obrigada" depois do pos-compra conta como agradecimento). v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -36,7 +36,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { crypto } from "https://deno.land/std@0.168.0/crypto/mod.ts";
 import Anthropic from "npm:@anthropic-ai/sdk@1.14.0";
-import { conversaSoAgradece, podeEncerrar, REGRA_ENCERRAMENTO, RESPOSTA_ENCERRAMENTO, textoSoAgradece } from "../_shared/agradecimento.ts";
+import { agradeceAposPosCompra, conversaSoAgradece, podeEncerrar, REGRA_ENCERRAMENTO, RESPOSTA_ENCERRAMENTO, textoSoAgradece } from "../_shared/agradecimento.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SRK = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -516,7 +516,12 @@ function lerBloco(ms: any[], doCliente: (m: any) => boolean, real: any, pos: Set
   const aposCompra = !!fronteira && fronteira.source === "openapi" && (fronteira.message_type === "order"
     || (fronteira.message_type === "text" && pos.has(enxuto(fronteira.content?.text))));
   const falas = aposCompra ? bloco.filter((m) => !["order", "item", "product"].includes(m.message_type)) : bloco;
-  const soGrato = falas.length > 0 && falas.every((m) => {
+  // "Ola" + "td bem sim" + "obrigada": juntas, as mensagens respondem ao "tudo bem?" do pos-compra
+  // o texto tem de ser mesmo o do pos-compra (o cartao do pedido pode vir junto dele)
+  const ehPos = (m: any) => m?.source === "openapi" && m.message_type === "text" && pos.has(enxuto(m.content?.text));
+  const respondeuPosCompra = aposCompra && (ehPos(fronteira) || ehPos(ms[ms.indexOf(fronteira) + 1])) && falas.length > 0 && falas.every((m) => m.message_type === "text")
+    && agradeceAposPosCompra(falas.map((m) => String(m.content?.text ?? "").trim()).reverse().join("\n"));
+  const soGrato = respondeuPosCompra || falas.length > 0 && falas.every((m) => {
     if (m.message_type !== "text") return false;
     const t = String(m.content?.text ?? "").trim();
     return soAgradecimento([{ de: "cliente", texto: t }]) || (aposCompra && soAgradeceuCompra(t));

@@ -1,5 +1,5 @@
 // node scripts/teste-agradecimento.mjs
-import { conversaSoAgradece as regra, podeEncerrar as ia } from "../supabase/functions/_shared/agradecimento.ts";
+import { agradeceAposPosCompra as pos, conversaSoAgradece as regra, podeEncerrar as ia } from "../supabase/functions/_shared/agradecimento.ts";
 const c = (...m) => m.map(([de, texto, anexo]) => ({ de, texto, anexo }));
 const L = ["loja (sistema)", "Seu pedido está a caminho."], A = ["loja (resposta automatica)", "Recebemos sua mensagem"], P = ["loja (mensagem automatica pos-compra)", "Oi!"];
 const k = (t) => ["cliente", t];
@@ -18,5 +18,15 @@ ok("pos-compra + pedido + obrigada", regra(c(P, k("[pedido 1]"), k("Obrigada")))
 ok("ultima e da loja", regra(c(k("Obrigada"), L)), false);
 for (const t of ["Tá bom", "Ok, entendi", "Recebi, obrigado", "Então tá, até mais"]) ok(`IA ${t}`, ia(c(L, k(t))), true);
 for (const t of ["Ok, mas ainda não chegou", "Quero cancelar", "Tá, e quando chega?", "Ok, aguardo o retorno", "Obrigada por nada"]) ok(`IA ${t}`, ia(c(L, k(t))), false);
+for (const t of ["Ola, td bem sim. Obrigada ☺️", "Olá, tudo bem sim, obrigada", "Oi! Tudo bem, e você? Obrigada 💚", "Sim, obrigada", "Boa noite, tudo ótimo, obrigado", "Olá\ntd bem sim\nObrigada", "Oi, tudo bem graças a Deus, obrigada", "Oi, tudo bem com vocês? Obrigada"]) {
+  ok(`pos ${t}`, pos(t), true);
+  ok(`conversa pos ${t}`, regra(c(P, k(t), A)), true);
+}
+for (const t of ["Olá", "Oi, tudo bem?", "Tudo bem sim", "Olá 😊", "Oi, tudo bem? Quando chega? Obrigada", "Oi, tudo certo com o pedido? Obrigada", "Sim, quero cancelar, obrigada", "Não, obrigada", "Oi, tudo bem. Quero trocar a cor, obrigada", "Simples, obrigada", "Olá, não está tudo bem, obrigada", "Oi, tudo bem sim, obrigada 😡", "Bem que podia chegar hoje, obrigada"]) {
+  ok(`pos nao: ${t}`, pos(t), false);
+  ok(`conversa pos nao: ${t}`, regra(c(P, k(t))), false);
+}
+ok("pergunta antes do pos-compra", regra(c(k("Tem rosa"), P, k("Olá, td bem sim. Obrigada"))), false);
+ok("pergunta nossa depois do pos-compra", regra(c(P, k("Oi"), L, k("Sim, obrigada"))), false);
 console.log(ruins ? `${ruins} falha(s)` : "todos os casos passaram");
 process.exit(ruins ? 1 : 0);

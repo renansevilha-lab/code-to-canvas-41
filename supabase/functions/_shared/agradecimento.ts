@@ -22,6 +22,18 @@ export function textoSoAgradece(txt: string): boolean {
     || (/^aguard(o|ar|arei|ando)$/.test(x) && (i === w.length - 1 || FORTE.test(w[i + 1]))));
 }
 
+// O pos-compra pergunta "Oi, tudo bem?". So depois dele, o comeco "ola, td bem sim" responde ao cumprimento, nao a um assunto.
+const CUMPRIMENTO = /^[\s,.!;:]*(?:oi+e?|ola+|opa|bom dia|boa tarde|boa noite|sim|gracas a deus|(?:(?:esta|ta|estou|to)\s+)?(?:tudo|td)\s+(?:certo|otimo|joia)|(?:(?:esta|ta|estou|to)\s+)?(?:(?:tudo|td)\s+)?(?:bem|bom)(?:\s*,?\s*(?:e\s+)?(?:com\s+)?(?:voces?|vcs?)(?![\p{L}\p{N}]))?(?:\s*[?？])?)(?![\p{L}\p{N}])/u;
+/** Agradecimento que pode vir depois da resposta ao "tudo bem?" do pos-compra. Sem agradecimento de verdade = nao. */
+export function agradeceAposPosCompra(txt: string): boolean {
+  const t = String(txt || "").trim();
+  if (textoSoAgradece(t)) return true;
+  if (!t || t.length > 160) return false;
+  let resto = t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  for (let antes = ""; antes !== resto;) { antes = resto; resto = resto.replace(CUMPRIMENTO, ""); }
+  return textoSoAgradece(resto);
+}
+
 type Msg = { de: string; texto: string; anexo?: boolean };
 /** Tudo o que o cliente mandou desde a ultima resposta de gente (a resposta automatica e o pos-compra nao respondem nada). */
 export function falasPendentes(conversa: Msg[] | undefined): { texto: string; outroConteudo: boolean } {
@@ -39,10 +51,18 @@ export function falasPendentes(conversa: Msg[] | undefined): { texto: string; ou
   return { texto: falas.join("\n"), outroConteudo };
 }
 
+const POS_COMPRA = "loja (mensagem automatica pos-compra)";
 /** Regra fixa, sem IA. */
 export function conversaSoAgradece(conversa: Msg[] | undefined): boolean {
   const p = falasPendentes(conversa);
-  return !p.outroConteudo && textoSoAgradece(p.texto);
+  if (p.outroConteudo) return false;
+  if (textoSoAgradece(p.texto)) return true;
+  // tudo o que esta pendente veio depois do pos-compra (o automatico "recebemos sua mensagem" no meio nao conta)
+  const c = (conversa || []).filter((m) => m.de === "cliente" || m.de === "loja" || m.de === "loja (sistema)" || m.de === POS_COMPRA);
+  let i = c.length - 1;
+  while (i >= 0 && c[i].de === "cliente") i--;
+  if (i < 0 || c[i].de !== POS_COMPRA) return false;
+  return agradeceAposPosCompra(falasPendentes(c.slice(i)).texto) && !falasPendentes(c.slice(0, i)).texto;
 }
 
 const ASSUNTO = /\b(nao|mas|porem|so que|cancel\w*|reembols\w*|devol\w*|troca\w*|estorn\w*|dinheiro|problema\w*|defeito\w*|errad\w*|falt\w*|quebrad\w*|rasgad\w*|vaz\w*|atras\w*|demor\w*|urgen\w*|reclam\w*|procon|nunca|ainda|nada|quando|quero|queria|preciso|gostaria|aguard\w* (o |a |um |uma |seu |sua )?(retorno|resposta|contato))\b/;
