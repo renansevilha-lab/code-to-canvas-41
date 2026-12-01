@@ -93,7 +93,7 @@ function abrirCert(apelido: string, cnpjEsperado?: string) {
   const titular = certs.find((c: any) => !certs.some((o: any) => o !== c && o.issuer.hash === c.subject.hash)) ?? certs[0];
   const resto = certs.filter((c: any) => c !== titular && c.subject.hash !== c.issuer.hash);
   // trava: o certificado tem de ser da MESMA empresa que vai emitir, e estar dentro da validade
-  const cnpjCert = (/(d{14})/.exec(String(titular.subject.getField("CN")?.value ?? "")) ?? [])[1] ?? "";
+  const cnpjCert = (/(\d{14})/.exec(String(titular.subject.getField("CN")?.value ?? "")) ?? [])[1] ?? "";
   if (cnpjEsperado && cnpjCert !== cnpjEsperado) throw new Error(`o certificado cadastrado para "${apelido}" é do CNPJ ${cnpjCert || "?"}, não do emitente ${cnpjEsperado}`);
   if ((titular.validity.notAfter as Date).getTime() < Date.now()) throw new Error(`o certificado de "${apelido}" está vencido`);
   return { key: kb[0].key, titular, certPem: [titular, ...resto].map((c: any) => forge.pki.certificateToPem(c)).join(""), keyPem: forge.pki.privateKeyToPem(kb[0].key) };
@@ -181,10 +181,10 @@ type Emitente = { id: number; apelido: string; cnpj: string; uf: string; serie: 
 const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 /** Acha a empresa que emite: pelo apelido, pelo CNPJ ou pela loja (lojas.cnpj). Sem cadastro = erro, nunca um padrão. */
 async function emitenteDe(q: { apelido?: string | null; cnpj?: string | null; shop_id?: string | null }): Promise<Emitente> {
-  const db = admin(); let cnpj = (q.cnpj ?? "").replace(/D/g, "");
+  const db = admin(); let cnpj = (q.cnpj ?? "").replace(/\D/g, "");
   if (!q.apelido && !cnpj && q.shop_id) {
     const { data: l } = await db.from("lojas").select("cnpj").eq("shop_id", q.shop_id).maybeSingle();
-    cnpj = String(l?.cnpj ?? "").replace(/D/g, "");
+    cnpj = String(l?.cnpj ?? "").replace(/\D/g, "");
     if (!cnpj) throw new Error(`a loja ${q.shop_id} não tem CNPJ cadastrado`);
   }
   let c = db.from("nfe_emitente").select("id, apelido, cnpj, uf, serie, ambiente, ativo");
@@ -229,7 +229,7 @@ Deno.serve(async (req) => {
         pronto: e.ativo && c.ok === true && c.cnpj === e.cnpj && e.uf === "SP" };
     });
     const lojas = (ls ?? []).filter((l: any) => l.ativa).map((l: any) => {
-      const e = emitentes.find((x: any) => x.cnpj === String(l.cnpj ?? "").replace(/D/g, ""));
+      const e = emitentes.find((x: any) => x.cnpj === String(l.cnpj ?? "").replace(/\D/g, ""));
       return { loja: l.nome, cnpj: l.cnpj, emitente: e?.apelido ?? null, pronto: !!e?.pronto, falta: !e ? "emitente não cadastrado" : e.pronto ? null : `certificado ${e.certificado}` };
     });
     return json({ emitentes, lojas });
