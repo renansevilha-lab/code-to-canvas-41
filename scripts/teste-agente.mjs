@@ -77,6 +77,7 @@ ok("editou", await correcao([L("A")], "A", "B"), ["A", null, "B"]);
 ok("orientou e enviou sem mudar", await correcao([L("B", "diga que é fina"), L("A")], "B", "B"), ["A", "diga que é fina", "B"]);
 ok("só botão e sem mudar não aprende", await correcao([L("B", "Deixe a resposta mais curta e direta."), L("A")], "B", "B"), null);
 ok("não mistura com mensagem anterior", await correcao([L("B"), L("A", "antiga", "s0")], "B", "C"), ["B", null, "C"]);
+ok("orientação abandonada não conta", await correcao([L("C"), L("B", "orientação antiga"), L("A")], "C", "C"), null);
 ok("sem sugestão não aprende", await correcao([], null, "C"), null);
 
 // ---- o aprendizado aplica, descarta e barra

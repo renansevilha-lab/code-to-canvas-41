@@ -326,7 +326,7 @@ async function lerPedidos(sb: any, a: Auth, sns: string[]): Promise<any[]> {
   if (sns.length) {
     const d = await shopeeGet(a, "/api/v2/order/get_order_detail", {
       order_sn_list: sns.join(","),
-      response_optional_fields: "item_list,shipping_carrier,ship_by_date,days_to_ship,pay_time,buyer_user_id,total_amount,payment_method,pickup_done_time",
+      response_optional_fields: "item_list,shipping_carrier,ship_by_date,days_to_ship,pay_time,buyer_user_id,cancel_by,cancel_reason,total_amount,payment_method,pickup_done_time",
     });
     const iso = (s: any) => (s ? new Date(Number(s) * 1000).toISOString() : null);
     for (const o of (d.body?.response?.order_list || [])) {
@@ -336,6 +336,8 @@ async function lerPedidos(sb: any, a: Auth, sns: string[]): Promise<any[]> {
         .select("return_sn, status, reason, text_reason, solucao, refund_amount, create_time, prazo_disputa, prazo_vendedor, due_date, logistica_reversa, tracking_number, compensacao_status, ida_status, ida_entregue_em, volta_entregue_em")
         .eq("order_sn", o.order_sn).order("create_time", { ascending: false }).limit(1).maybeSingle();
       pedidos.push({
+        // quem cancelou e por que, como a Shopee informa
+        cancelamento: o.cancel_by || o.cancel_reason ? { feito_por: o.cancel_by || null, motivo: o.cancel_reason || null } : null,
         pedido: o.order_sn, buyer_user_id: o.buyer_user_id ? String(o.buyer_user_id) : null, status_shopee: o.order_status, transportadora: o.shipping_carrier ?? null,
         criado: o.create_time ? diaBrt(Number(o.create_time)) : null,
         criado_em: iso(o.create_time), pago_em: iso(o.pay_time), coletado_em: iso(o.pickup_done_time),
@@ -666,6 +668,7 @@ async function rascunhoIa(sb: any, a: Auth, loja: string, ctx: any, instrucao: s
     "ONDE ESTA O PEDIDO: conte em palavras simples o evento mais novo de rastreio_eventos (o que aconteceu e quando) e passe o rastreio sozinho em uma linha. Se nao houver evento, use situacao_do_envio. So explique que a data de entrega e calculada pela Shopee se ele perguntar ou reclamar da data.",
     "DEVOLUCAO/REEMBOLSO: NAO sugira abrir solicitacao em duvida comum, em pedido a caminho ou dentro do prazo. So oriente quando o cliente relatou produto errado, com defeito ou faltando (depois de ter mandado foto), quando o pedido consta entregue e ele nao recebeu, ou quando ele mesmo perguntou como devolver.",
     "NUNCA prometa reembolso, troca, reenvio, desconto, brinde ou cupom, nem diga que 'a equipe analisa com prioridade'.",
+    "PEDIDO JA CANCELADO: se ele perguntar por que, use 'cancelamento' (feito_por: buyer = o comprador, seller = a loja, system = a Shopee) e explique o motivo em portugues simples, sem codigo em ingles e sem acusar ninguem. Nao diga se ou quando o dinheiro volta: o reembolso aparece no app da Shopee. Se a loja cancelou ou o motivo nao veio, nao invente e marque precisa_humano=true.",
     "CANCELAMENTO: se ele pediu para cancelar, oriente a solicitar pelo app, na pagina do pedido, e marque precisa_humano=true. Nao diga que foi ou sera cancelado.",
     "PRODUTO: responda direto (tem, nao tem, qual usar). Se a opcao pedida esta sem estoque, diga e ofereca outra variacao dos dados que tenha estoque. Preco so se perguntarem.",
     "DETALHE QUE NAO ESTA NOS DADOS (embalagem, material, cor, medida...): consulte o anuncio primeiro. Se nem la constar, nao deduza, nao mande o cliente olhar as fotos e nao diga que falta informacao. Responda so que vai confirmar esse ponto (cite qual) e ja retorna aqui no chat, e use precisa_humano=true com a pergunta exata no motivo.",
