@@ -930,7 +930,7 @@ serve(async (req) => {
   if (modulo === "auto-resposta") {
     const dry = p("dry") === "1";
     const inicio = Date.now();
-    const { data: cfgs, error: eCfg } = await sb.from("atendimento_config").select("chave, valor").like("chave", "auto_resposta%");
+    const { data: cfgs, error: eCfg } = await sb.from("atendimento_config").select("chave, valor, atualizado_em").like("chave", "auto_resposta%");
     if (eCfg) return json({ erro: eCfg.message }, 500);
     const cfg = (k: string) => (cfgs || []).find((c: any) => c.chave === `auto_resposta_${k}`)?.valor?.trim() || "";
     const desde = Date.parse(cfg("desde"));
@@ -971,6 +971,8 @@ serve(async (req) => {
           // v16: a resposta padrao e a de agradecimento tem limites separados (1 de cada por conversa em 24 h):
           // quem agradeceu e depois pergunta ainda recebe a padrao. Envio sem retorno claro nunca e repetido.
           const textoGrato = cfg("agradecimento");
+          // so agradecimento que chegou depois de ligar (ou mudar) este texto: nada retroativo
+          const gratoDesde = Date.parse((cfgs || []).find((c: any) => c.chave === "auto_resposta_agradecimento")?.atualizado_em || "");
           const gratos = new Set<string>([textoGrato, ...(regs || []).filter((x: any) => x.resposta?.tipo === TIPO_GRATO).map((x: any) => x.texto)].map(enxuto).filter(Boolean));
           const podeEnviar = (rs: any[], grato: boolean) => {
             const doTipo = rs.filter((x: any) => x.por === AUTO_POR && (x.resposta?.tipo === TIPO_GRATO) === grato);
@@ -997,6 +999,9 @@ serve(async (req) => {
               if (veredito !== "responder" && veredito !== "agradecimento_compra") return;
               const grato = veredito === "agradecimento_compra";
               const envio = grato ? textoGrato : texto;
+              // agradecimento antigo, ou que ja recebeu outra mensagem nossa depois: nao manda "Imagina!" fora de hora
+              if (grato && (!(Number(real.created_timestamp) * 1000 > gratoDesde)
+                || ms.slice(0, ms.indexOf(real)).some((m) => !doCliente(m) && m.source !== "server"))) return;
               if (!envio || !podeEnviar((regs || []).filter((x: any) => x.conversation_id === conversa), grato)) return;
               if (dry) { if (grato) res.agradecimentos++; else res.receberiam++; return; }
               const tipo = grato ? { tipo: TIPO_GRATO } : {};
