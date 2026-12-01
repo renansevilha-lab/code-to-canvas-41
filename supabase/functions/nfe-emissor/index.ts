@@ -231,6 +231,7 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     pag: pg.length && Math.abs(pg.reduce((a, x) => a + Number(x.valor ?? 0), 0) - vNF) > 0.005 ? [{ tPag: "90", vPag: 0 }]
       : pg.length ? pg.map((x) => x.cnpjIntermediador && x.codigoAutorizacao
       ? { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
+      : Number(x.tipoPagamento) === 99 ? { tPag: "99", xPag: "Outros", vPag: Number(x.valor) }
       : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })
       // sem pagamento informado no pedido: como o Tiny faz por canal (Mercado Livre = "Outros"; os demais = carteira digital)
       : /mercado livre/i.test(String(p.ecommerce?.nome ?? "")) ? [{ tPag: "99", xPag: "Outros", vPag: vNF }] : [{ tPag: "18", vPag: vNF, tpIntegra: "2" }],
