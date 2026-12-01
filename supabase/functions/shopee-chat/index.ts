@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -480,6 +480,45 @@ const TOM_PADRAO = 'TOM: simpatico, humano e natural, sem formalidade de robo e 
 // padrao do dono, sem cumprimento nem repetir o pedido — e sem gastar chamada da IA.
 const RESPOSTA_AGRADECIMENTO = "Imagina, estamos à disposição.\n\nQualquer dúvida é só nos chamar! :)";
 const RE_AGRADECIMENTO = /^(?:(?:muit[oa]s?|muitissimo|mt|mto|mtu|mtoo|eu que|eu quem|nos que|nós que|eu|que bom|desde ja|ja|entao|ah|ahh|ta bom|tá bom|ta|tá|beleza|blz|ok|okay|certo|perfeito|otimo|ótimo|show|maravilha|entendi|combinado|tudo bem|tudo certo|aguardo|vou aguardar|fico no aguardo)[\s,.!]*)*(?:obrigad[oa]s?|obrigadinh[oa]|obrigadao|obrigadão|obgd[oa]?|obg|obgad[oa]|obrg|brigad[oa]|brigadinh[oa]|agradecemos|grat[oa]|gratidao|gratidão|agradeco|agradeço|valeu|vlw|thanks|ok|okay|blz|beleza|show|perfeito|certo|entendi|combinado|aguardo|fico no aguardo)?(?:[\s,.!]*(?:pela atencao|pela atenção|pelo retorno|pela ajuda|pela informacao|pela informação|mesmo|demais|viu|ta|tá|ate mais|até mais|bom dia|boa tarde|boa noite|abs|abraços?|[:;]-?\)|❤️|🙏|😊|🙂|👍|😀|😉|🥰|☺️|☺|❤|💚|💙|💛|💜|🧡|🤍|💖|💕|🫶|🥹|👏|😍|😘|🐱|🐾|🏻|🏼|🏽|🏾|🏿|\ufe0f))*[\s,.!]*$/i;
+// v15: o cliente so agradeceu (ou deu um "ok") a mensagem pos-compra. TODAS as palavras tem de ser de
+// agradecimento/cortesia: qualquer outra palavra, "?" ou emoji que nao seja positivo = trata como mensagem normal.
+const RE_EMOJI_BOM = /(?:❤|♥|💚|💙|💛|💜|🧡|🤍|🤎|🖤|💖|💗|💓|💕|💞|💝|💘|🫶|🥰|😍|😘|😊|☺|🙂|😀|😃|😄|😁|😆|😉|😻|😽|😸|😺|🥹|🤗|👍|👏|🙌|🙏|👌|🤝|✌|✨|🌹|🌸|🌷|🎉|🐱|🐈|🐶|🐕|🐾|[\u{1F3FB}-\u{1F3FF}]|[\uFE0F\u200D])/gu;
+const RE_GRATO = /^(obrigad[oa]s?|obrigadinh[oa]|obrigadao|brigad[oa]|brigadinh[oa]|obg|obgd[oa]?|obgad[oa]|obrg|grat[oa]s?|gratidao|agradeco|agradecemos|agradecid[oa]|valeu|vlw|thanks|ok|okay|okk|blz|beleza|certo|perfeito|perfeita|otimo|otima|show|maravilha|top|amei|amem|combinado|imagina|aguardo|aguardando|aguardarei|legal|fof[oa]s?|lind[oa]s?)$/;
+const RE_CORTESIA = /^(muito|muita|muitissimo|mto|mt|mtu|mtoo|ta|bom|boa|bem|dia|tarde|noite|de|nada|eu|nos|que|quem|vou|vamos|aguardar|no|na|fico|pela|pelo|pelas|por|a|o|as|os|e|atencao|carinho|atendimento|retorno|mensagem|msg|aviso|informacao|equipe|pessoal|loja|querid[oa]s?|amor|deus|jesus|abencoe|abencoi|vc|vcs|voce|voces|tb|tbm|tambem|desde|ja|parabens|sucesso|abraco|abracos|abs|bj|bjs|beijo|beijos|viu|mesmo|demais|feliz|ansios[oa])$/;
+function soAgradeceuCompra(txt: string): boolean {
+  if (txt.length > 160 || /[?？]/.test(txt)) return false;
+  const semBom = txt.replace(/[:;]-?\)+/g, " ").replace(/<3/g, " ");
+  const limpo = semBom.replace(RE_EMOJI_BOM, " ");
+  if (/\p{Extended_Pictographic}/u.test(limpo)) return false; // emoji triste, bravo etc.
+  const temEmojiBom = limpo !== semBom || semBom !== txt;
+  const palavras = limpo.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[.,!;:"'()\-]+/g, " ").split(/\s+/).filter(Boolean)
+    .map((w) => w.replace(/([a-z])\1{2,}/g, "$1")); // "obrigadaaaa" -> "obrigada"
+  if (!palavras.length) return temEmojiBom;
+  return palavras.every((w) => RE_GRATO.test(w) || RE_CORTESIA.test(w)) && palavras.some((w) => RE_GRATO.test(w));
+}
+// O que o cliente escreveu desde a ultima mensagem da loja merece a resposta padrao?
+// ms = mais nova primeiro. "esperar" = so chegou o cartao do pedido agora; o texto costuma vir em seguida.
+function avaliarBloco(ms: any[], doCliente: (m: any) => boolean, real: any, pos: Set<string>, agora: number): "responder" | "agradecimento" | "esperar" {
+  const bloco: any[] = []; let fronteira: any = null;
+  for (const m of ms.slice(ms.indexOf(real))) {
+    if (m.source === "server" || !TIPOS_MSG.has(m.message_type)) continue;
+    if (!doCliente(m)) { fronteira = m; break; }
+    bloco.push(m);
+  }
+  const aposCompra = !!fronteira && fronteira.source === "openapi" && (fronteira.message_type === "order"
+    || (fronteira.message_type === "text" && pos.has(enxuto(fronteira.content?.text))));
+  const cartao = (m: any) => ["order", "item", "product"].includes(m.message_type);
+  const falas = aposCompra ? bloco.filter((m) => !cartao(m)) : bloco;
+  if (!falas.length) return Number(real.created_timestamp) * 1000 > agora - 90e3 ? "esperar" : "responder";
+  const agradeceu = (m: any) => {
+    if (m.message_type !== "text") return false;
+    const t = String(m.content?.text ?? "").trim();
+    return soAgradecimento([{ de: "cliente", texto: t }]) || (aposCompra && soAgradeceuCompra(t));
+  };
+  return falas.every(agradeceu) ? "agradecimento" : "responder";
+}
+
 function soAgradecimento(conversa: { de: string; texto: string }[] | undefined): boolean {
   const c = (conversa || []).filter((m) => m.texto && !/^\[.*\]$/.test(m.texto.trim()));
   const ult = c[c.length - 1];
@@ -917,7 +956,8 @@ serve(async (req) => {
               // alguem da loja falou (celular/computador) nas ultimas 24 h
               if (ms.some((m) => !doCliente(m) && m.source !== "server" && m.source !== "openapi" && Number(m.created_timestamp) * 1000 > agora - H24)) return;
               const txtCliente = resumoConteudo(real.message_type, real.content).slice(0, 500);
-              if (soAgradecimento([{ de: "cliente", texto: txtCliente }])) return;
+              // v15: olha tudo o que o cliente escreveu desde a ultima mensagem da loja (pergunta + "obrigada" recebe a resposta)
+              if (avaliarBloco(ms, doCliente, real, pos, agora) !== "responder") return;
               if (dry) { res.receberiam++; return; }
               const cliente = { texto: txtCliente, tipo: real.message_type, em: new Date(Number(real.created_timestamp) * 1000).toISOString() };
               const { data: linha, error: eI } = await sb.from("shopee_chat_respostas").insert({
