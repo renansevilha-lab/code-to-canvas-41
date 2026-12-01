@@ -149,6 +149,82 @@ function mascarar(v: any, dentro = false): any {
   }
   return v;
 }
+// ---------- nota a partir do pedido do Tiny ----------
+const semAcento = (v: unknown) => String(v ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\x20-\x7e]/g, "").trim();
+const r2 = (n: number) => Math.round(n * 100) / 100;
+/** divide um valor pelos itens na proporção do valor de cada um; a sobra do arredondamento vai no último */
+function ratear(total: number, pesos: number[]) {
+  const soma = pesos.reduce((a, b) => a + b, 0); if (!total || !soma) return pesos.map(() => 0);
+  const out = pesos.map((p) => r2(total * p / soma)); out[out.length - 1] = r2(total - out.slice(0, -1).reduce((a, b) => a + b, 0)); return out;
+}
+async function cMunDoCep(cep: string, cidade: string, uf: string) {
+  const c = cep.replace(/\D/g, "");
+  try { const r = await fetch(`https://viacep.com.br/ws/${c}/json/`, { signal: AbortSignal.timeout(6000) }); const j = await r.json(); if (j?.ibge) return String(j.ibge); } catch { /* cai na busca pelo nome */ }
+  try {
+    const r = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${uf}/municipios`, { signal: AbortSignal.timeout(8000) }); const l = await r.json();
+    const alvo = semAcento(cidade).toLowerCase(); const m = (l ?? []).find((x: any) => semAcento(x.nome).toLowerCase() === alvo); if (m) return String(m.id);
+  } catch { /* sem código */ }
+  throw new Error(`não achei o código do município de ${cidade}/${uf}`);
+}
+async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number) {
+  const avisos: string[] = [];
+  const pr = await tinyGet(conta, `/pedidos/${tinyPedidoId}`);
+  if (pr.http !== 200 || !pr.corpo) throw new Error(`o Tiny não devolveu o pedido (${pr.http})`);
+  const p = pr.corpo; const db = admin();
+  // por enquanto só a ACZ (pedidos da conta ottz); a escolha por loja entra com o 2º emitente
+  const em = await emitenteDe({ apelido: "acz" });
+  const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
+  const { data: op } = await db.from("nfe_regra_operacao").select("natureza").eq("emitente_id", em.id).eq("operacao", "venda").single();
+  const cfg = eFull.config ?? {}; const ee = eFull.endereco ?? {};
+  const ent = p.enderecoEntrega?.cpfCnpj ? p.enderecoEntrega : null; const cli = p.cliente ?? {}; const end = cli.endereco ?? {};
+  const doc = String(cli.cpfCnpj ?? "").replace(/\D/g, "");
+  if (doc.length !== 11 && doc.length !== 14) throw new Error("o pedido está sem CPF/CNPJ do cliente");
+  const uf = String(end.uf ?? "").toUpperCase();
+  const cMun = await cMunDoCep(String(end.cep ?? ""), String(end.municipio ?? ""), uf);
+  const ie = String(cli.inscricaoEstadual ?? "").replace(/\D/g, ""); const indIE = doc.length === 14 && ie ? "1" : "9";
+  const itensP = (p.itens ?? []) as any[]; if (!itensP.length) throw new Error("o pedido está sem itens");
+  const prods = [] as any[];
+  for (const it of itensP) { const g = await tinyGet(conta, `/produtos/${it.produto.id}`); if (g.http !== 200) throw new Error(`o Tiny não devolveu o produto ${it.produto.sku} (${g.http})`); prods.push(g.corpo); }
+  const vProds = itensP.map((it) => r2(Number(it.quantidade) * Number(it.valorUnitario)));
+  const descs = ratear(Number(p.valorDesconto ?? 0), vProds), fretes = ratear(Number(p.valorFrete ?? 0), vProds), outros = ratear(Number(p.valorOutrasDespesas ?? 0), vProds);
+  const itens: ItemNfe[] = []; let pesoL = 0, pesoB = 0;
+  for (let i = 0; i < itensP.length; i++) {
+    const it = itensP[i], pd = prods[i] ?? {}; const ncm = String(pd.ncm ?? "").replace(/\D/g, ""); const orig = String(pd.origem ?? "0");
+    if (ncm.length !== 8) throw new Error(`produto ${it.produto.sku} sem NCM no Tiny`);
+    const base = r2(vProds[i] - descs[i] + fretes[i] + outros[i]);
+    const { data: c, error } = await db.rpc("nfe_calcular_item", { p_emitente: em.id, p_operacao: "venda", p_uf: uf, p_ind_ie: indIE, p_ncm: ncm, p_orig: orig, p_base: base });
+    if (error || c?.erro) throw new Error("cálculo do imposto: " + (error?.message ?? c.erro));
+    const q = Number(it.quantidade);
+    pesoL += q * Number(pd.dimensoes?.pesoLiquido ?? 0); pesoB += q * Number(pd.dimensoes?.pesoBruto ?? 0);
+    itens.push({
+      cProd: String(it.produto.sku), cEAN: String(pd.gtin ?? ""), xProd: semAcento(it.produto.descricao), NCM: ncm, CEST: String(pd.cest ?? pd.tributacao?.cest ?? ""), cBenef: c.c_benef ?? undefined, CFOP: c.cfop,
+      uCom: semAcento(pd.unidade || "UN"), qCom: q, vUnCom: Number(it.valorUnitario), vProd: vProds[i], vDesc: descs[i], vFrete: fretes[i], vOutro: outros[i], orig,
+      cstICMS: c.cst_icms, vBC: Number(c.v_bc), pICMS: Number(c.p_icms), vICMS: Number(c.v_icms),
+      difal: c.cst_icms === "00" && uf !== em.uf && indIE === "9" ? { vBC: base, pFCP: Number(c.p_fcp), pInterna: Number(c.aliq_interna_destino), pInter: Number(c.p_icms), vFCP: Number(c.v_fcp), vDifal: Number(c.v_difal) } : null,
+      cstPIS: c.cst_pis, pPIS: Number(c.p_pis), vPIS: Number(c.v_pis), cstCOFINS: c.cst_cofins, pCOFINS: Number(c.p_cofins), vCOFINS: Number(c.v_cofins), vBCPisCofins: base,
+      xPed: p.ecommerce?.numeroPedidoEcommerce || undefined,
+      ipi: c.ipi ? { cEnq: c.ipi.cenq, CST: c.ipi.cst, vBC: Number(c.ipi.v_bc), pIPI: 0, vIPI: 0 } : null,
+      ibscbs: c.ibs ? { CST: c.ibs.cst, cClassTrib: c.ibs.cclasstrib, vBC: Number(c.ibs.v_bc), pIBSUF: Number(c.ibs.p_ibs_uf), vIBSUF: Number(c.ibs.v_ibs_uf), pIBSMun: Number(c.ibs.p_ibs_mun), vIBSMun: Number(c.ibs.v_ibs_mun), vIBS: r2(Number(c.ibs.v_ibs_uf) + Number(c.ibs.v_ibs_mun)), pCBS: Number(c.ibs.p_cbs), vCBS: Number(c.ibs.v_cbs) } : null,
+    });
+  }
+  const vNF = r2(itens.reduce((a, i) => a + i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0), 0));
+  if (Math.abs(vNF - Number(p.valorTotalPedido ?? vNF)) > 0.01) avisos.push(`total da nota ${vNF} difere do total do pedido ${p.valorTotalPedido}`);
+  const pg = (p.pagamentosIntegrados ?? []) as any[];
+  const agora = dhBrasilia();
+  const dados: DadosNfe = {
+    ambiente: 2, cUF: "35", cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: op?.natureza ?? "Venda de Mercadoria", serie: em.serie, numero, dhEmi: agora, dhSaiEnt: agora,
+    tpNF: 1, idDest: uf === em.uf ? 1 : 2, cMunFG: ee.cMun, finNFe: 1, indFinal: 1, indPres: cfg.ind_pres ?? "2", indIntermed: cfg.ind_intermed ?? "0", verProc: "OttzGestao 1.0",
+    autXML: cfg.aut_xml ?? [], xPed: p.ecommerce?.numeroPedidoEcommerce || null,
+    emit: { CNPJ: eFull.cnpj, xNome: eFull.razao_social, xFant: eFull.fantasia ?? undefined, IE: eFull.ie, CRT: String(eFull.crt), ender: ee },
+    dest: { doc, xNome: semAcento(cli.nome), indIEDest: indIE, IE: ie || undefined, email: cli.emailNfe || cli.email || undefined,
+      ender: { xLgr: semAcento(end.endereco), nro: semAcento(end.numero) || "S/N", xCpl: semAcento(end.complemento) || undefined, xBairro: semAcento(end.bairro), cMun, xMun: semAcento(end.municipio), UF: uf, CEP: String(end.cep ?? ""), fone: cli.celular || cli.telefone || undefined } },
+    itens, modFrete: "0", vol: pesoL || pesoB ? { pesoL, pesoB } : null,
+    pag: pg.length ? pg.map((x) => ({ tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })) : [{ tPag: "99", xPag: "Outros", vPag: vNF }],
+    infCpl: `Ref. ao pedido numero ${p.ecommerce?.numeroPedidoEcommerce ?? ""}<br />N Pedido: ${p.numeroPedido}`, respTec: null,
+  };
+  if (ent && String(ent.cpfCnpj).replace(/\D/g, "") !== doc) avisos.push("o CPF/CNPJ da entrega é diferente do cliente");
+  return { dados, emitente: em, pedido: p, avisos };
+}
 const tag = (xml: string, t: string) => (new RegExp(`<${t}[^>]*>([^<]*)</${t}>`).exec(xml) ?? [])[1] ?? null;
 
 // ---------- ensaio: refaz uma nota real do Tiny pelo nosso montador, na série e no ambiente de testes ----------
@@ -277,6 +353,37 @@ Deno.serve(async (req) => {
     if (!/^\/(pedidos|produtos|notas)\/\d+$/.test(caminho)) return json({ erro: "caminho não permitido" }, 400);
     const r = await tinyGet(u.searchParams.get("conta") === "svl" ? "svl" : "ottz", caminho);
     return json({ http: r.http, corpo: mascarar(r.corpo) });
+  }
+  if (modulo === "teste-pedido") {
+    // monta a nota a partir do PEDIDO do Tiny (o que o emissor vai fazer em produção) e compara com a nota que o Tiny emitiu
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    try {
+      const id = (u.searchParams.get("tiny_pedido_id") ?? "").replace(/\D/g, ""); const numero = Number(u.searchParams.get("numero") ?? 0);
+      if (!id || !numero) return json({ erro: "informe tiny_pedido_id e numero" }, 400);
+      const m = await dadosDePedido("ottz", id, numero);
+      const r = await nfeAssinada(m.dados, assinadorDe(m.emitente));
+      let dif: Record<string, unknown> | null = null;
+      const chaveTiny = m.pedido?.notaFiscal?.chaveAcesso;
+      if (chaveTiny) {
+        const original = await xmlDoBucket(`nfe/20${chaveTiny.slice(2, 4)}-${chaveTiny.slice(4, 6)}/${chaveTiny}.xml.gz`).catch(() => null);
+        if (original) {
+          const a = folhas((lerXml(original).nfeProc?.NFe ?? lerXml(original).NFe).infNFe), b = folhas(lerXml(r.xml).NFe.infNFe); dif = {};
+          const esperado = /^(ide\/(cNF|serie|nNF|dhEmi|dhSaiEnt|cDV|tpAmb|verProc)|dest\/xNome|infRespTec\/.*)$/;
+          for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+            if (esperado.test(k) || JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+            dif[k] = /^dest\//.test(k) ? { tiny: a[k] ? "***" : null, nosso: b[k] ? "***" : null, iguais_sem_caixa: JSON.stringify(a[k] ?? "").toLowerCase() === JSON.stringify(b[k] ?? "").toLowerCase() } : { tiny: a[k] ?? null, nosso: b[k] ?? null };
+          }
+        } else dif = { aviso: "o XML da nota do Tiny ainda não está no espelho" };
+      }
+      const xmlLote = lote(r.xml, String(Date.now()).slice(-12));
+      const base = { ok: true, chave: r.chave, emitente: m.emitente.apelido, pedido: m.pedido?.ecommerce?.numeroPedidoEcommerce, chave_tiny: chaveTiny ?? null, avisos: m.avisos, v_nf: r.totais.vNF, diferencas: dif };
+      if (u.searchParams.get("enviar") === "1") {
+        const e = await soapBanco(m.emitente, SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", xmlLote);
+        const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+        return json({ ...base, enviado_pelo_banco: true, http: e.http, cStat: tag(prot, "cStat") ?? tag(e.texto, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt") });
+      }
+      return json(base);
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "teste-refazer") {
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
