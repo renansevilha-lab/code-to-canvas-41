@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v13.1 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -203,9 +203,11 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
   }
   const autos = await autosDaLoja(sb, shopId, 8);
   const conferir: string[] = [];
+  const ultLista = new Map<string, string>(); // a lista e a conversa podem dar ids diferentes para a ultima mensagem: vale o da lista
   for (const c of lista) {
     const id = String(c.conversation_id), ts = msConversa(c), ult = String(c.latest_message_id ?? "");
     if (ts < corte || c.to_id == null) continue;
+    ultLista.set(id, ult);
     const e = fila[id];
     const base = { b: String(c.to_id), n: c.to_name ?? null, f: c.to_avatar ?? null };
     if (!daLoja(c)) { if (!e || e.l !== ult || e.p !== 1) fila[id] = { ...base, t: ts, l: ult, p: 1 }; continue; }
@@ -225,7 +227,7 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
       if (rm.body?.error || !rm.body?.response) return; // sem resposta clara: continua esperando
       const ms: any[] = rm.body.response.messages || [];
       const real = ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && !autos.ehAuto(m));
-      const ult = String(ms[0]?.message_id ?? "-");
+      const ult = ultLista.get(id) || String(ms[0]?.message_id ?? "-");
       if (!real || String(real.from_id) !== e.b) fila[id] = { ...e, l: ult, p: 0, n: null, f: null };
       else fila[id] = { ...e, l: ult, p: 1, t: Number(real.created_timestamp) * 1000 || e.t };
     }));
