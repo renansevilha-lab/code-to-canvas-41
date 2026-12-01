@@ -69,7 +69,7 @@ export function notaDe(doc: any, arquivo = ""): any {
     dest_doc: dest.CNPJ ?? dest.CPF ?? dest.idEstrangeiro ?? "", dest_nome: dest.xNome ?? "", dest_uf: dest.enderDest?.UF ?? "", indIEDest: dest.indIEDest ?? "",
     vProd: num(tot.vProd), vFrete: num(tot.vFrete), vDesc: num(tot.vDesc), vOutro: num(tot.vOutro), vICMS: num(tot.vICMS), vST: num(tot.vST),
     vIPI: num(tot.vIPI), vPIS: num(tot.vPIS), vCOFINS: num(tot.vCOFINS), vICMSUFDest: num(tot.vICMSUFDest), vFCPUFDest: num(tot.vFCPUFDest),
-    vNF: num(tot.vNF), cStat: prot.cStat ?? "", refNFe: lista(ide.NFref).map((r) => r.refNFe).filter(Boolean),
+    vNF: num(tot.vNF), cStat: prot.cStat ?? "", refNFe: [...new Set([...lista(ide.NFref).map((r) => r.refNFe), ...lista(inf.det).map((d) => d.DFeReferenciado?.chaveAcesso)].filter(Boolean))],
     cfops, itens, arquivo,
   };
 }

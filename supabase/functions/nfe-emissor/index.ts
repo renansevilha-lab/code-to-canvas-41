@@ -133,7 +133,8 @@ function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
       cProd: p.cProd, cEAN: p.cEAN, xProd: p.xProd, NCM: p.NCM, CEST: p.CEST, CFOP: p.CFOP, uCom: p.uCom, qCom: N(p.qCom), vUnCom: N(p.vUnCom), vProd: N(p.vProd),
       vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS),
       difal: uf ? { vBC: N(uf.vBCUFDest), pFCP: N(uf.pFCPUFDest), pInterna: N(uf.pICMSUFDest), pInter: N(uf.pICMSInter), vFCP: N(uf.vFCPUFDest), vDifal: N(uf.vICMSUFDest) } : null,
-      cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd, xPed: p.xPed,
+      cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd, xPed: p.xPed, cBenef: p.cBenef,
+      ref: dt.DFeReferenciado?.chaveAcesso ? { chave: dt.DFeReferenciado.chaveAcesso, nItem: dt.DFeReferenciado.nItem ? Number(dt.DFeReferenciado.nItem) : undefined } : null,
       ipi: ip && it?.CST ? { cEnq: ip.cEnq, CST: it.CST, vBC: N(it.vBC), pIPI: N(it.pIPI), vIPI: N(it.vIPI) } : null,
       ibscbs: gi ? { CST: ib.CST, cClassTrib: ib.cClassTrib, vBC: N(gi.vBC), pIBSUF: N(gi.gIBSUF?.pIBSUF), vIBSUF: N(gi.gIBSUF?.vIBSUF), pIBSMun: N(gi.gIBSMun?.pIBSMun), vIBSMun: N(gi.gIBSMun?.vIBSMun), vIBS: N(gi.vIBS), pCBS: N(gi.gCBS?.pCBS), vCBS: N(gi.gCBS?.vCBS) } : null,
     };
