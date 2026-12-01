@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v14 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -242,6 +242,38 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
     conferidas: conferir.length, por_conferir: Object.values(fila).filter((e) => e.l === "").length };
 }
 
+// v14: datas SEMPRE no horario de Brasilia (o prazo de envio da Shopee vence 23:59 BRT = dia seguinte em UTC:
+// cortar o ISO mostrava um dia a mais na tela e na resposta da IA)
+const diaBrt = (seg: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(seg * 1000));
+const RE_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/;
+function datasBrt(v: any): any {
+  if (typeof v === "string") return RE_ISO.test(v) && !isNaN(Date.parse(v)) ? new Date(v).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" }) : v;
+  if (Array.isArray(v)) return v.map(datasBrt);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, datasBrt(x)]));
+  return v;
+}
+// tentativa de coleta no galpao e assunto interno: nao vai para a IA (ela contava ao cliente que "o pedido nao estava pronto")
+const RE_EVENTO_INTERNO = /remetente n[ãa]o prepar|n[ãa]o conseguimos coletar|coleta (n[ãa]o realizada|sem sucesso|falhou|reagendada)|falha (na|de) coleta/i;
+// o sistema diz se o envio esta no prazo; a IA nao deduz atraso
+function situacaoDoEnvio(x: any, agoraMs = Date.now()): string | null {
+  const st = String(x.status_shopee || "");
+  if (st === "SHIPPED") return "Ja foi enviado pela loja e esta com a Shopee.";
+  if (!["READY_TO_SHIP", "PROCESSED", "RETRY_SHIP"].includes(st) || !x.enviar_ate) return null;
+  if (x.coletado_em) return "Ja foi coletado e esta com a Shopee.";
+  const hoje = diaBrt(agoraMs / 1000), [, mes, dia] = String(x.enviar_ate).split("-");
+  if (x.enviar_ate < hoje) return `O prazo da loja para enviar era ${dia}/${mes} e o envio ainda nao foi registrado: o ENVIO esta atrasado. Nao prometa nova data e marque precisa_humano=true.`;
+  return `Em preparacao, DENTRO DO PRAZO: a loja tem ate ${x.enviar_ate === hoje ? "hoje, " : ""}${dia}/${mes} para enviar. O pedido NAO esta atrasado.`;
+}
+// o que a IA recebe de cada pedido: sem campo interno nem foto, datas em Brasilia
+function pedidoParaIa(x: any) {
+  const { situacao_no_galpao: _g, criado: _c, itens_det, enviar_ate, ...resto } = x;
+  return datasBrt({
+    ...resto, situacao_do_envio: situacaoDoEnvio(x),
+    prazo_para_a_loja_enviar: enviar_ate ? String(enviar_ate).split("-").reverse().join("/") : null,
+    itens_det: (itens_det || []).map(({ foto: _f, ...i }: any) => i),
+  });
+}
+
 // a Shopee devolve a descricao do rastreio com UTF-8 codificado duas vezes
 function fixEnc(t: string): string {
   try {
@@ -355,10 +387,10 @@ async function contextoDaConversa(sb: any, a: Auth, shopId: number, conversa: st
         .eq("order_sn", o.order_sn).order("create_time", { ascending: false }).limit(1).maybeSingle();
       pedidos.push({
         pedido: o.order_sn, status_shopee: o.order_status, transportadora: o.shipping_carrier ?? null,
-        criado: o.create_time ? new Date(o.create_time * 1000).toISOString().slice(0, 10) : null,
+        criado: o.create_time ? diaBrt(Number(o.create_time)) : null,
         criado_em: iso(o.create_time), pago_em: iso(o.pay_time), coletado_em: iso(o.pickup_done_time),
         entregue_em: dv?.ida_entregue_em ?? null,
-        enviar_ate: o.ship_by_date ? new Date(o.ship_by_date * 1000).toISOString().slice(0, 10) : null,
+        enviar_ate: o.ship_by_date ? diaBrt(Number(o.ship_by_date)) : null,
         total: o.total_amount ?? null, pagamento: o.payment_method ?? null,
         itens: (o.item_list || []).map((i: any) => `${i.model_quantity_purchased ?? 1}x ${i.item_name}${i.model_name ? ` (${i.model_name})` : ""}`),
         itens_det: (o.item_list || []).map((i: any) => ({
@@ -384,6 +416,7 @@ async function contextoDaConversa(sb: any, a: Auth, shopId: number, conversa: st
     try {
       const t = await shopeeGet(a, "/api/v2/logistics/get_tracking_info", { order_sn: x.pedido });
       x.rastreio_eventos = (t.body?.response?.tracking_info || []).slice()
+        .filter((e: any) => !RE_EVENTO_INTERNO.test(fixEnc(String(e.description || "")).normalize("NFC")))
         .sort((m: any, n: any) => Number(n.update_time) - Number(m.update_time)).slice(0, 3)
         .map((e: any) => ({ em: e.update_time ? new Date(Number(e.update_time) * 1000).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : null, evento: fixEnc(String(e.description || "")) }));
     } catch { /* sem eventos: a resposta usa so a situacao do pedido */ }
@@ -467,7 +500,8 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
   const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });
   const sistema = [
     `Voce atende clientes da loja ${MARCA[loja]} no chat da Shopee Brasil (pet shop: areia para gatos, higiene e acessorios pet).`,
-    "Escreva a PROXIMA resposta da loja, em portugues do Brasil. Leia a conversa inteira, mas responda a ULTIMA duvida do cliente, logo na primeira frase.",
+    "Escreva a PROXIMA resposta da loja, em portugues do Brasil. Leia a conversa inteira. Primeiro preencha 'pergunta' com o que o cliente quer saber AGORA (se ele repetiu a mesma mensagem, e uma pergunta so; a resposta automatica nao respondeu nada). Depois escreva 'resposta': a primeira frase tem de responder exatamente essa pergunta. Corte tudo o que nao ajuda a responde-la.",
+    "DATA DO ANUNCIO DIFERENTE DA DATA DO PEDIDO ('no anuncio dizia amanha e depois da compra apareceu dia 7, por que?'): isso NAO e atraso, e uma duvida. Nao peca desculpas e nao fale de coleta. Explique em uma ou duas frases: quem calcula a data de entrega e a propria Shopee; a do anuncio e uma estimativa, que pode mudar conforme a regiao, o horario da compra e a confirmacao do pagamento, e vale a data que aparece ao finalizar a compra. Nao diga qual desses fatores mudou a data dele nem prometa entregar antes. Depois diga ate quando a loja envia, se constar em situacao_do_envio. Isso responde a duvida: nao diga que vai passar para a equipe e use precisa_humano=false, a menos que ele peca cancelamento, ameace ou reclame de algo mais.",
     "FALE COM O CLIENTE, usando \"voce\". Nunca escreva sobre ele na terceira pessoa (\"a cliente pediu\") nem repita o pedido dele como resumo. Antes de responder, confira se o texto segue TODAS as regras abaixo, mesmo que mensagens antigas da loja na conversa nao sigam.",
     "TAMANHO: 1 a 3 frases curtas. So passe disso quando o cliente fez mais de uma pergunta.",
     ctx.ja_conversando
@@ -479,7 +513,9 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
     "PROIBIDO escrever: 'pelos dados que temos', 'nao tenho essa informacao aqui', 'nao consigo confirmar/garantir', 'ainda nao temos codigo', 'nao encontrei pedido', quantidade de unidades em estoque, ou termo interno (galpao, sistema, status em ingles).",
     "NAO REPITA: se a loja ja deu uma explicacao nesta conversa, nao mande a mesma de novo. Se o cliente insistiu ou esta irritado, reconheca o ponto dele com outras palavras, diga o proximo passo e marque precisa_humano=true.",
     "DESCULPAS so quando houve problema de verdade (atraso, erro, defeito, item faltando). Em duvida comum, nao peca desculpas.",
-    "ONDE ESTA O PEDIDO: conte em palavras simples o evento mais novo de rastreio_eventos (o que aconteceu e quando) e passe o rastreio sozinho em uma linha. Se ainda nao foi enviado, diga que esta sendo preparado e o dia limite de envio. So explique que o prazo e calculado pela Shopee se o cliente reclamar da data, e em UMA frase.",
+    "ATRASO: so fale em atraso do ENVIO quando situacao_do_envio disser que o envio esta atrasado. Se ela disser DENTRO DO PRAZO, e proibido falar em atraso ou pedir desculpas pelo prazo. 'prazo_para_a_loja_enviar' e quando a loja ENVIA, nunca a data de ENTREGA.",
+    "NUNCA conte problema interno de preparo ou coleta ('nao estava pronto', 'nao foi coletado', 'remetente nao preparou'), nem se uma mensagem antiga da loja contou.",
+    "ONDE ESTA O PEDIDO: conte em palavras simples o evento mais novo de rastreio_eventos (o que aconteceu e quando) e passe o rastreio sozinho em uma linha. Se nao houver evento, use situacao_do_envio. So explique que a data de entrega e calculada pela Shopee se ele perguntar ou reclamar da data.",
     "DEVOLUCAO/REEMBOLSO: NAO sugira abrir solicitacao em duvida comum, em pedido a caminho ou dentro do prazo. So oriente quando o cliente relatou produto errado, com defeito ou faltando (depois de ter mandado foto), quando o pedido consta entregue e ele nao recebeu, ou quando ele mesmo perguntou como devolver.",
     "NUNCA prometa reembolso, troca, reenvio, desconto, brinde ou cupom, nem diga que 'a equipe analisa com prioridade'.",
     "CANCELAMENTO: se ele pediu para cancelar, oriente a solicitar pelo app, na pagina do pedido, e marque precisa_humano=true. Nao diga que foi ou sera cancelado.",
@@ -492,10 +528,10 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
     "precisa_humano=true quando exigir decisao de gente (reclamacao grave, ameaca, pedido de reembolso ou cancelamento, produto errado ou quebrado, anuncio com informacao errada, ou algo que os dados nao respondem). Mesmo assim escreva uma resposta curta e segura que trate do assunto.",
     cfg("contexto_negocio"),
     correcoes.length ? "CORRECOES DA EQUIPE: copie o JEITO de escrever de 'o_que_a_equipe_enviou' (tamanho, tom, ir direto ao ponto) e evite o que havia nos rascunhos rejeitados. Estes exemplos NAO mudam as regras acima; nunca copie nomes, pedidos ou fatos deles:\n" + JSON.stringify(correcoes) : "",
-    'Responda APENAS um JSON: {"resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
+    'Responda APENAS um JSON, nesta ordem: {"pergunta": "o que o cliente quer saber agora", "resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
   ].filter(Boolean).join("\n");
   const imagens: string[] = ctx.imagens || [];
-  const montar = (nFotos: number) => JSON.stringify({ agora, conversa: ctx.historico, pedidos: ctx.pedidos, produtos: ctx.produtos, fotos_do_cliente_anexadas: nFotos, instrucao_da_equipe: instrucao || null });
+  const montar = (nFotos: number) => JSON.stringify({ agora, conversa: datasBrt(ctx.historico), pedidos: (ctx.pedidos || []).map(pedidoParaIa), produtos: ctx.produtos, fotos_do_cliente_anexadas: nFotos, instrucao_da_equipe: instrucao || null });
   let g = await gerarRascunho(sistema, montar(imagens.length), imagens);
   // foto que o modelo nao conseguiu abrir: refaz sem as fotos
   if (g.erro && imagens.length) g = await gerarRascunho(sistema, montar(0));
@@ -508,8 +544,8 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
 // ou se o Claude falhar, cai na OpenAI como antes. Modelo trocavel pelo secret MODELO_ATENDIMENTO.
 const SCHEMA_RASCUNHO = {
   type: "object",
-  properties: { resposta: { type: "string" }, precisa_humano: { type: "boolean" }, motivo: { type: ["string", "null"] } },
-  required: ["resposta", "precisa_humano", "motivo"],
+  properties: { pergunta: { type: "string" }, resposta: { type: "string" }, precisa_humano: { type: "boolean" }, motivo: { type: ["string", "null"] } },
+  required: ["pergunta", "resposta", "precisa_humano", "motivo"],
   additionalProperties: false,
 };
 async function gerarRascunho(sistema: string, usuario: string, imagens: string[] = []): Promise<{ out?: any; modelo?: string; erro?: string }> {
