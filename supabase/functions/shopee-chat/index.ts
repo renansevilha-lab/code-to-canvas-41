@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -116,6 +116,7 @@ async function shopeeGetIdsTexto(a: Auth, path: string, params: Record<string, s
 }
 
 const AUTO_POR = "automático";
+const TIPO_GRATO = "agradecimento"; // resposta.tipo da linha de quem agradeceu a compra
 const TIPOS_MSG = new Set(["text", "image", "video", "order", "item", "product", "sticker"]);
 const H24 = 24 * 3600e3;
 
@@ -130,7 +131,9 @@ async function autosDaLoja(sb: any, shopId: number, dias: number, conversa?: str
   if (conversa) q = q.eq("conversation_id", conversa);
   const { data } = await q;
   const porConversa = new Map<string, any>(); const ids = new Set<string>(); const textos = new Set<string>();
+  const gratoConv = new Set<string>(); const gratos = new Set<string>(); // v16: "Imagina!" enviado a quem agradeceu a compra
   for (const a of (data || [])) {
+    if (a.resposta?.tipo === TIPO_GRATO) { gratos.add(enxuto(a.texto)); if (a.resposta?.estado === "enviada") gratoConv.add(a.conversation_id); }
     if (!porConversa.has(a.conversation_id)) porConversa.set(a.conversation_id, a);
     if (a.message_id) ids.add(String(a.message_id));
     textos.add(String(a.texto).trim());
@@ -141,7 +144,7 @@ async function autosDaLoja(sb: any, shopId: number, dias: number, conversa?: str
     (m.message_type === "order" || (m.message_type === "text" && pos.has(enxuto(m.content?.text))));
   const ehAuto = (m: any) => ids.has(String(m.message_id)) || ehPos(m) ||
     (m.source === "openapi" && m.message_type === "text" && textos.has(String(m.content?.text ?? "").trim()));
-  return { porConversa, ehAuto, ehPos, pos };
+  return { porConversa, ehAuto, ehPos, pos, gratoConv, gratos };
 }
 
 const enxuto = (t: unknown) => String(t ?? "").replace(/\s+/g, " ").trim();
@@ -201,7 +204,7 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
     if (t.erro || u.erro) throw new Error(`montagem da fila: ${t.erro || u.erro}`);
     lista = [...new Map([...t.lista, ...u.lista].map((c) => [String(c.conversation_id), c])).values()];
   }
-  const autos = await autosDaLoja(sb, shopId, 8);
+  const autos = await autosDaLoja(sb, shopId, 6);
   const conferir: string[] = [];
   const ultLista = new Map<string, string>(); // a lista e a conversa podem dar ids diferentes para a ultima mensagem: vale o da lista
   for (const c of lista) {
@@ -210,10 +213,12 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
     ultLista.set(id, ult);
     const e = fila[id];
     const base = { b: String(c.to_id), n: c.to_name ?? null, f: c.to_avatar ?? null };
+    // quem ja recebeu o "Imagina!" e escreveu de novo: confere se e so outro agradecimento
+    if (!daLoja(c) && autos.gratoConv.has(id)) { if (!e || e.l !== ult) { fila[id] = { ...base, t: ts, l: "", p: 1 }; conferir.push(id); } continue; }
     if (!daLoja(c)) { if (!e || e.l !== ult || e.p !== 1) fila[id] = { ...base, t: ts, l: ult, p: 1 }; continue; }
     // cartao de sistema da Shopee por cima esconde a mensagem do cliente: confere uma vez e guarda o resultado
     const cartao = !TIPOS_MSG.has(c.latest_message_type);
-    if (e) { if (e.l !== ult) { fila[id] = { ...e, ...base }; conferir.push(id); } else if (e.p === 0 && !(c.unread_count > 0) && !cartao) delete fila[id]; continue; }
+    if (e) { if (e.l !== ult) { fila[id] = { ...e, ...base }; conferir.push(id); } else if (e.p === 0 && !(c.unread_count > 0) && !cartao && !autos.gratoConv.has(id)) delete fila[id]; continue; }
     // ultima e da loja e a conversa nao estava anotada: so interessa se sobrou mensagem do cliente sem ler
     if (c.unread_count > 0 || cartao || (!atual && autos.porConversa.has(id))) { fila[id] = { ...base, t: ts, l: "", p: 1 }; conferir.push(id); }
   }
@@ -228,7 +233,7 @@ async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, 
       const ms: any[] = rm.body.response.messages || [];
       const real = ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && !autos.ehAuto(m));
       const ult = ultLista.get(id) || String(ms[0]?.message_id ?? "-");
-      if (!real || String(real.from_id) !== e.b) fila[id] = { ...e, l: ult, p: 0, n: null, f: null };
+      if (!real || String(real.from_id) !== e.b || (autos.gratoConv.has(id) && encerradaComObrigado(ms, e.b, real, autos))) fila[id] = { ...e, l: ult, p: 0, n: null, f: null };
       else fila[id] = { ...e, l: ult, p: 1, t: Number(real.created_timestamp) * 1000 || e.t };
     }));
   }
@@ -497,26 +502,45 @@ function soAgradeceuCompra(txt: string): boolean {
   if (!palavras.length) return temEmojiBom;
   return palavras.every((w) => RE_GRATO.test(w) || RE_CORTESIA.test(w)) && palavras.some((w) => RE_GRATO.test(w));
 }
-// O que o cliente escreveu desde a ultima mensagem da loja merece a resposta padrao?
-// ms = mais nova primeiro. "esperar" = so chegou o cartao do pedido agora; o texto costuma vir em seguida.
-function avaliarBloco(ms: any[], doCliente: (m: any) => boolean, real: any, pos: Set<string>, agora: number): "responder" | "agradecimento" | "esperar" {
-  const bloco: any[] = []; let fronteira: any = null;
+// O que o cliente escreveu desde a ultima mensagem da loja (ms = mais nova primeiro). A resposta "Imagina!" e
+// transparente: nao separa o bloco, entao agradecimento + pergunta contam juntos, em qualquer ordem.
+function lerBloco(ms: any[], doCliente: (m: any) => boolean, real: any, pos: Set<string>, gratos: Set<string>) {
+  const ehGrato = (m: any) => !doCliente(m) && m.source === "openapi" && m.message_type === "text" && gratos.has(enxuto(m.content?.text));
+  const bloco: any[] = []; let fronteira: any = null, teveGrato = ms.slice(0, ms.indexOf(real)).some(ehGrato);
   for (const m of ms.slice(ms.indexOf(real))) {
     if (m.source === "server" || !TIPOS_MSG.has(m.message_type)) continue;
+    if (ehGrato(m)) { teveGrato = true; continue; }
     if (!doCliente(m)) { fronteira = m; break; }
     bloco.push(m);
   }
   const aposCompra = !!fronteira && fronteira.source === "openapi" && (fronteira.message_type === "order"
     || (fronteira.message_type === "text" && pos.has(enxuto(fronteira.content?.text))));
-  const cartao = (m: any) => ["order", "item", "product"].includes(m.message_type);
-  const falas = aposCompra ? bloco.filter((m) => !cartao(m)) : bloco;
-  if (!falas.length) return Number(real.created_timestamp) * 1000 > agora - 90e3 ? "esperar" : "responder";
-  const agradeceu = (m: any) => {
+  const falas = aposCompra ? bloco.filter((m) => !["order", "item", "product"].includes(m.message_type)) : bloco;
+  const soGrato = falas.length > 0 && falas.every((m) => {
     if (m.message_type !== "text") return false;
     const t = String(m.content?.text ?? "").trim();
     return soAgradecimento([{ de: "cliente", texto: t }]) || (aposCompra && soAgradeceuCompra(t));
-  };
-  return falas.every(agradeceu) ? "agradecimento" : "responder";
+  });
+  return { aposCompra, falas, soGrato, teveGrato, fronteira };
+}
+// "esperar" = so chegou o cartao do pedido agora; o texto costuma vir em seguida
+function avaliarBloco(ms: any[], doCliente: (m: any) => boolean, real: any, pos: Set<string>, gratos: Set<string>, agora: number): "responder" | "agradecimento" | "agradecimento_compra" | "esperar" {
+  const b = lerBloco(ms, doCliente, real, pos, gratos);
+  if (!b.falas.length) return Number(real.created_timestamp) * 1000 > agora - 90e3 ? "esperar" : "responder";
+  if (!b.soGrato) return "responder";
+  return b.aposCompra ? "agradecimento_compra" : "agradecimento";
+}
+// A conversa saiu da fila: so ha agradecimento a compra e o "Imagina!" ja foi enviado.
+function encerradaComObrigado(ms: any[], comprador: string, real: any, autos: { pos: Set<string>; gratos: Set<string>; ehAuto: (m: any) => boolean }): boolean {
+  const doCliente = (m: any) => String(m.from_id) === comprador;
+  const b = lerBloco(ms, doCliente, real, autos.pos, autos.gratos);
+  if (!b.aposCompra || !b.soGrato || !b.teveGrato) return false;
+  // pergunta de ANTES da compra que ninguem da equipe respondeu: continua na fila
+  const antes = ms.slice(ms.indexOf(b.fronteira) + 1).find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type)
+    && !autos.ehAuto(m) && !(doCliente(m) && ["order", "item", "product"].includes(m.message_type)));
+  if (!antes || !doCliente(antes) || Number(antes.created_timestamp) * 1000 < Date.now() - DIAS_ESPERA * H24) return true;
+  const t = antes.message_type === "text" ? String(antes.content?.text ?? "").trim() : "";
+  return !!t && (soAgradecimento([{ de: "cliente", texto: t }]) || soAgradeceuCompra(t));
 }
 
 function soAgradecimento(conversa: { de: string; texto: string }[] | undefined): boolean {
@@ -742,7 +766,7 @@ serve(async (req) => {
         if (!novas.length) break;
         brutas.push(...novas);
       }
-      const autos = await autosDaLoja(sb, l.shop_id, 8);
+      const autos = await autosDaLoja(sb, l.shop_id, 6);
       // v13: alem da lista geral, as nao lidas e quem a rodada de 1 em 1 minuto anotou esperando
       const esperas = dias ? (await lerEsperas(sb, nome)) || {} : {};
       if (dias) {
@@ -781,6 +805,11 @@ serve(async (req) => {
       // v12: se a ultima mensagem e a nossa resposta padrao, o cliente segue esperando gente
       for (const c of conversas) {
         const au = autos.porConversa.get(c.conversation_id);
+        const esp = esperas[c.conversation_id];
+        // a rodada ja conferiu ESTA ultima mensagem: so agradecimento, respondido com o "Imagina!"
+        c.obrigado_ok = autos.gratoConv.has(c.conversation_id) && esp?.p === 0 && !!esp.l && esp.l === c.ultima_id;
+        if (c.obrigado_ok) { c.ultima_msg_de_nos = true; continue; }
+        if (au?.resposta?.tipo === TIPO_GRATO) continue; // ainda nao conferida: vai para a revisao abaixo
         if (au?.message_id && c.ultima_id === String(au.message_id) && au.resposta?.cliente) {
           c.auto_respondida = true; c.ultima_msg_de_nos = false;
           c.ultima_msg = au.resposta.cliente.texto || ""; c.ultima_msg_tipo = au.resposta.cliente.tipo || "text";
@@ -789,7 +818,7 @@ serve(async (req) => {
       }
       const limite7d = Date.now() - 7 * 864e5;
       // so as que ainda tem mensagem nao lida (a automatica nao marca como lida) ou terminam em cartao/sistema
-      const rever = conversas.filter((c: any) => ((c.ultima_msg_de_nos && (c.nao_lidas > 0 || esperas[c.conversation_id]?.p === 1 || autos.porConversa.has(c.conversation_id))) || !TXT.has(c.ultima_msg_tipo)
+      const rever = conversas.filter((c: any) => !c.obrigado_ok && ((c.ultima_msg_de_nos && (c.nao_lidas > 0 || esperas[c.conversation_id]?.p === 1 || autos.porConversa.has(c.conversation_id))) || !TXT.has(c.ultima_msg_tipo)
           || (!c.ultima_msg_de_nos && !c.auto_respondida && RE_AUTO_CLIENTE.test(c.ultima_msg || "")))
         && c.ultima_msg_em && Date.parse(c.ultima_msg_em) > limite7d)
         .sort((x: any, y: any) => Number(esperas[y.conversation_id]?.p === 1) - Number(esperas[x.conversation_id]?.p === 1)).slice(0, 80);
@@ -801,7 +830,7 @@ serve(async (req) => {
           const real = ms.find((m: any) => m.source !== "server" && TXT.has(m.message_type) && !autos.ehAuto(m));
           if (!real) { c.sem_mensagem = !ms.length; return; } // conversa aberta sem ninguem escrever
           const deNos = real.from_id != null && c.comprador_id != null && String(real.from_id) !== String(c.comprador_id);
-          if (deNos) c.ultima_msg_de_nos = true;
+          if (deNos || (autos.gratoConv.has(c.conversation_id) && c.comprador_id && encerradaComObrigado(ms, c.comprador_id, real, autos))) c.ultima_msg_de_nos = true;
           else {
             c.auto_respondida = !!c.ultima_msg_de_nos; c.ultima_msg_de_nos = false;
             c.ultima_msg = resumoConteudo(real.message_type, real.content); c.ultima_msg_tipo = real.message_type;
@@ -915,7 +944,7 @@ serve(async (req) => {
     const recentes: any[] = [];
     try {
       for (const [nome, l] of Object.entries(LOJAS)) {
-        const res: any = { loja: nome, vistas: 0, enviadas: 0, receberiam: 0, falhas: [] as any[] };
+        const res: any = { loja: nome, vistas: 0, enviadas: 0, agradecimentos: 0, receberiam: 0, falhas: [] as any[] };
         out.push(res);
         const texto = cfg(nome);
         try {
@@ -936,13 +965,20 @@ serve(async (req) => {
           });
           res.vistas = cands.length;
           if (!cands.length) continue;
-          const { data: regs, error: eR } = await sb.from("shopee_chat_respostas").select("conversation_id, por, ok, resposta")
+          const { data: regs, error: eR } = await sb.from("shopee_chat_respostas").select("conversation_id, por, ok, texto, resposta")
             .eq("shop_id", l.shop_id).gte("criado_em", new Date(agora - H24).toISOString()).in("conversation_id", cands.map((c: any) => String(c.conversation_id)));
           if (eR) { res.falhas.push({ erro: eR.message }); continue; } // sem ler o registro, nao envia
+          // v16: a resposta padrao e a de agradecimento tem limites separados (1 de cada por conversa em 24 h):
+          // quem agradeceu e depois pergunta ainda recebe a padrao. Envio sem retorno claro nunca e repetido.
+          const textoGrato = cfg("agradecimento");
+          const gratos = new Set<string>([textoGrato, ...(regs || []).filter((x: any) => x.resposta?.tipo === TIPO_GRATO).map((x: any) => x.texto)].map(enxuto).filter(Boolean));
+          const podeEnviar = (rs: any[], grato: boolean) => {
+            const doTipo = rs.filter((x: any) => x.por === AUTO_POR && (x.resposta?.tipo === TIPO_GRATO) === grato);
+            return doTipo.length < 3 && !doTipo.some((x: any) => x.ok || x.resposta?.estado !== "erro");
+          };
           const livres = cands.filter((c: any) => {
             const rs = (regs || []).filter((x: any) => x.conversation_id === String(c.conversation_id));
-            if (rs.some((x: any) => (x.por !== AUTO_POR && x.ok) || (x.por === AUTO_POR && (x.ok || x.resposta?.estado !== "erro")))) return false;
-            return rs.filter((x: any) => x.por === AUTO_POR).length < 3;
+            return !rs.some((x: any) => x.por !== AUTO_POR && x.ok) && (podeEnviar(rs, false) || (!!textoGrato && podeEnviar(rs, true)));
           });
           for (let i = 0; i < livres.length && Date.now() - inicio < 40000; i += 5) {
             await Promise.all(livres.slice(i, i + 5).map(async (c: any) => {
@@ -957,24 +993,29 @@ serve(async (req) => {
               if (ms.some((m) => !doCliente(m) && m.source !== "server" && m.source !== "openapi" && Number(m.created_timestamp) * 1000 > agora - H24)) return;
               const txtCliente = resumoConteudo(real.message_type, real.content).slice(0, 500);
               // v15: olha tudo o que o cliente escreveu desde a ultima mensagem da loja (pergunta + "obrigada" recebe a resposta)
-              if (avaliarBloco(ms, doCliente, real, pos, agora) !== "responder") return;
-              if (dry) { res.receberiam++; return; }
+              const veredito = avaliarBloco(ms, doCliente, real, pos, gratos, agora);
+              if (veredito !== "responder" && veredito !== "agradecimento_compra") return;
+              const grato = veredito === "agradecimento_compra";
+              const envio = grato ? textoGrato : texto;
+              if (!envio || !podeEnviar((regs || []).filter((x: any) => x.conversation_id === conversa), grato)) return;
+              if (dry) { if (grato) res.agradecimentos++; else res.receberiam++; return; }
+              const tipo = grato ? { tipo: TIPO_GRATO } : {};
               const cliente = { texto: txtCliente, tipo: real.message_type, em: new Date(Number(real.created_timestamp) * 1000).toISOString() };
               const { data: linha, error: eI } = await sb.from("shopee_chat_respostas").insert({
-                loja: nome, shop_id: l.shop_id, conversation_id: conversa, comprador_id: comprador, texto,
-                sugestao_ia: null, editado: null, ok: false, resposta: { estado: "enviando", cliente }, por: AUTO_POR,
+                loja: nome, shop_id: l.shop_id, conversation_id: conversa, comprador_id: comprador, texto: envio,
+                sugestao_ia: null, editado: null, ok: false, resposta: { estado: "enviando", cliente, ...tipo }, por: AUTO_POR,
               }).select("id").single();
               if (eI || !linha) { res.falhas.push({ erro: eI?.message || "nao gravou o registro" }); return; }
-              const env = await shopeePost(a, "/api/v2/sellerchat/send_message", { to_id: Number(comprador), message_type: "text", content: { text: texto } });
+              const env = await shopeePost(a, "/api/v2/sellerchat/send_message", { to_id: Number(comprador), message_type: "text", content: { text: envio } });
               const mid = env.body?.response?.message_id ?? null;
               const ok = env.http === 200 && !env.body?.error && !env.body?._raw;
               // so recusa clara da Shopee pode ser tentada de novo
               const estado = ok ? "enviada" : env.body?.error ? "erro" : "incerto";
               await sb.from("shopee_chat_respostas").update({
                 ok, message_id: mid != null ? String(mid) : null,
-                resposta: { estado, cliente, http: env.http, erro: env.body?.error || null, msg: env.body?.message || null },
+                resposta: { estado, cliente, ...tipo, http: env.http, erro: env.body?.error || null, msg: env.body?.message || null },
               }).eq("id", linha.id);
-              if (ok) res.enviadas++; else res.falhas.push({ erro: env.body?.error || `http ${env.http}`, msg: env.body?.message || null });
+              if (ok) { if (grato) res.agradecimentos++; else res.enviadas++; } else res.falhas.push({ erro: env.body?.error || `http ${env.http}`, msg: env.body?.message || null });
             }));
           }
         } catch (e) { res.falhas.push({ erro: (e as Error).message }); }
