@@ -217,7 +217,7 @@ Deno.serve(async (req) => {
       const xmlLote = lote(r.xml, String(Date.now()).slice(-12));
       if (u.searchParams.get("enviar") === "1") {
         const e = await soapBanco("acz", SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", xmlLote);
-        const prot = /<protNFe[sS]*</protNFe>/.exec(e.texto)?.[0] ?? "";
+        const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
         return json({ ok: true, chave: r.chave, enviado_pelo_banco: true, http: e.http, lote_cStat: tag(e.texto, "cStat"), cStat: tag(prot, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt") });
       }
       return json({ ok: true, chave: r.chave, base_ibs: baseIbs, diferencas: dif, lote: xmlLote });
