@@ -132,6 +132,12 @@ function MetasPage() {
         const n = Number(v.replace(",", "."));
         return Number.isFinite(n) && n > 0 ? n : null;
       };
+      // Meta de margem é em % (01/dez/2026; antes era em R$, e nenhuma chegou a ser cadastrada)
+      const margemPct = parse(margem);
+      if (margemPct !== null && margemPct >= 100) {
+        toast.error("A meta de margem é em %. Digite um número menor que 100 (ex.: 16).");
+        return;
+      }
       const rows: MetaRow[] = [];
       const push = (tipo: Tipo, v: string) => {
         const n = parse(v);
@@ -185,7 +191,7 @@ function MetasPage() {
   };
 
   const formatValor = (row: MetaRow) =>
-    row.tipo === "acos" ? formatPercent(Number(row.valor)) : formatBRL(Number(row.valor));
+    row.tipo === "receita" ? formatBRL(Number(row.valor)) : formatPercent(Number(row.valor));
 
   return (
     <div className="p-6 md:p-10 max-w-5xl mx-auto space-y-8">
@@ -239,14 +245,19 @@ function MetasPage() {
             />
           </div>
           <div className="space-y-1.5">
-            <Label>Meta de Margem de Contribuição (R$)</Label>
-            <Input
-              type="number"
-              inputMode="decimal"
-              value={margem}
-              onChange={(e) => setMargem(e.target.value)}
-              placeholder="0,00"
-            />
+            <Label>Meta de Margem de Contribuição (%)</Label>
+            <div className="relative">
+              <Input
+                type="number"
+                inputMode="decimal"
+                step="0.1"
+                value={margem}
+                onChange={(e) => setMargem(e.target.value)}
+                placeholder="ex: 16"
+                className="pr-8"
+              />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
+            </div>
           </div>
           <div className="space-y-1.5">
             <Label>Teto de ACOS (%)</Label>
@@ -268,6 +279,8 @@ function MetasPage() {
         <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-muted-foreground">
           <Info className="h-4 w-4 text-warning shrink-0 mt-0.5" />
           <span>
+            <strong>Margem de contribuição = margem ÷ receita, antes do ADS.</strong> É um mínimo — ficar acima é bom.
+            <br />
             <strong>ACOS = gasto com ADS ÷ receita.</strong> É um teto — ficar abaixo é bom.
             No dashboard, a cor é invertida: verde quando o ACOS está abaixo do teto.
           </span>
