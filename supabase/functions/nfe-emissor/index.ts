@@ -204,7 +204,7 @@ Deno.serve(async (req) => {
   if (modulo === "teste-refazer") {
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
     try {
-      const chave = (u.searchParams.get("chave") ?? "").replace(/D/g, ""); const numero = Number(u.searchParams.get("numero") ?? 0);
+      const chave = (u.searchParams.get("chave") ?? "").replace(/\D/g, ""); const numero = Number(u.searchParams.get("numero") ?? 0);
       if (chave.length !== 44 || !numero) return json({ erro: "informe chave (44 dígitos) e numero" }, 400);
       const original = await xmlDoBucket(`nfe/20${chave.slice(2, 4)}-${chave.slice(4, 6)}/${chave}.xml.gz`);
       const infO = (lerXml(original).nfeProc?.NFe ?? lerXml(original).NFe).infNFe;
@@ -227,7 +227,7 @@ Deno.serve(async (req) => {
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
     try {
       const b = await req.json();
-      const chave = String(b.chave ?? "").replace(/D/g, "");
+      const chave = String(b.chave ?? "").replace(/\D/g, "");
       if (chave.length !== 44 || chave.slice(6, 20) !== "37393638000140" || chave.slice(22, 25) !== "026") return json({ erro: "só notas de teste da série 26 da ACZ" }, 400);
       const r = await eventoAssinado({ tipo: b.tipo === "cce" ? "cce" : "cancelamento", chave, cnpj: "37393638000140", ambiente: 2, seq: Number(b.seq ?? 1), nProt: b.nProt, texto: String(b.texto ?? "") }, assinadorDe("acz"));
       return json({ ok: true, id: r.id, lote: r.lote });
