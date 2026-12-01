@@ -41,12 +41,19 @@ interface Variacao {
 }
 interface Gemea { rascunho_id: string; imagem_id: string; sku: string }
 
-export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAtivos, modelos }: {
+export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAtivos, modelos, soSkus, criarBriefing, naoAproveitarDe }: {
   sku: string; nomePai: string; canal: string; empresa: string; briefing: IaBriefing | null;
   tiposAtivos: string[]; modelos: { id: string; label: string; custo_estimado_usd: number; padrao: boolean }[];
+  /** só estas variações do pai (01/dez: as que estão no anúncio aberto) */
+  soSkus?: string[];
+  /** sem o briefing em mãos, usa o do pai e cria se ainda não existir (01/dez) */
+  criarBriefing?: boolean;
+  /** produto cuja capa não serve de foto de opção: a do anúncio todo traz a barra com todos os tamanhos (01/dez) */
+  naoAproveitarDe?: string;
 }) {
   const qc = useQueryClient();
-  const chave = ["ia-anuncio", "fotos-variacoes", sku];
+  const chave = ["ia-anuncio", "fotos-variacoes", sku, ...(soSkus ? [soSkus.join(",")] : [])];
+  const briefingPai = useRef<IaBriefing | null>(null);
   const [comSelo, setComSelo] = useState(true);
   const [rodando, setRodando] = useState<Record<string, string>>({});
   const modelo = modelos.find((m) => m.padrao) ?? modelos[0];
@@ -56,7 +63,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
     queryFn: async (): Promise<Variacao[]> => {
       const { data: vs, error } = await supabaseExternal.from("produtos").select("sku, nome").eq("sku_pai", sku).eq("ativo", true).order("sku");
       if (error) throw error;
-      const vars = (vs ?? []) as { sku: string; nome: string | null }[];
+      const vars = ((vs ?? []) as { sku: string; nome: string | null }[]).filter((v) => !soSkus || soSkus.includes(v.sku));
       if (!vars.length) return [];
       const skus = vars.map((v) => v.sku);
       const [k, r, b] = await Promise.all([
@@ -76,7 +83,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
         ? await supabaseExternal.from("ia_etapa").select("*").in("imagem_id", imagens.map((i) => i.id))
         : { data: [] as IaEtapa[] };
       const etapas = (et.data ?? []) as IaEtapa[];
-      const gemeas = await fotosGemeas(kits, skus).catch(() => new Map<string, Gemea>());
+      const gemeas = await fotosGemeas(kits, naoAproveitarDe ? [...skus, naoAproveitarDe] : skus).catch(() => new Map<string, Gemea>());
       const urls = await urlsAssinadas(imagens.map((i) => i.storage_path ?? "").filter(Boolean)).catch(() => ({} as Record<string, string>));
 
       return vars.map((v) => {
@@ -196,9 +203,13 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
       const erroRef = await garantirReferencia(v.sku);
       if (erroRef) return erroRef;
       if (!v.temBriefing) {
-        if (!briefing) return "gere o texto deste produto antes (o briefing dele é a base das fotos das variações)";
         marca(v.sku, "briefing…");
-        const { id: _i, sku: _s, updated_at: _u, ...resto } = briefing as IaBriefing & Record<string, unknown>;
+        if (!briefing && criarBriefing && !briefingPai.current) {
+          briefingPai.current = ((await chamarIa("briefing", { sku })).briefing ?? null) as IaBriefing | null;
+        }
+        const base = briefing ?? briefingPai.current;
+        if (!base) return "gere o texto deste produto antes (o briefing dele é a base das fotos das variações)";
+        const { id: _i, sku: _s, updated_at: _u, ...resto } = base as IaBriefing & Record<string, unknown>;
         delete (resto as Record<string, unknown>).created_at;
         const { error } = await supabaseExternal.from("ia_briefing").insert({ ...resto, sku: v.sku });
         if (error && !/duplicate|unique/i.test(error.message)) return `briefing: ${error.message}`;
@@ -285,7 +296,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
           </Button>
         </div>
         {!estiloAtivo && <p className="text-xs text-destructive">O estilo de capa ambientada está desativado em IA · Prompts: reative para gerar.</p>}
-        {!briefing && vars.some((v) => !v.temBriefing) && (
+        {!briefing && !criarBriefing && vars.some((v) => !v.temBriefing) && (
           <p className="text-xs text-amber-600">Gere antes o texto deste produto: as fotos das variações usam o briefing dele.</p>
         )}
 

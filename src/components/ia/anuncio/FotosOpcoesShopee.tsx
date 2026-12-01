@@ -49,7 +49,8 @@ export function FotosOpcoesShopee({ sku, empresa, itemInicial, noEnvio }: { sku:
   // fotos aprovadas dos rascunhos de cada variação
   const fotosQ = useQuery({
     queryKey: ["ia-anuncio", "fotos-opcoes-aprovadas", skus.join(",")],
-    enabled: skus.length > 0,
+    // relida sempre que o bloco abre: a foto pode ter acabado de ser aprovada na aba Fotos (01/dez)
+    enabled: skus.length > 0, staleTime: 0, placeholderData: undefined, gcTime: 0,
     queryFn: async (): Promise<{ porSku: Record<string, Foto[]>; urls: Record<string, string> }> => {
       const { data: rs } = await supabaseExternal.from("ia_rascunho").select("id, sku").in("sku", skus);
       const rasc = (rs ?? []) as { id: string; sku: string }[];

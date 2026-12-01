@@ -10,6 +10,7 @@ import { ProdutoTopo, type FaixaCusto, type ProdutoIa } from "@/components/ia/an
 import { EtapaTexto } from "@/components/ia/anuncio/EtapaTexto";
 import { EtapaFotos } from "@/components/ia/anuncio/EtapaFotos";
 import { FotosVariacoes } from "@/components/ia/anuncio/FotosVariacoes";
+import { FotosVariacoesDoAnuncio } from "@/components/ia/anuncio/FotosVariacoesDoAnuncio";
 import { AnaliseProduto } from "@/components/ia/anuncio/AnaliseProduto";
 import { PrecoPromocao } from "@/components/ia/anuncio/PrecoPromocao";
 import { VariacoesShopee } from "@/components/ia/anuncio/VariacoesShopee";
@@ -313,6 +314,11 @@ function GerarAnuncioPage() {
     {dados.produto.tipo === "V" && apoioQ.data && (
       <FotosVariacoes key={`fv-${sku}`} sku={sku} nomePai={dados.produto.nome ?? ""} canal={canal} empresa={empresa}
         briefing={apoioQ.data.briefing} tiposAtivos={apoioQ.data.tipos} modelos={apoioQ.data.modelos} />
+    )}
+    {/* produto simples/kit cujo anúncio na Shopee tem variações de um pai (01/dez) */}
+    {dados.produto.tipo !== "V" && canal === "shopee" && apoioQ.data && (
+      <FotosVariacoesDoAnuncio key={`fvd-${sku}-${empresa}`} sku={sku} canal={canal} empresa={empresa} item={item}
+        tiposAtivos={apoioQ.data.tipos} modelos={apoioQ.data.modelos} />
     )}
     {dados.produto.tipo === "V" && canal === "shopee" && <FotosOpcoesShopee key={`fos2-${sku}-${empresa}`} sku={sku} empresa={empresa} itemInicial={item} />}
   </>);

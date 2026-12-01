@@ -4248,6 +4248,21 @@ Pedido do dono: pesquisar um produto (ex. 16746) e ver tudo que o leva como kit 
 
 Shopee já nascia no ar (13/out); agora Mercado Livre e TikTok também. Só tela: `opInicial` em `Publicar.tsx` manda `fora_do_ar: false` para todo canal e a caixa "Criar e pausar" / "rascunho no TikTok" saiu (fica um aviso para conferir no Tiny o vínculo pelo SKU); nas variações do ML (`VariacoesML.tsx`) a caixa "criar pausados" saiu e o padrão é no ar. O envio em lote já mandava no ar. As funções seguem tratando `fora_do_ar` ausente como fora do ar (`!== false`), então o app sempre manda o valor. No TikTok `LISTING` = o TikTok ainda analisa antes de mostrar. Shopee com variações continua nascendo fora do ar por segundos e indo ao ar depois das variações.
 
+## 5.11.11.19 Fotos das variações em produto que não é o pai (01/dez/2026)
+
+Relato do dono: no 14764 (kit, Shopee Bumi, anúncio 23693136160) não aparecia o bloco para gerar as fotos das opções, só o
+aviso mandando gerar na aba Fotos. O anúncio ganhou 8/12/20 kg pelo `AmpliarVariacoes` no mesmo dia (pai novo **16863** →
+16864/16866/16868) e o `FotosVariacoes` só aparecia em produto tipo V. Agora `FotosVariacoesDoAnuncio.tsx` (aba Fotos, destino
+Shopee, tipo ≠ V) lê até 5 anúncios do produto ao vivo (`ler`), acha o pai das opções e mostra o mesmo bloco só com as opções que
+estão no anúncio; opção sem pai vira link para o produto.
+- **Briefing = o do PAI** (criado ao gerar, se faltar; `criarBriefing`): o do 14764 diz "5 pacotes, 20 kg".
+- **A capa do produto aberto não é reaproveitada** (`naoAproveitarDe`): o 14764 é o mesmo kit da opção de 20 kg, e a capa dele,
+  com a barra "8kg · 12kg · 20kg", entrava sozinha como foto dela. No pai, o reaproveitamento automático continua igual.
+- A lista de fotos aprovadas do `FotosOpcoesShopee` é relida ao abrir (antes ficava em cache depois de aprovar).
+- Testado com os componentes reais e respostas simuladas (nenhuma foto gerada); não conferido com login.
+- **Pendente:** no `ampliar`, a troca do SKU do anúncio para 16863 foi recusada ("Item or model doesn't exist", 5 s depois de
+  criar as opções; causa não apurada). As opções foram criadas.
+
 ## 5.11.12 Amazon — como seria CRIAR anúncio (ensaios de 13/out/2026, nada criado)
 
 Pergunta do dono: como faríamos o envio de produtos para a Amazon. Hoje a `anuncio-publicar` só
