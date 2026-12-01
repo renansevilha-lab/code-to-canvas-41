@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v13 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -135,9 +135,107 @@ async function autosDaLoja(sb: any, shopId: number, dias: number, conversa?: str
     if (a.message_id) ids.add(String(a.message_id));
     textos.add(String(a.texto).trim());
   }
-  const ehAuto = (m: any) => ids.has(String(m.message_id)) ||
+  // v13: a mensagem pos-compra (texto + cartao do pedido) tambem nao e resposta de gente
+  const pos = await textosPosCompra(sb, shopId);
+  const ehPos = (m: any) => m.source === "openapi" && String(m.from_shop_id ?? "") === String(shopId) &&
+    (m.message_type === "order" || (m.message_type === "text" && pos.has(enxuto(m.content?.text))));
+  const ehAuto = (m: any) => ids.has(String(m.message_id)) || ehPos(m) ||
     (m.source === "openapi" && m.message_type === "text" && textos.has(String(m.content?.text ?? "").trim()));
-  return { porConversa, ehAuto };
+  return { porConversa, ehAuto, ehPos, pos };
+}
+
+const enxuto = (t: unknown) => String(t ?? "").replace(/\s+/g, " ").trim();
+
+// textos da mensagem pos-compra: o atual e os ja enviados (se alguem editar o texto)
+async function textosPosCompra(sb: any, shopId: number): Promise<Set<string>> {
+  const [{ data: a }, { data: b }] = await Promise.all([
+    sb.from("shopee_pos_compra").select("texto").eq("shop_id", shopId),
+    sb.from("shopee_mensagens").select("texto").eq("shop_id", shopId).eq("tag", "pos-compra").eq("ok", true)
+      .order("enviado_em", { ascending: false }).limit(500),
+  ]);
+  return new Set([...(a || []), ...(b || [])].map((x: any) => enxuto(x.texto)).filter(Boolean));
+}
+
+// ---- v13: clientes esperando resposta, por loja (atendimento_config 'fila_shopee_<loja>') ----
+// Com a mensagem pos-compra entram ~590 conversas por dia e a lista da Shopee nao mostra mais
+// quem espera. A rodada de 1 em 1 minuto (auto-resposta) anota aqui quem escreveu e tira quem
+// ja foi respondido por gente; a tela junta estes com as conversas da lista.
+// t = hora da ultima mensagem do cliente; l = ultima mensagem conferida; p = 1 esperando / 0 respondido
+type Espera = { t: number; l: string; p: 0 | 1; b: string; n: string | null; f: string | null };
+const DIAS_ESPERA = 5;
+async function lerEsperas(sb: any, loja: string): Promise<Record<string, Espera> | null> {
+  const { data, error } = await sb.from("atendimento_config").select("valor").eq("chave", `fila_shopee_${loja}`).maybeSingle();
+  if (error) throw new Error(`fila: ${error.message}`);
+  if (!data?.valor) return null;
+  try { return JSON.parse(data.valor); } catch { return null; }
+}
+const msConversa = (c: any) => Number(String(c?.last_message_timestamp || "0").slice(0, 13));
+const daLoja = (c: any) => c.latest_message_from_id != null && c.to_id != null && String(c.latest_message_from_id) !== String(c.to_id);
+
+// le varias paginas da lista (da mais nova para a mais antiga) ate o corte
+async function paginasConversas(a: Auth, tipo: "all" | "unread", paginas: number, corte: number) {
+  const todas = new Map<string, any>();
+  let cursor = `${Date.now()}000000`;
+  for (let i = 0; i < paginas; i++) {
+    const r = await shopeeGetIdsTexto(a, "/api/v2/sellerchat/get_conversation_list", { direction: "older", type: tipo, page_size: "60", next_timestamp_nano: cursor });
+    if (r.body?.error || !r.body?.response) return { lista: [...todas.values()], erro: r.body?.error || `http ${r.http}` };
+    const pg: any[] = r.body.response.conversations || [];
+    const antes = todas.size;
+    for (const c of pg) if (!todas.has(String(c.conversation_id))) todas.set(String(c.conversation_id), c);
+    const prox = r.body.response.page_result?.next_cursor?.next_message_time_nano;
+    if (!r.body.response.page_result?.more || prox == null || todas.size === antes || msConversa(pg[pg.length - 1]) < corte) break;
+    cursor = String(prox);
+  }
+  return { lista: [...todas.values()], erro: null as string | null };
+}
+
+async function atualizarEsperas(sb: any, a: Auth, loja: string, shopId: number, recentes: any[], limiteMs: number) {
+  const agora = Date.now(), corte = agora - DIAS_ESPERA * H24;
+  const atual = await lerEsperas(sb, loja);
+  const fila: Record<string, Espera> = atual ? { ...atual } : {};
+  const antes = JSON.stringify(fila);
+  let lista = recentes;
+  if (!atual) { // 1a vez: monta a partir dos ultimos 5 dias; leitura incompleta nao e gravada
+    const t = await paginasConversas(a, "all", 12, corte);
+    const u = await paginasConversas(a, "unread", 5, corte);
+    if (t.erro || u.erro) throw new Error(`montagem da fila: ${t.erro || u.erro}`);
+    lista = [...new Map([...t.lista, ...u.lista].map((c) => [String(c.conversation_id), c])).values()];
+  }
+  const autos = await autosDaLoja(sb, shopId, 8);
+  const conferir: string[] = [];
+  for (const c of lista) {
+    const id = String(c.conversation_id), ts = msConversa(c), ult = String(c.latest_message_id ?? "");
+    if (ts < corte || c.to_id == null) continue;
+    const e = fila[id];
+    const base = { b: String(c.to_id), n: c.to_name ?? null, f: c.to_avatar ?? null };
+    if (!daLoja(c)) { if (!e || e.l !== ult || e.p !== 1) fila[id] = { ...base, t: ts, l: ult, p: 1 }; continue; }
+    if (e) { if (e.l !== ult) conferir.push(id); else if (e.p === 0 && !(c.unread_count > 0)) delete fila[id]; continue; }
+    // ultima e da loja e a conversa nao estava anotada: so interessa se sobrou mensagem do cliente sem ler
+    if (c.unread_count > 0 || (!atual && autos.porConversa.has(id))) { fila[id] = { ...base, t: ts, l: "", p: 1 }; conferir.push(id); }
+  }
+  // sobras de rodadas anteriores que nao deu tempo de conferir
+  for (const [id, e] of Object.entries(fila)) if (e.l === "" && !conferir.includes(id)) conferir.push(id);
+  const fim = agora + limiteMs;
+  for (let i = 0; i < conferir.length && Date.now() < fim; i += 5) {
+    await Promise.all(conferir.slice(i, i + 5).map(async (id) => {
+      const e = fila[id];
+      const rm = await shopeeGetIdsTexto(a, "/api/v2/sellerchat/get_message", { conversation_id: id, page_size: "20" });
+      if (rm.body?.error || !rm.body?.response) return; // sem resposta clara: continua esperando
+      const ms: any[] = rm.body.response.messages || [];
+      const real = ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && !autos.ehAuto(m));
+      const ult = String(ms[0]?.message_id ?? "-");
+      if (!real || String(real.from_id) !== e.b) fila[id] = { ...e, l: ult, p: 0 };
+      else fila[id] = { ...e, l: ult, p: 1, t: Number(real.created_timestamp) * 1000 || e.t };
+    }));
+  }
+  for (const [id, e] of Object.entries(fila)) if (e.t < corte) delete fila[id];
+  const depois = JSON.stringify(fila);
+  if (!atual || depois !== antes) {
+    const { error } = await sb.from("atendimento_config").upsert({ chave: `fila_shopee_${loja}`, valor: depois, atualizado_em: new Date().toISOString() }, { onConflict: "chave" });
+    if (error) throw new Error(`gravar fila: ${error.message}`);
+  }
+  return { anotadas: Object.keys(fila).length, esperando: Object.values(fila).filter((e) => e.p === 1).length,
+    conferidas: conferir.length, por_conferir: Object.values(fila).filter((e) => e.l === "").length };
 }
 
 // a Shopee devolve a descricao do rastreio com UTF-8 codificado duas vezes
@@ -208,8 +306,8 @@ async function contextoDaConversa(sb: any, a: Auth, shopId: number, conversa: st
       const u = String(m.content?.url || m.content?.image_url || m.content?.thumb_url || "");
       if (u.startsWith("https://")) imagens.push(u);
     }
-    if (deNos && m.source !== "server" && Number(m.created_timestamp) * 1000 > Date.now() - H24) jaConversando = true;
-    if (txt) historico.push({ de: deNos ? (autos.ehAuto(m) ? "loja (resposta automatica)" : m.source === "openapi" ? "loja (sistema)" : m.source === "server" ? "Shopee (automatico)" : "loja") : m.source === "server" ? "conta do cliente (mensagem automatica dele, ignore)" : "cliente",
+    if (deNos && m.source !== "server" && !autos.ehPos(m) && Number(m.created_timestamp) * 1000 > Date.now() - H24) jaConversando = true;
+    if (txt) historico.push({ de: deNos ? (autos.ehPos(m) ? "loja (mensagem automatica pos-compra)" : autos.ehAuto(m) ? "loja (resposta automatica)" : m.source === "openapi" ? "loja (sistema)" : m.source === "server" ? "Shopee (automatico)" : "loja") : m.source === "server" ? "conta do cliente (mensagem automatica dele, ignore)" : "cliente",
       texto: txt.slice(0, 600), em: m.created_timestamp ? new Date(Number(m.created_timestamp) * 1000).toISOString() : "" });
   }
   // v9: solicitacao de devolucao citada no chat -> o pedido dela
@@ -555,7 +653,21 @@ serve(async (req) => {
         brutas.push(...novas);
       }
       const autos = await autosDaLoja(sb, l.shop_id, 8);
-      let conversas: any[] = brutas.filter((c) => !corte || msDe(c) >= corte).map((c: any) => ({
+      // v13: alem da lista geral, as nao lidas e quem a rodada de 1 em 1 minuto anotou esperando
+      const esperas = dias ? (await lerEsperas(sb, nome)) || {} : {};
+      if (dias) {
+        const tem = new Set(brutas.map((c) => String(c.conversation_id)));
+        const nl = await paginasConversas(a, "unread", 3, corte);
+        for (const c of nl.lista) if (!tem.has(String(c.conversation_id))) { tem.add(String(c.conversation_id)); brutas.push(c); }
+        for (const [id, e] of Object.entries(esperas)) {
+          if (e.p === 1 && e.t >= corte && !tem.has(id)) brutas.push({ conversation_id: id, to_id: e.b, to_name: e.n, to_avatar: e.f, unread_count: 0,
+            latest_message_id: null, latest_message_type: "fora_da_lista", latest_message_content: null, latest_message_from_id: e.b, last_message_timestamp: e.t });
+        }
+      }
+      // conversa que so tem a mensagem pos-compra (cliente nao escreveu): nao vai para a tela
+      const soPos = (c: any) => dias && daLoja(c) && !(c.unread_count > 0) && esperas[String(c.conversation_id)]?.p !== 1
+        && c.latest_message_type === "text" && autos.pos.has(enxuto(c.latest_message_content?.text)) && !autos.porConversa.has(String(c.conversation_id));
+      let conversas: any[] = brutas.filter((c) => (!corte || msDe(c) >= corte) && !soPos(c)).map((c: any) => ({
         ultima_id: c.latest_message_id != null ? String(c.latest_message_id) : null,
         sem_mensagem: false,
         conversation_id: String(c.conversation_id),
@@ -587,11 +699,12 @@ serve(async (req) => {
       }
       const limite7d = Date.now() - 7 * 864e5;
       // so as que ainda tem mensagem nao lida (a automatica nao marca como lida) ou terminam em cartao/sistema
-      const rever = conversas.filter((c: any) => ((c.ultima_msg_de_nos && (c.nao_lidas > 0 || autos.porConversa.has(c.conversation_id))) || !TXT.has(c.ultima_msg_tipo)
+      const rever = conversas.filter((c: any) => ((c.ultima_msg_de_nos && (c.nao_lidas > 0 || esperas[c.conversation_id]?.p === 1 || autos.porConversa.has(c.conversation_id))) || !TXT.has(c.ultima_msg_tipo)
           || (!c.ultima_msg_de_nos && !c.auto_respondida && RE_AUTO_CLIENTE.test(c.ultima_msg || "")))
-        && c.ultima_msg_em && Date.parse(c.ultima_msg_em) > limite7d).slice(0, 40);
-      for (let i = 0; i < rever.length; i += 5) {
-        await Promise.all(rever.slice(i, i + 5).map(async (c: any) => {
+        && c.ultima_msg_em && Date.parse(c.ultima_msg_em) > limite7d)
+        .sort((x: any, y: any) => Number(esperas[y.conversation_id]?.p === 1) - Number(esperas[x.conversation_id]?.p === 1)).slice(0, 80);
+      for (let i = 0; i < rever.length; i += 8) {
+        await Promise.all(rever.slice(i, i + 8).map(async (c: any) => {
           const rm = await shopeeGetIdsTexto(a, "/api/v2/sellerchat/get_message", { conversation_id: c.conversation_id, page_size: "20" });
           if (rm.body?.error) return;
           const ms = rm.body?.response?.messages || []; // mais nova primeiro
@@ -702,29 +815,33 @@ serve(async (req) => {
     if (eCfg) return json({ erro: eCfg.message }, 500);
     const cfg = (k: string) => (cfgs || []).find((c: any) => c.chave === `auto_resposta_${k}`)?.valor?.trim() || "";
     const desde = Date.parse(cfg("desde"));
-    if (!dry && (cfg("ativa") !== "sim" || !Number.isFinite(desde))) return json({ modulo, motivo: "desligada" });
+    const ligada = cfg("ativa") === "sim" && Number.isFinite(desde);
     if (!dry) {
       const { data: lk } = await sb.from("atendimento_config").update({ valor: "rodando", atualizado_em: new Date().toISOString() })
         .eq("chave", "auto_lock_shopee").or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180e3).toISOString()}`).select("chave");
       if (!lk?.length) return json({ modulo, motivo: "outra rodada em andamento" });
     }
     const out: any[] = [];
+    const recentes: any[] = [];
     try {
       for (const [nome, l] of Object.entries(LOJAS)) {
         const res: any = { loja: nome, vistas: 0, enviadas: 0, receberiam: 0, falhas: [] as any[] };
         out.push(res);
         const texto = cfg(nome);
-        if (!texto) { res.motivo = "sem texto"; continue; }
         try {
           const a = await authDaLoja(sb, l.shop_id);
           const agora = Date.now();
           const min = Math.max(dry ? 0 : desde, agora - 3 * 3600e3);
           const r = await shopeeGetIdsTexto(a, "/api/v2/sellerchat/get_conversation_list", { direction: "older", type: "all", page_size: "60", next_timestamp_nano: `${agora}000000` });
           if (r.body?.error) { res.falhas.push({ erro: r.body.error }); continue; }
+          recentes.push({ nome, shop_id: l.shop_id, a, lista: r.body?.response?.conversations || [], res });
+          if (!dry && (!ligada || !texto)) { res.motivo = "resposta padrao desligada ou sem texto"; continue; }
+          const pos = await textosPosCompra(sb, l.shop_id);
           const cands = (r.body?.response?.conversations || []).filter((c: any) => {
             const ts = Number(String(c.last_message_timestamp || "0").slice(0, 13));
             if (ts <= min || c.to_id == null) return false;
             const deNos = c.latest_message_from_id != null && String(c.latest_message_from_id) !== String(c.to_id);
+            if (deNos && !(c.unread_count > 0) && c.latest_message_type === "text" && pos.has(enxuto(c.latest_message_content?.text))) return false;
             return !(deNos && !(c.unread_count > 0) && ts < agora - 10 * 60e3);
           });
           res.vistas = cands.length;
@@ -771,6 +888,11 @@ serve(async (req) => {
           }
         } catch (e) { res.falhas.push({ erro: (e as Error).message }); }
       }
+      // depois das respostas: anota quem esta esperando (nao atrasa a resposta imediata)
+      if (!dry) for (const x of recentes) {
+        try { x.res.fila = await atualizarEsperas(sb, x.a, x.nome, x.shop_id, x.lista, Math.max(2000, (50000 - (Date.now() - inicio)) / 3)); }
+        catch (e) { x.res.fila = { erro: (e as Error).message }; }
+      }
     } finally {
       if (!dry) await sb.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_shopee");
     }
@@ -788,88 +910,129 @@ serve(async (req) => {
     const dry = p("dry") === "1";
     const teste = (p("teste") || "").trim();
     if (teste && p("confirmar") !== "1") return json({ erro: "teste exige confirmar=1" }, 400);
-    const chaveTeste = p("chave") === "posc-teste-27nov-w4" && Date.now() < Date.parse("2026-11-28T03:00:00Z");
-    if (teste && !chaveTeste && !["authenticated", "service_role"].includes(papelDoJwt(req))) return json({ erro: "teste exige login" }, 401);
+    if (teste && !["authenticated", "service_role"].includes(papelDoJwt(req))) return json({ erro: "teste exige login" }, 401);
     const { data: cfgs, error: eCfg } = await sb.from("shopee_pos_compra").select("*");
     if (eCfg) return json({ erro: eCfg.message }, 500);
-    const horaBrt = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hour12: false }).format(new Date()));
+    const horaBrt = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
     const inicio = Date.now();
     const out: any[] = [];
     const PAGOS = new Set(["READY_TO_SHIP", "PROCESSED", "SHIPPED", "RETRY_SHIP"]);
-    for (const c of cfgs || []) {
-      const res: any = { loja: c.loja, ativo: c.ativo, enviadas: 0, puladas: 0, falhas: [] as any[] };
-      out.push(res);
-      if (!teste && !dry) {
-        if (!c.ativo || !c.ativado_em) { res.motivo = "desligada"; continue; }
-        if (horaBrt < c.hora_inicio || horaBrt >= c.hora_fim) { res.motivo = `fora do horario (${horaBrt}h)`; continue; }
-      }
-      let sns: string[];
-      if (teste) {
-        const { data: pd } = await sb.from("pedidos").select("id").eq("id", teste).eq("shop_id", c.shop_id).maybeSingle();
-        if (!pd) { res.motivo = "pedido nao e desta loja"; continue; }
-        sns = [teste];
-      } else {
-        const desde = new Date(Math.max(Date.now() - 24 * 3600e3, c.ativado_em ? Date.parse(c.ativado_em) : Date.now() - 6 * 3600e3)).toISOString();
-        const { data: peds, error: eP } = await sb.from("pedidos").select("id, data_pedido")
-          .eq("shop_id", c.shop_id).ilike("marketplace", "shopee%").gte("data_pedido", desde)
-          .in("status_pedido", ["READY_TO_SHIP", "PROCESSED", "SHIPPED", "RETRY_SHIP"])
-          .order("data_pedido", { ascending: true }).limit(200);
-        if (eP) { res.falhas.push({ erro: eP.message }); continue; }
-        const ids = (peds || []).map((x: any) => String(x.id));
-        const { data: ja } = ids.length
-          ? await sb.from("shopee_mensagens").select("order_sn").eq("tag", "pos-compra").in("order_sn", ids)
-          : { data: [] as any[] };
-        const jaSet = new Set((ja || []).map((x: any) => x.order_sn));
-        sns = ids.filter((x) => !jaSet.has(x)).slice(0, 40);
-      }
-      res.candidatos = sns.length;
-      if (!sns.length) continue;
-      let a: Auth;
-      try { a = await authDaLoja(sb, c.shop_id); } catch (e) { res.falhas.push({ erro: (e as Error).message }); continue; }
-      const det = await shopeeGet(a, "/api/v2/order/get_order_detail", {
-        order_sn_list: sns.join(","), response_optional_fields: "buyer_user_id,buyer_username,order_status",
-      });
-      if (det.body?.error) { res.falhas.push({ erro: `get_order_detail: ${det.body.error} ${det.body.message || ""}` }); continue; }
-      const lista: any[] = det.body?.response?.order_list || [];
-      // comprador que ja recebeu hoje (outro pedido) nao recebe de novo
-      const buyers = lista.map((o) => o.buyer_user_id).filter(Boolean);
-      const hojeIni = new Date(Date.now() - 20 * 3600e3).toISOString();
-      const { data: jaBuyer } = buyers.length
-        ? await sb.from("shopee_mensagens").select("buyer_user_id").eq("tag", "pos-compra").eq("ok", true).gte("enviado_em", hojeIni).in("buyer_user_id", buyers)
-        : { data: [] as any[] };
-      const buyerFeito = new Set((jaBuyer || []).map((x: any) => Number(x.buyer_user_id)));
-      const alvos: any[] = [];
-      for (const o of lista) {
-        if (!o.buyer_user_id) { res.puladas++; continue; }
-        if (!teste && !PAGOS.has(o.order_status)) { res.puladas++; continue; }
-        if (!teste && buyerFeito.has(Number(o.buyer_user_id))) {
-          res.puladas++;
-          if (!dry) await sb.from("shopee_mensagens").insert({ shop_id: c.shop_id, order_sn: o.order_sn, tag: "pos-compra",
-            buyer_user_id: o.buyer_user_id, buyer_username: o.buyer_username, texto: "(pulado: comprador ja recebeu hoje)", texto_hash: "pulado", ok: false, resposta: "pulado" });
-          continue;
+    const NUNCA = new Set(["CANCELLED", "IN_CANCEL", "TO_RETURN", "COMPLETED", "TO_CONFIRM_RECEIVE"]);
+    const POR_RODADA = 15;
+    const logado = ["authenticated", "service_role"].includes(papelDoJwt(req));
+    const ativas = (cfgs || []).some((c: any) => c.ativo && c.ativado_em && horaBrt >= c.hora_inicio && horaBrt < c.hora_fim);
+    if (!dry && !teste && !ativas) return json({ modulo, hora_brt: horaBrt, motivo: "desligada ou fora do horario" });
+    if (!dry) { // v13: uma rodada por vez
+      const { data: lk } = await sb.from("atendimento_config").update({ valor: "rodando", atualizado_em: new Date().toISOString() })
+        .eq("chave", "auto_lock_pos").or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180e3).toISOString()}`).select("chave");
+      if (!lk?.length) return json({ modulo, motivo: "outra rodada em andamento" });
+    }
+    try {
+      for (const c of cfgs || []) {
+        const res: any = { loja: c.loja, ativo: c.ativo, enviadas: 0, puladas: 0, falhas: [] as any[] };
+        out.push(res);
+        if (!teste && !dry) {
+          if (!c.ativo || !c.ativado_em) { res.motivo = "desligada"; continue; }
+          if (horaBrt < c.hora_inicio || horaBrt >= c.hora_fim) { res.motivo = `fora do horario (${horaBrt}h)`; continue; }
         }
-        buyerFeito.add(Number(o.buyer_user_id));
-        alvos.push(o);
-      }
-      if (dry) { res.receberiam = alvos.map((o) => ({ order_sn: o.order_sn, status: o.order_status, comprador: o.buyer_username })); res.texto = c.texto; continue; }
-      const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(c.texto))))
-        .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
-      for (const o of alvos) {
-        if (Date.now() - inicio > 45000) { res.motivo = "tempo esgotado (continua na proxima rodada)"; break; }
-        const { r, abriuComPedido } = await enviarTexto(a, o.buyer_user_id, o.order_sn, c.texto);
-        const ok = !r.body?.error;
-        await sb.from("shopee_mensagens").insert({
-          shop_id: c.shop_id, order_sn: o.order_sn, tag: "pos-compra", buyer_user_id: o.buyer_user_id, buyer_username: o.buyer_username,
-          texto: c.texto, texto_hash: hash, ok, resposta: JSON.stringify({ ...r.body, abriu_com_pedido: abriuComPedido }).slice(0, 400),
-          enviado_por: teste ? `teste:${p("por") || "?"}` : "automatico",
+        let sns: string[] = [];
+        if (teste) {
+          const { data: pd } = await sb.from("pedidos").select("id").eq("id", teste).eq("shop_id", c.shop_id).maybeSingle();
+          if (!pd) { res.motivo = "pedido nao e desta loja"; continue; }
+          sns = [teste];
+        } else {
+          const desde = new Date(Math.max(Date.now() - H24, c.ativado_em ? Date.parse(c.ativado_em) : Date.now() - 6 * 3600e3)).toISOString();
+          // v13: le o dia inteiro (antes so os 200 mais antigos: os novos nunca recebiam) e, sem conseguir
+          // ler o registro de quem ja recebeu, nao envia
+          const ids: string[] = []; let erroLer: string | null = null;
+          for (let de = 0; de < 5000; de += 500) {
+            const { data, error } = await sb.from("pedidos").select("id, data_pedido")
+              .eq("shop_id", c.shop_id).ilike("marketplace", "shopee%").gte("data_pedido", desde)
+              .in("status_pedido", [...PAGOS]).order("data_pedido", { ascending: true }).order("id", { ascending: true }).range(de, de + 499);
+            if (error) { erroLer = error.message; break; }
+            ids.push(...(data || []).map((x: any) => String(x.id)));
+            if ((data || []).length < 500) break;
+          }
+          for (let i = 0; i < ids.length && !erroLer && sns.length < 50; i += 100) {
+            const parte = ids.slice(i, i + 100);
+            const { data: ja, error } = await sb.from("shopee_mensagens").select("order_sn").eq("tag", "pos-compra").in("order_sn", parte);
+            if (error) { erroLer = error.message; break; }
+            const jaSet = new Set((ja || []).map((x: any) => x.order_sn));
+            sns.push(...parte.filter((x) => !jaSet.has(x)));
+          }
+          if (erroLer) { res.falhas.push({ erro: erroLer }); continue; }
+          sns = [...new Set(sns)].slice(0, 50);
+        }
+        res.candidatos = sns.length;
+        if (!sns.length) continue;
+        let a: Auth;
+        try { a = await authDaLoja(sb, c.shop_id); } catch (e) { res.falhas.push({ erro: (e as Error).message }); continue; }
+        const det = await shopeeGet(a, "/api/v2/order/get_order_detail", {
+          order_sn_list: sns.join(","), response_optional_fields: "buyer_user_id,buyer_username,order_status",
         });
-        if (ok) res.enviadas++;
-        else {
-          res.falhas.push({ order_sn: o.order_sn, erro: r.body?.error, msg: r.body?.message });
-          if (/permission|scope|auth|rate|limit/i.test(`${r.body?.error} ${r.body?.message}`)) break;
+        if (det.body?.error || !det.body?.response) { res.falhas.push({ erro: `get_order_detail: ${det.body?.error || det.http} ${det.body?.message || ""}` }); continue; }
+        const lista: any[] = det.body.response.order_list || [];
+        // comprador que ja recebeu hoje NESTA loja (outro pedido) nao recebe de novo; envio sem retorno claro conta como recebido
+        const buyers = [...new Set(lista.map((o) => o.buyer_user_id).filter(Boolean))];
+        const hojeIni = new Date(Date.now() - 20 * 3600e3).toISOString();
+        const { data: jaBuyer, error: eB } = buyers.length
+          ? await sb.from("shopee_mensagens").select("buyer_user_id, ok, resposta").eq("tag", "pos-compra").eq("shop_id", c.shop_id).gte("enviado_em", hojeIni).in("buyer_user_id", buyers)
+          : { data: [] as any[], error: null };
+        if (eB) { res.falhas.push({ erro: eB.message }); continue; }
+        const buyerFeito = new Set((jaBuyer || []).filter((x: any) => x.ok || /^(enviando|incerto)/.test(x.resposta || "")).map((x: any) => Number(x.buyer_user_id)));
+        const pular = async (o: any, motivo: string) => {
+          res.puladas++;
+          if (!dry && !teste) {
+            const { error } = await sb.from("shopee_mensagens").insert({ shop_id: c.shop_id, order_sn: o.order_sn, tag: "pos-compra",
+              buyer_user_id: o.buyer_user_id ?? null, buyer_username: o.buyer_username ?? null, texto: `(pulado: ${motivo})`, texto_hash: "pulado", ok: false, resposta: "pulado" });
+            if (error) res.falhas.push({ erro: error.message });
+          }
+        };
+        const alvos: any[] = [];
+        for (const o of lista) {
+          if (alvos.length >= POR_RODADA) break;
+          if (!o.buyer_user_id) { await pular(o, "sem comprador"); continue; }
+          if (!teste && NUNCA.has(o.order_status)) { await pular(o, o.order_status); continue; }
+          if (!teste && !PAGOS.has(o.order_status)) { res.puladas++; continue; }
+          if (!teste && buyerFeito.has(Number(o.buyer_user_id))) { await pular(o, "comprador ja recebeu hoje"); continue; }
+          buyerFeito.add(Number(o.buyer_user_id));
+          alvos.push(o);
         }
-        await sleep(500);
+        if (dry) { // nome do comprador e numero do pedido so para quem esta logado
+          res.receberiam = logado ? alvos.map((o) => ({ order_sn: o.order_sn, status: o.order_status, comprador: o.buyer_username })) : alvos.length;
+          res.texto = c.texto; continue;
+        }
+        const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(c.texto))))
+          .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+        for (const o of alvos) {
+          if (Date.now() - inicio > 40000) { res.motivo = "tempo esgotado (continua na proxima rodada)"; break; }
+          // v13: grava ANTES de enviar; o que ficar sem retorno claro nunca e repetido
+          const { data: linha, error: eI } = await sb.from("shopee_mensagens").insert({
+            shop_id: c.shop_id, order_sn: o.order_sn, tag: "pos-compra", buyer_user_id: o.buyer_user_id, buyer_username: o.buyer_username,
+            texto: c.texto, texto_hash: hash, ok: false, resposta: "enviando",
+            enviado_por: teste ? `teste:${p("por") || "?"}` : "automatico",
+          }).select("id").single();
+          if (eI || !linha) { res.falhas.push({ erro: eI?.message || "nao gravou o registro" }); break; }
+          let env: any;
+          try { env = await enviarTexto(a, o.buyer_user_id, o.order_sn, c.texto); }
+          catch (e) { env = { r: { http: 0, body: { _raw: (e as Error).message } }, abriuComPedido: false }; }
+          const { r, abriuComPedido } = env;
+          const ok = r.http === 200 && !r.body?.error && !r.body?._raw;
+          const detalhe = JSON.stringify(ok
+            ? { message_id: r.body?.response?.message_id ?? null, conversation_id: r.body?.response?.conversation_id ?? null, abriu_com_pedido: abriuComPedido }
+            : { http: r.http, error: r.body?.error || null, message: r.body?.message || null, abriu_com_pedido: abriuComPedido });
+          const { error: eU } = await sb.from("shopee_mensagens").update({ ok, resposta: (ok || r.body?.error ? detalhe : `incerto ${detalhe}`).slice(0, 400) }).eq("id", linha.id);
+          if (eU) res.falhas.push({ erro: `registro: ${eU.message}` });
+          if (ok) res.enviadas++;
+          else {
+            res.falhas.push({ ...(logado ? { order_sn: o.order_sn } : {}), erro: r.body?.error || `http ${r.http}`, msg: r.body?.message || null });
+            if (!r.body?.error || /permission|scope|auth|rate|limit/i.test(`${r.body?.error} ${r.body?.message}`)) break;
+          }
+          await sleep(500);
+        }
       }
+    } finally {
+      if (!dry) await sb.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_pos");
     }
     return json({ modulo, hora_brt: horaBrt, dry, teste: teste || null, lojas: out, tempo_ms: Date.now() - inicio });
   }
