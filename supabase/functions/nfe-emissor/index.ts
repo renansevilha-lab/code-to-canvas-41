@@ -109,6 +109,16 @@ async function soap(apelido: string, url: string, servico: string, metodo: strin
     return { http: r.status, texto: await r.text() };
   } finally { try { client.close(); } catch { /* */ } }
 }
+/** Mesma chamada, mas saindo pelo BANCO (função nfe_sefaz_post, libcurl): é o caminho que a SEFAZ-SP aceita. */
+async function soapBanco(apelido: string, url: string, servico: string, metodo: string, corpo: string) {
+  const c = abrirCert(apelido);
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/${servico}">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+  const { data, error } = await db.rpc("nfe_sefaz_post", { p_url: url, p_content_type: `application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/${servico}/${metodo}"`, p_corpo: env, p_cert: c.certPem, p_key: c.keyPem });
+  if (error) throw new Error(error.message);
+  if (!data?.ok && data?.erro) throw new Error(data.erro);
+  return { http: data.http as number, texto: String(data.texto ?? "") };
+}
 const tag = (xml: string, t: string) => (new RegExp(`<${t}[^>]*>([^<]*)</${t}>`).exec(xml) ?? [])[1] ?? null;
 
 // ---------- ensaio: refaz uma nota real do Tiny pelo nosso montador, na série e no ambiente de testes ----------
@@ -186,7 +196,7 @@ Deno.serve(async (req) => {
   if (modulo === "sefaz-status") {
     const amb = u.searchParams.get("ambiente") === "1" ? "1" : "2";
     try {
-      const r = await soap(u.searchParams.get("emitente") ?? "acz", SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF",
+      const r = await (u.searchParams.get("via") === "banco" ? soapBanco : soap)(u.searchParams.get("emitente") ?? "acz", SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF",
         `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`);
       return json({ ok: r.http === 200, ambiente: amb, http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), dhRecbto: tag(r.texto, "dhRecbto"), tMed: tag(r.texto, "tMed"), cru: r.http === 200 ? undefined : r.texto.slice(0, 600) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
