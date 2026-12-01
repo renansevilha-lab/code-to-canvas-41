@@ -83,7 +83,7 @@ jO5PLg5SWjfcOtBG2rz02EIvQAmLcb0kGBtfdj0lW/w=
 /** Abre o certificado dos segredos e devolve os PEM para a conexão. Nunca sai da função. */
 function abrirCert(apelido: string) {
   const A = apelido.toUpperCase();
-  const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.decode64((Deno.env.get(`NFE_CERT_PFX_B64_${A}`) ?? "").replace(/s+/g, ""))), Deno.env.get(`NFE_CERT_SENHA_${A}`) ?? "");
+  const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.decode64((Deno.env.get(`NFE_CERT_PFX_B64_${A}`) ?? "").replace(/\s+/g, ""))), Deno.env.get(`NFE_CERT_SENHA_${A}`) ?? "");
   const certs = (p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []).map((b: any) => b.cert).filter(Boolean);
   const kb = [...(p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] ?? []), ...(p12.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag] ?? [])];
   const titular = certs.find((c: any) => !certs.some((o: any) => o !== c && o.issuer.hash === c.subject.hash)) ?? certs[0];
