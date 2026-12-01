@@ -33,12 +33,17 @@ const FILTROS: { k: string; nome: string; dica: string }[] = [
   { k: "abaixo_meta", nome: "Abaixo da meta", dica: "Retorno abaixo de 80% da meta de ROAS" },
   { k: "escalar", nome: "Pode crescer", dica: "Retorno bom com poucos cliques: dá para ganhar alcance" },
 ];
+// Empresa: no banco da Shopee o nome é por loja. O ADS do Mercado Livre e o da Amazon só existem para a Ottz.
+type Emp = "ottz" | "svl";
+const EMPRESAS: { k: Emp | undefined; nome: string }[] = [{ k: undefined, nome: "Todas" }, { k: "ottz", nome: "Ottz" }, { k: "svl", nome: "SVL / Bumi" }];
+const EMPRESA_SHOPEE: Record<Emp, { nome: string; shop: number }> = { ottz: { nome: "Ottz Pet", shop: 522186766 }, svl: { nome: "SVL Store", shop: 759046323 } };
+const empresaDe = (l: Linha): Emp => l.lojaCod ?? "ottz";
 type Ord = "inv" | "roas" | "sobra" | "orc";
 const ORD_SHOPEE: Record<Ord, string> = { inv: "investimento", roas: "roas", sobra: "mc", orc: "orcamento_diario" };
 
 type Sp = {
   mk: Aba; ver: "campanhas" | "dashboard"; period: PeriodPreset; from?: string; to?: string;
-  f: string; q: string; pagina: number; ord: Ord; dir: "asc" | "desc"; sg: boolean; c?: string; cl?: Classificacao;
+  f: string; q: string; pagina: number; ord: Ord; dir: "asc" | "desc"; sg: boolean; c?: string; cl?: Classificacao; emp?: Emp;
 };
 
 export const Route = createFileRoute("/ads")({
@@ -55,6 +60,7 @@ export const Route = createFileRoute("/ads")({
     dir: s.dir === "asc" ? "asc" : "desc",
     sg: s.sg === true || s.sg === "true",
     c: typeof s.c === "string" && s.c ? s.c : undefined,
+    emp: s.emp === "ottz" || s.emp === "svl" ? s.emp : undefined,
     cl: (CLASSIF_ALL as string[]).includes(s.cl as string) ? (s.cl as Classificacao) : undefined,
   }),
   component: AdsPage,
@@ -79,6 +85,19 @@ const Selo = ({ children }: { children: ReactNode }) => (
   <span style={{ fontSize: 11, fontWeight: 600, padding: "1px 7px", borderRadius: 5, background: "var(--pm-s2)", color: "var(--pm-t2)", whiteSpace: "nowrap" }}>{children}</span>
 );
 const cor = (v: number | null) => (v == null ? undefined : v < 0 ? "var(--pm-r)" : "var(--pm-g)");
+
+function FiltroEmpresa({ valor, onValor }: { valor: Emp | undefined; onValor: (e: Emp | undefined) => void }) {
+  return (
+    <div role="group" aria-label="Empresa" style={{ display: "inline-flex", border: "1px solid var(--pm-bc)", borderRadius: 999, overflow: "hidden" }}>
+      {EMPRESAS.map((e) => (
+        <button key={e.nome} type="button" aria-pressed={valor === e.k} onClick={() => onValor(e.k)}
+          style={{ border: 0, height: 30, padding: "0 14px", fontWeight: 500, whiteSpace: "nowrap", cursor: "pointer", background: valor === e.k ? "var(--pm-a)" : "var(--pm-s)", color: valor === e.k ? "var(--pm-oa)" : "var(--pm-t)" }}>
+          {e.nome}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function BarraRoas({ l }: { l: Linha }) {
   const max = Math.max(l.roas ?? 0, l.meta ?? 0, l.eq ?? 0) * 1.15 || 1;
@@ -157,15 +176,16 @@ function AdsPage() {
   const qc = useQueryClient();
   const set = (patch: Partial<Sp>) => navigate({ search: (a: Sp) => ({ ...a, ...("pagina" in patch || "c" in patch ? {} : { pagina: 1 }), ...patch }), replace: true, resetScroll: false });
   const range = resolveRange(sp.period, sp.from, sp.to);
-  const quer = (m: Mkt) => sp.mk === m || sp.mk === "todos";
+  const temEmpresa = (m: Mkt) => m === "shopee" || sp.emp !== "svl";
+  const quer = (m: Mkt) => (sp.mk === m || sp.mk === "todos") && temEmpresa(m);
 
   // ── leituras
   const shQ = useQuery({
-    queryKey: ["ads-central", "shopee", range.from, range.to, sp.f, sp.q, sp.pagina, sp.ord, sp.dir, sp.sg, sp.cl ?? ""],
+    queryKey: ["ads-central", "shopee", range.from, range.to, sp.f, sp.q, sp.pagina, sp.ord, sp.dir, sp.sg, sp.cl ?? "", sp.emp ?? ""],
     enabled: quer("shopee"), staleTime: 2 * 60_000, placeholderData: (a) => a,
     queryFn: async (): Promise<PainelShopee> => {
       const { data, error } = await supabaseExternal.rpc("ads_shopee_painel", {
-        p_de: range.from, p_ate: range.to, p_empresa: null, p_classif: sp.cl ? [sp.cl] : null,
+        p_de: range.from, p_ate: range.to, p_empresa: sp.emp ? EMPRESA_SHOPEE[sp.emp].nome : null, p_classif: sp.cl ? [sp.cl] : null,
         p_inv_min: null, p_inv_max: null, p_roas_min: null, p_roas_max: null, p_acos_min: null, p_acos_max: null,
         p_status: null, p_tem_gasto: !sp.sg, p_busca: sp.q.trim() || null, p_ordem: ORD_SHOPEE[sp.ord], p_dir: sp.dir,
         p_offset: (sp.pagina - 1) * POR_PAGINA, p_limit: POR_PAGINA, p_situacao: sp.f || null,
@@ -202,6 +222,10 @@ function AdsPage() {
     },
   });
 
+  // na SVL o Mercado Livre e a Amazon ficam de fora, mesmo que a leitura da Ottz ainda esteja guardada
+  const mlDados = temEmpresa("ml") ? mlQ.data : undefined;
+  const amzDados = temEmpresa("amazon") ? amzQ.data : undefined;
+
   // ── linhas num formato só
   const metaPorCampanha = useMemo(() => new Map((metasQ.data ?? []).filter((m) => m.mkt === "ml").map((m) => [String(m.campanha), m])), [metasQ.data]);
   const linhasSh = useMemo(() => (shQ.data?.linhas ?? []).map((a) => {
@@ -219,9 +243,9 @@ function AdsPage() {
     : sp.f === "gasto_sem_venda" ? l.inv >= 10 && l.vendas === 0
     : sp.f === "abaixo_meta" ? l.meta != null && (l.roas ?? 0) < l.meta * 0.8
     : l.eq != null && (l.roas ?? 0) >= l.eq * 1.3);
-  const linhasMl = useMemo(() => (mlQ.data ?? []).map((c) => linhaML(c, metaPorCampanha.get(String(c.campaign_id))))
-    .filter((l) => (sp.sg || l.inv > 0) && buscaOk(l) && filtroOk(l)), [mlQ.data, metaPorCampanha, sp.sg, sp.q, sp.f]); // eslint-disable-line react-hooks/exhaustive-deps
-  const linhasAmzTodas = useMemo(() => linhasAmazon(amzQ.data, true), [amzQ.data]);
+  const linhasMl = useMemo(() => (mlDados ?? []).map((c) => linhaML(c, metaPorCampanha.get(String(c.campaign_id))))
+    .filter((l) => (sp.sg || l.inv > 0) && buscaOk(l) && filtroOk(l)), [mlDados, metaPorCampanha, sp.sg, sp.q, sp.f]); // eslint-disable-line react-hooks/exhaustive-deps
+  const linhasAmzTodas = useMemo(() => linhasAmazon(amzDados, true), [amzDados]);
   const linhasAmz = useMemo(() => linhasAmzTodas.filter((l) => (sp.sg || l.inv > 0) && buscaOk(l) && filtroOk(l)), [linhasAmzTodas, sp.sg, sp.q, sp.f]); // eslint-disable-line react-hooks/exhaustive-deps
   const linhas = useMemo(() => {
     const juntas = [...(quer("shopee") ? linhasSh : []), ...(quer("ml") ? linhasMl : []), ...(quer("amazon") ? linhasAmz : [])];
@@ -232,7 +256,7 @@ function AdsPage() {
       if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
       return sp.dir === "asc" ? x - y : y - x;
     });
-  }, [linhasSh, linhasMl, linhasAmz, sp.mk, sp.ord, sp.dir]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [linhasSh, linhasMl, linhasAmz, sp.mk, sp.emp, sp.ord, sp.dir]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── fila "pede decisão" (diagnóstico do banco, 7 dias; Amazon = gastou e não vendeu no período)
   const [feitas, setFeitas] = useState<Record<string, string>>({});
@@ -243,9 +267,10 @@ function AdsPage() {
     return x;
   });
   const decisoes = useMemo(() => {
-    const d = [...(metasQ.data ?? []).map(decisaoDeMeta).filter((x): x is Decisao => !!x), ...decisoesAmazon(linhasAmzTodas)];
+    const d = [...(metasQ.data ?? []).map(decisaoDeMeta).filter((x): x is Decisao => !!x), ...decisoesAmazon(linhasAmzTodas)]
+      .filter((x) => !sp.emp || empresaDe(x.linha) === sp.emp);
     return d.sort((a, b) => (a.tom === b.tom ? b.perda - a.perda : a.tom === "r" ? -1 : 1));
-  }, [metasQ.data, linhasAmzTodas]);
+  }, [metasQ.data, linhasAmzTodas, sp.emp]);
   const pendentes = (m: Aba) => decisoes.filter((d) => (m === "todos" || d.linha.mkt === m) && !feitas[d.chave] && !((adiadas[d.chave] ?? 0) > Date.now()));
   const daAba = decisoes.filter((d) => sp.mk === "todos" || d.linha.mkt === sp.mk);
   const [verTodas, setVerTodas] = useState(false);
@@ -271,11 +296,11 @@ function AdsPage() {
   const tot = useMemo(() => {
     const sh = (shQ.data?.resumo ?? []).reduce((s, r) => ({ inv: s.inv + n(r.investimento), vd: s.vd + n(r.vendas), n: s.n + n(r.anuncios) }), { inv: 0, vd: 0, n: 0 });
     const mc = shQ.data?.mc; const sobraSh = mc?.margem != null ? n(mc.margem) - n(mc.gasto) : null;
-    const mlBase = (mlQ.data ?? []).map((c) => linhaML(c, metaPorCampanha.get(String(c.campaign_id))));
+    const mlBase = (mlDados ?? []).map((c) => linhaML(c, metaPorCampanha.get(String(c.campaign_id))));
     const ml = { inv: mlBase.reduce((s, l) => s + l.inv, 0), vd: mlBase.reduce((s, l) => s + l.vendas, 0), n: mlBase.filter((l) => l.inv > 0).length };
     const comMargem = mlBase.filter((l) => l.sobra != null);
     const sobraMl = comMargem.length ? comMargem.reduce((s, l) => s + (l.sobra ?? 0), 0) : null;
-    const az = { inv: n(amzQ.data?.total?.gasto), vd: n(amzQ.data?.total?.vendas), n: (amzQ.data?.campanhas ?? []).length };
+    const az = { inv: n(amzDados?.total?.gasto), vd: n(amzDados?.total?.vendas), n: (amzDados?.campanhas ?? []).length };
     const por: Record<Mkt, { inv: number; vd: number; n: number; sobra: number | null; nota: string }> = {
       shopee: { ...sh, sobra: sobraSh, nota: "margem dos produtos anunciados menos o ADS" },
       ml: { ...ml, sobra: sobraMl, nota: comMargem.length < ml.n ? `das ${comMargem.length} campanhas com margem conhecida` : "margem das vendas do ADS menos o gasto" },
@@ -283,8 +308,8 @@ function AdsPage() {
     };
     if (sp.mk !== "todos") return { ...por[sp.mk], por };
     const s = [por.shopee.sobra, por.ml.sobra].filter((x): x is number => x != null);
-    return { inv: sh.inv + ml.inv + az.inv, vd: sh.vd + ml.vd + az.vd, n: sh.n + ml.n + az.n, sobra: s.length ? s.reduce((a, b) => a + b, 0) : null, nota: "Shopee e Mercado Livre; a Amazon fica de fora", por };
-  }, [shQ.data, mlQ.data, amzQ.data, metaPorCampanha, sp.mk]);
+    return { inv: sh.inv + ml.inv + az.inv, vd: sh.vd + ml.vd + az.vd, n: sh.n + ml.n + az.n, sobra: s.length ? s.reduce((a, b) => a + b, 0) : null, nota: sp.emp === "svl" ? por.shopee.nota : "Shopee e Mercado Livre; a Amazon fica de fora", por };
+  }, [shQ.data, mlDados, amzDados, metaPorCampanha, sp.mk, sp.emp]);
 
   const carregando = (quer("shopee") && shQ.isLoading) || (quer("ml") && mlQ.isLoading) || (quer("amazon") && amzQ.isLoading);
   const erros = [quer("shopee") && shQ.error && `Shopee: ${(shQ.error as Error).message}`, quer("ml") && mlQ.error && `Mercado Livre: ${(mlQ.error as Error).message}`,
@@ -295,12 +320,21 @@ function AdsPage() {
     <th className="r"><button type="button" onClick={() => ordenar(k)} style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "none", border: 0, padding: 0, cursor: "pointer", font: "inherit", color: sp.ord === k ? "var(--pm-t)" : "inherit" }}>
       {children}{sp.ord === k && (sp.dir === "desc" ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}</button></th>
   );
+  // os mesmos filtros no topo e na tabela: valem para a página inteira
+  const filtros = (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+      <div className="gz-filtros"><DashboardPeriodFilter value={range} onChange={(r: PeriodRange) => set({ period: r.preset, from: r.from, to: r.to })} /></div>
+      <FiltroEmpresa valor={sp.emp} onValor={(emp) => set({ emp, c: undefined, pagina: 1 })} />
+    </div>
+  );
+  const semDadosSvl = sp.emp === "svl" && (sp.mk === "ml" || sp.mk === "amazon");
+  const trocando = (quer("shopee") && shQ.isPlaceholderData) || (quer("ml") && mlQ.isPlaceholderData) || (quer("amazon") && amzQ.isPlaceholderData);
   const pedirChave = (l: Linha) => setPend({ linha: l, mud: { situacao: l.situacao === "ativa" ? "pausada" : "ativa" } });
 
   return (
     <div className="pm-ui gz-ui w-full flex flex-col gap-5 px-4 md:px-10 py-5" style={{ fontSize: 14, color: "var(--pm-t)" }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 16px", alignItems: "center", justifyContent: "space-between" }}>
-        <div className="gz-filtros"><DashboardPeriodFilter value={range} onChange={(r: PeriodRange) => set({ period: r.preset, from: r.from, to: r.to })} /></div>
+        {filtros}
         <div style={{ display: "inline-flex", border: "1px solid var(--pm-bc)", borderRadius: 999, overflow: "hidden" }}>
           {(["campanhas", "dashboard"] as const).map((v) => (
             <button key={v} type="button" aria-pressed={sp.ver === v} onClick={() => set({ ver: v })}
@@ -327,7 +361,13 @@ function AdsPage() {
 
       {erros.map((e) => <div key={e} style={{ background: "var(--pm-rs)", color: "var(--pm-r)", borderRadius: 10, padding: "8px 12px", fontSize: 13 }}>{e}</div>)}
 
-      <div className="gz-kpis">
+      {sp.emp === "svl" && sp.mk !== "shopee" && (
+        <div style={{ background: "var(--pm-s2)", color: "var(--pm-t2)", borderRadius: 10, padding: "8px 12px", fontSize: 13 }}>
+          {semDadosSvl ? `O sistema só lê o ADS da Ottz no ${NOME_MKT[sp.mk as Mkt]}. Não há dados da SVL aqui.` : "Na SVL, aparece só a Shopee: no Mercado Livre e na Amazon o sistema só lê o ADS da Ottz."}
+        </div>
+      )}
+
+      <div className="gz-kpis" style={{ opacity: trocando ? 0.55 : 1 }}>
         <div className="gz-kpi"><span className="gz-nota">Investido em ADS</span><strong style={{ fontSize: 24, fontWeight: 600 }}>{formatBRL(tot.inv)}</strong><span className="gz-nota">{formatNumber(tot.n)} campanhas com gasto</span></div>
         <div className="gz-kpi"><span className="gz-nota">Vendas que vieram do ADS</span><strong style={{ fontSize: 24, fontWeight: 600 }}>{formatBRL(tot.vd)}</strong><span className="gz-nota">&nbsp;</span></div>
         <div className="gz-kpi"><span className="gz-nota">Retorno (ROAS)</span><strong style={{ fontSize: 24, fontWeight: 600 }}>{tot.inv > 0 ? fx(tot.vd / tot.inv) : "—"}</strong>
@@ -337,7 +377,7 @@ function AdsPage() {
       </div>
 
       {sp.ver === "dashboard" ? (
-        <Painel sp={sp} range={range} amz={amzQ.data} shopee={shQ.data} tot={tot.por} linhas={linhas}
+        <Painel sp={sp} range={range} amz={amzDados} shopee={shQ.data} tot={tot.por} linhas={linhas}
           onFaixa={(c) => set({ ver: "campanhas", mk: "shopee", cl: c, f: "" })} />
       ) : (<>
         {/* pede decisão */}
@@ -402,6 +442,7 @@ function AdsPage() {
                 onBlur={(e) => { if (e.target.value !== sp.q) set({ q: e.target.value }); }} />
             </label>
           </div>
+          {filtros}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
             {FILTROS.map((f) => {
               const c = f.k && sp.mk === "shopee" ? shQ.data?.situacoes?.[f.k] : undefined;
@@ -415,7 +456,7 @@ function AdsPage() {
             <span><i style={{ display: "inline-block", width: 2, height: 10, background: "var(--pm-r)", marginRight: 5, verticalAlign: -1 }} />ROAS de empate (abaixo dele dá prejuízo)</span>
             {sp.mk === "todos" && <span>Shopee: as {POR_PAGINA} da página (maior investimento primeiro)</span>}
           </div>
-          <div style={{ overflowX: "auto" }}>
+          <div style={{ overflowX: "auto", opacity: trocando ? 0.55 : 1 }} aria-busy={trocando}>
             <table className="gz-table" style={{ minWidth: 820 }}>
               <thead><tr><th>Campanha</th><Th k="inv">Investido</Th><Th k="roas">ROAS</Th>{sp.mk === "shopee" ? <th className="r" title="Margem das vendas que o ADS trouxe menos o gasto">Sobrou depois do ADS</th> : <Th k="sobra">Sobrou depois do ADS</Th>}<Th k="orc">Orçamento/dia</Th><th className="r">Ligado</th></tr></thead>
               <tbody>
@@ -440,7 +481,7 @@ function AdsPage() {
                     </td>
                   </tr>
                 ))}
-                {!linhas.length && <tr><td colSpan={6} style={{ textAlign: "center", color: "var(--pm-t3)", padding: 28 }}>{carregando ? "Carregando…" : "Nenhuma campanha com este filtro."}</td></tr>}
+                {!linhas.length && <tr><td colSpan={6} style={{ textAlign: "center", color: "var(--pm-t3)", padding: 28 }}>{carregando ? "Carregando…" : semDadosSvl ? "Sem dados de ADS da SVL neste marketplace." : "Nenhuma campanha com este filtro."}</td></tr>}
               </tbody>
             </table>
           </div>
@@ -531,14 +572,16 @@ function Painel({ sp, range, amz, shopee, tot, linhas, onFaixa }: {
   sp: Sp; range: PeriodRange; amz: PainelAmz | undefined; shopee: PainelShopee | undefined;
   tot: Record<Mkt, { inv: number; vd: number; n: number; sobra: number | null }>; linhas: Linha[]; onFaixa: (c: Classificacao) => void;
 }) {
-  const quer = (m: Mkt) => sp.mk === m || sp.mk === "todos";
+  const quer = (m: Mkt) => (sp.mk === m || sp.mk === "todos") && (m === "shopee" || sp.emp !== "svl");
   const diasQ = useQuery({
-    queryKey: ["ads-central", "dias", sp.mk, range.from, range.to], staleTime: 5 * 60_000, placeholderData: (a) => a,
+    queryKey: ["ads-central", "dias", sp.mk, sp.emp ?? "", range.from, range.to], staleTime: 5 * 60_000, placeholderData: (a) => a,
     queryFn: async () => {
       const m = new Map<string, { inv: number; vd: number }>();
       const soma = (d: string, inv: unknown, vd: unknown) => { const x = m.get(d) ?? { inv: 0, vd: 0 }; x.inv += n(inv); x.vd += n(vd); m.set(d, x); };
       if (quer("shopee")) {
-        const { data } = await supabaseExternal.from("shopee_ads_diario").select("data,gasto,gmv_direto").gte("data", range.from).lte("data", range.to);
+        let cons = supabaseExternal.from("shopee_ads_diario").select("data,gasto,gmv_direto").gte("data", range.from).lte("data", range.to);
+        if (sp.emp) cons = cons.eq("shop_id", EMPRESA_SHOPEE[sp.emp].shop);
+        const { data } = await cons;
         for (const r of (data ?? []) as { data: string; gasto: number; gmv_direto: number }[]) soma(r.data, r.gasto, r.gmv_direto);
       }
       if (quer("ml")) {
@@ -556,7 +599,7 @@ function Painel({ sp, range, amz, shopee, tot, linhas, onFaixa }: {
     const m = new Map(diasQ.data ?? []);
     if (quer("amazon")) for (const d of amz?.dias ?? []) { const x = m.get(d.data) ?? { inv: 0, vd: 0 }; m.set(d.data, { inv: x.inv + n(d.gasto), vd: x.vd + n(d.vendas) }); }
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, v]) => ({ dia: `${d.slice(8, 10)}/${d.slice(5, 7)}`, investimento: v.inv, roas: v.inv > 0 ? v.vd / v.inv : 0 }));
-  }, [diasQ.data, amz, sp.mk]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [diasQ.data, amz, sp.mk, sp.emp]); // eslint-disable-line react-hooks/exhaustive-deps
   const caixa = { background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 12, padding: 16, minWidth: 0 } as const;
   const linhaFx = { display: "grid", gridTemplateColumns: "auto 1fr auto auto", gap: "6px 12px", alignItems: "center", width: "100%", background: "none", border: 0, padding: "6px 0", font: "inherit", color: "inherit", textAlign: "left" } as const;
 
@@ -606,7 +649,7 @@ function Painel({ sp, range, amz, shopee, tot, linhas, onFaixa }: {
           <Bolhas pts={shopee?.bolhas ?? []} />
         </>) : sp.mk === "todos" ? (<>
           <div className="gz-nota">por marketplace, no período</div>
-          {(Object.keys(NOME_MKT) as Mkt[]).map((m) => (
+          {(Object.keys(NOME_MKT) as Mkt[]).filter(quer).map((m) => (
             <div key={m} style={linhaFx}>
               <img src={ICONE_MKT[m]} alt="" style={{ width: 16, height: 16 }} />
               <span><b>{NOME_MKT[m]}</b> <span className="gz-nota">ROAS {tot[m].inv > 0 ? fx(tot[m].vd / tot[m].inv) : "—"} · sobrou {tot[m].sobra == null ? "—" : formatBRL(tot[m].sobra as number)}</span></span>
