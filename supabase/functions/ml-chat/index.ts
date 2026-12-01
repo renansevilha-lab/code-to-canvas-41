@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: ml-chat v8 (01/dez: ?modulo=auto-resposta = resposta padrao fixa no pos-venda, sem IA; o pacote respondido pelo automatico segue na caixa; regras novas da IA) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v1 — atendimento do Mercado Livre com IA (26/nov/2026)
+// Edge Function: ml-chat v9 (01/dez: no pos-venda, cliente que so agradece ou encerra recebe so a frase curta; regra em _shared/agradecimento.ts) · v8 (01/dez: ?modulo=auto-resposta = resposta padrao fixa no pos-venda, sem IA; o pacote respondido pelo automatico segue na caixa; regras novas da IA) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v1 — atendimento do Mercado Livre com IA (26/nov/2026)
 // ----------------------------------------------------------------------------
 // Duas caixas por conta (ottz = 1107117809, svl = 1299638625):
 //   * perguntas (antes da compra): GET /questions/search?status=UNANSWERED;
@@ -20,6 +20,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import Anthropic from "npm:@anthropic-ai/sdk@1.14.0";
+import { conversaSoAgradece, podeEncerrar, REGRA_ENCERRAMENTO, RESPOSTA_ENCERRAMENTO, textoSoAgradece } from "../_shared/agradecimento.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SRK = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -164,21 +165,21 @@ const TOM_PADRAO = 'TOM: simpatico, humano e natural, sem formalidade de robo e 
 
 // v2 (26/nov): cliente que so agradece/encerra ("obrigada", "ok, valeu") recebe a resposta curta
 // padrao do dono, sem cumprimento nem repetir o pedido — e sem gastar chamada da IA.
-const RESPOSTA_AGRADECIMENTO = "Imagina, estamos à disposição.\n\nQualquer dúvida é só nos chamar! :)";
 const RE_AGRADECIMENTO = /^(?:(?:muit[oa]s?|mt|mto|desde ja|ja|entao|ah|ahh|ta bom|tá bom|ta|tá|beleza|blz|ok|okay|certo|perfeito|otimo|ótimo|show|maravilha|entendi|combinado|tudo bem|tudo certo|aguardo|vou aguardar|fico no aguardo)[\s,.!]*)*(?:obrigad[oa]s?|obg|brigad[oa]|grat[oa]|gratidao|gratidão|agradeco|agradeço|valeu|vlw|thanks|ok|okay|blz|beleza|show|perfeito|certo|entendi|combinado|aguardo|fico no aguardo)?(?:[\s,.!]*(?:pela atencao|pela atenção|pelo retorno|pela ajuda|pela informacao|pela informação|mesmo|demais|viu|ta|tá|ate mais|até mais|bom dia|boa tarde|boa noite|abs|abraços?|[:;]-?\)|❤️|🙏|😊|🙂|👍|😀|😉|🥰|☺️))*[\s,.!]*$/i;
 function soAgradecimento(conversa: { de: string; texto: string }[] | undefined): boolean {
   const c = (conversa || []).filter((m) => m.texto && m.texto.trim());
   const ult = c[c.length - 1];
   if (!ult || ult.de !== "cliente") return false;
   const t = ult.texto.trim().normalize("NFC");
+  if (textoSoAgradece(t)) return true;
   if (t.length > 60 || t.includes("?")) return false;
   // só agradecimento de verdade passa direto; "ok", "certo", "aguardo" sozinhos ficam com a IA
   return /(obrigad|obg|brigad|grat[oa]|gratid|agrade|valeu|vlw|thanks)/i.test(t) && RE_AGRADECIMENTO.test(t);
 }
 
 async function rascunhoIa(sb: any, conta: string, tipo: string, ctx: any, instrucao: string) {
-  if (tipo !== "pergunta" && !instrucao && soAgradecimento(ctx?.conversa)) {
-    return { sugestao: RESPOSTA_AGRADECIMENTO, precisa_humano: false, motivo: null, modelo: "regra: agradecimento", limite: 340 };
+  if (tipo !== "pergunta" && !instrucao && conversaSoAgradece(ctx?.conversa)) {
+    return { sugestao: RESPOSTA_ENCERRAMENTO, precisa_humano: false, motivo: null, modelo: "regra: agradecimento", limite: 340 };
   }
   // tom de voz e contexto do negocio vem de atendimento_config: mudam sem publicar a funcao
   const { data: cfgs } = await sb.from("atendimento_config").select("chave, valor").in("chave", ["tom", "contexto_negocio"]);
@@ -201,17 +202,20 @@ async function rascunhoIa(sb: any, conta: string, tipo: string, ctx: any, instru
     "CANCELAMENTO: se ele pediu para cancelar, oriente a solicitar pelo Mercado Livre, na pagina da compra, e marque precisa_humano=true. Nao diga que foi ou sera cancelado.",
     "Responda a ULTIMA duvida logo na primeira frase, em 1 a 3 frases curtas. Nao repita explicacao que a loja ja deu nesta conversa; se o cliente insistiu ou esta irritado, reconheca o ponto dele e marque precisa_humano=true.",
     "PROIBIDO escrever: 'pelos dados que temos', 'nao consigo confirmar/garantir', quantidade de unidades em estoque, ou termo interno (sistema, galpao, status em ingles). Desculpas so quando houve problema de verdade.",
-    ...(tipo === "pergunta" ? [] : [`EXCECAO: se a ultima mensagem do cliente for so agradecimento ou despedida, sem pergunta nova (ex.: "obrigada", "ok, valeu", "recebi, obrigado"), responda EXATAMENTE "${RESPOSTA_AGRADECIMENTO.replace(/\n/g, "\\n")}" — sem cumprimento, sem repetir pedido/prazo e sem assinatura.`]),
+    tipo === "pergunta" ? "Preencha encerramento=false." : REGRA_ENCERRAMENTO,
     "Use SOMENTE os dados fornecidos. Nunca invente prazo, rastreio, estoque, preco, medida ou composicao.",
     "NUNCA prometa reembolso, troca, desconto, cupom ou brinde. Problema com o produto ou entrega: acolha em poucas palavras e peca foto/detalhes se faltar. So oriente 'Tenho um problema' / devolucao se o cliente relatou produto errado, com defeito ou faltando, se consta entregue e ele nao recebeu, ou se perguntou como devolver; NUNCA em duvida comum nem em pedido a caminho dentro do prazo. Nao diga que 'a equipe analisa com prioridade'.",
     "Nunca passe telefone, WhatsApp, e-mail, redes sociais nem link externo (regra do Mercado Livre).",
     "Se exigir decisao humana (reclamacao grave, produto errado/quebrado, pedido de reembolso, ameaca, informacao que os dados nao respondem), marque precisa_humano=true e escreva uma resposta segura de acolhimento.",
-    'Responda APENAS um JSON: {"resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
+    'Responda APENAS um JSON, nesta ordem: {"encerramento": true|false, "resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
     cfg("contexto_negocio"),
   ].filter(Boolean).join("\n");
   const g = await gerarRascunho(regras, JSON.stringify({ hoje, ...ctx, instrucao_da_equipe: instrucao || null }));
   if (g.erro) return { erro: g.erro };
   const out = g.out;
+  if (tipo !== "pergunta" && !instrucao && out.encerramento === true && podeEncerrar(ctx?.conversa)) {
+    return { sugestao: RESPOSTA_ENCERRAMENTO, precisa_humano: false, motivo: null, modelo: `${g.modelo} (encerramento)`, limite };
+  }
   let resp = String(out.resposta || "").trim();
   if (resp.length > limite + 10) resp = resp.slice(0, limite);
   return { sugestao: resp, precisa_humano: !!out.precisa_humano, motivo: out.motivo || null, modelo: g.modelo, limite };
@@ -221,8 +225,8 @@ async function rascunhoIa(sb: any, conta: string, tipo: string, ctx: any, instru
 // ou se o Claude falhar, cai na OpenAI como antes. Modelo trocavel pelo secret MODELO_ATENDIMENTO.
 const SCHEMA_RASCUNHO = {
   type: "object",
-  properties: { resposta: { type: "string" }, precisa_humano: { type: "boolean" }, motivo: { type: ["string", "null"] } },
-  required: ["resposta", "precisa_humano", "motivo"],
+  properties: { encerramento: { type: "boolean" }, resposta: { type: "string" }, precisa_humano: { type: "boolean" }, motivo: { type: ["string", "null"] } },
+  required: ["encerramento", "resposta", "precisa_humano", "motivo"],
   additionalProperties: false,
 };
 async function gerarRascunho(sistema: string, usuario: string): Promise<{ out?: any; modelo?: string; erro?: string }> {
@@ -475,7 +479,7 @@ serve(async (req) => {
       const { data: au } = await sb.from("atendimento_respostas").select("texto").eq("por", AUTO_POR).eq("referencia", ref).limit(20);
       const textosAuto = new Set((au || []).map((x: any) => String(x.texto).trim()));
       ctx = {
-        conversa: r.mensagens.slice(-20).map((m: any) => ({ de: m.de_nos ? (textosAuto.has(m.texto.trim()) ? "loja (resposta automatica)" : "loja") : "cliente", texto: m.texto, em: m.em })),
+        conversa: r.mensagens.slice(-20).map((m: any) => ({ de: m.de_nos ? (textosAuto.has(m.texto.trim()) ? "loja (resposta automatica)" : "loja") : "cliente", texto: m.texto, em: m.em, ...(m.anexos?.length ? { anexo: true } : {}) })),
         pedidos: r.pedidos,
         ja_conversando: r.mensagens.some((m: any) => m.de_nos && m.em && Date.parse(m.em) > Date.now() - H24),
       };

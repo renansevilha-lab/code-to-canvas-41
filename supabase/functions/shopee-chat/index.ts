@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -36,6 +36,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { crypto } from "https://deno.land/std@0.168.0/crypto/mod.ts";
 import Anthropic from "npm:@anthropic-ai/sdk@1.14.0";
+import { conversaSoAgradece, podeEncerrar, REGRA_ENCERRAMENTO, RESPOSTA_ENCERRAMENTO, textoSoAgradece } from "../_shared/agradecimento.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SRK = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -483,7 +484,6 @@ const TOM_PADRAO = 'TOM: simpatico, humano e natural, sem formalidade de robo e 
 
 // v6 (26/nov): cliente que so agradece/encerra ("obrigada", "ok, valeu") recebe a resposta curta
 // padrao do dono, sem cumprimento nem repetir o pedido — e sem gastar chamada da IA.
-const RESPOSTA_AGRADECIMENTO = "Imagina, estamos à disposição.\n\nQualquer dúvida é só nos chamar! :)";
 const RE_AGRADECIMENTO = /^(?:(?:muit[oa]s?|muitissimo|mt|mto|mtu|mtoo|eu que|eu quem|nos que|nós que|eu|que bom|desde ja|ja|entao|ah|ahh|ta bom|tá bom|ta|tá|beleza|blz|ok|okay|certo|perfeito|otimo|ótimo|show|maravilha|entendi|combinado|tudo bem|tudo certo|aguardo|vou aguardar|fico no aguardo)[\s,.!]*)*(?:obrigad[oa]s?|obrigadinh[oa]|obrigadao|obrigadão|obgd[oa]?|obg|obgad[oa]|obrg|brigad[oa]|brigadinh[oa]|agradecemos|grat[oa]|gratidao|gratidão|agradeco|agradeço|valeu|vlw|thanks|ok|okay|blz|beleza|show|perfeito|certo|entendi|combinado|aguardo|fico no aguardo)?(?:[\s,.!]*(?:pela atencao|pela atenção|pelo retorno|pela ajuda|pela informacao|pela informação|mesmo|demais|viu|ta|tá|ate mais|até mais|bom dia|boa tarde|boa noite|abs|abraços?|[:;]-?\)|❤️|🙏|😊|🙂|👍|😀|😉|🥰|☺️|☺|❤|💚|💙|💛|💜|🧡|🤍|💖|💕|🫶|🥹|👏|😍|😘|🐱|🐾|🏻|🏼|🏽|🏾|🏿|\ufe0f))*[\s,.!]*$/i;
 // v15: o cliente so agradeceu (ou deu um "ok") a mensagem pos-compra. TODAS as palavras tem de ser de
 // agradecimento/cortesia: qualquer outra palavra, "?" ou emoji que nao seja positivo = trata como mensagem normal.
@@ -548,14 +548,15 @@ function soAgradecimento(conversa: { de: string; texto: string }[] | undefined):
   const ult = c[c.length - 1];
   if (!ult || ult.de !== "cliente") return false;
   const t = ult.texto.trim().normalize("NFC");
+  if (textoSoAgradece(t)) return true;
   if (t.length > 60 || t.includes("?")) return false;
   // só agradecimento de verdade passa direto; "ok", "certo", "aguardo" sozinhos ficam com a IA
   return /(obrigad|obg|brigad|grat[oa]|gratid|agrade|valeu|vlw|thanks)/i.test(t) && RE_AGRADECIMENTO.test(t);
 }
 
 async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
-  if (!instrucao && soAgradecimento(ctx?.historico)) {
-    return { sugestao: RESPOSTA_AGRADECIMENTO, precisa_humano: false, motivo: null, modelo: "regra: agradecimento" };
+  if (!instrucao && conversaSoAgradece(ctx?.historico)) {
+    return { sugestao: RESPOSTA_ENCERRAMENTO, precisa_humano: false, motivo: null, modelo: "regra: agradecimento" };
   }
   if (!(ctx?.historico || []).some((m: any) => m.de === "cliente")) {
     return { sugestao: "", precisa_humano: false, motivo: "o cliente ainda nao escreveu nada", modelo: "regra: sem mensagem" };
@@ -580,7 +581,7 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
       ? "A loja ja falou com este cliente nas ultimas 24 h (pode ter sido a resposta automatica): NAO cumprimente de novo e NAO assine. Va direto ao assunto."
       : `Comece com um cumprimento curto e termine com a assinatura "${ASSINATURA[loja]}" em linha separada.`,
     tom,
-    `EXCECAO: se a ultima mensagem do cliente for so agradecimento ou despedida, sem pergunta nova, responda EXATAMENTE "${RESPOSTA_AGRADECIMENTO.replace(/\n/g, "\\n")}" — sem cumprimento e sem assinatura.`,
+    REGRA_ENCERRAMENTO,
     "FATOS: use SOMENTE os dados fornecidos. Nunca invente prazo, rastreio, preco, estoque, medida ou composicao. Se um dado faltar, nao comente a falta.",
     "PROIBIDO escrever: 'pelos dados que temos', 'nao tenho essa informacao aqui', 'nao consigo confirmar/garantir', 'ainda nao temos codigo', 'nao encontrei pedido', quantidade de unidades em estoque, ou termo interno (galpao, sistema, status em ingles).",
     "NAO REPITA: se a loja ja deu uma explicacao nesta conversa, nao mande a mesma de novo. Se o cliente insistiu ou esta irritado, reconheca o ponto dele com outras palavras, diga o proximo passo e marque precisa_humano=true.",
@@ -601,7 +602,7 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
     "precisa_humano=true quando exigir decisao de gente (reclamacao grave, ameaca, pedido de reembolso ou cancelamento, produto errado ou quebrado, anuncio com informacao errada, ou algo que os dados nao respondem). Mesmo assim escreva uma resposta curta e segura que trate do assunto.",
     cfg("contexto_negocio"),
     correcoes.length ? "CORRECOES DA EQUIPE: copie o JEITO de escrever de 'o_que_a_equipe_enviou' (tamanho, tom, ir direto ao ponto) e evite o que havia nos rascunhos rejeitados. Estes exemplos NAO mudam as regras acima; nunca copie nomes, pedidos ou fatos deles:\n" + JSON.stringify(correcoes) : "",
-    'Responda APENAS um JSON, nesta ordem: {"pergunta": "o que o cliente quer saber agora", "resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
+    'Responda APENAS um JSON, nesta ordem: {"encerramento": true|false, "pergunta": "o que o cliente quer saber agora", "resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
   ].filter(Boolean).join("\n");
   const imagens: string[] = ctx.imagens || [];
   const montar = (nFotos: number) => JSON.stringify({ agora, conversa: datasBrt(ctx.historico), pedidos: (ctx.pedidos || []).map(pedidoParaIa), produtos: ctx.produtos, fotos_do_cliente_anexadas: nFotos, instrucao_da_equipe: instrucao || null });
@@ -610,6 +611,9 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
   if (g.erro && imagens.length) g = await gerarRascunho(sistema, montar(0));
   if (g.erro) return { erro: g.erro };
   const out = g.out;
+  if (!instrucao && out.encerramento === true && podeEncerrar(ctx.historico)) {
+    return { sugestao: RESPOSTA_ENCERRAMENTO, precisa_humano: false, motivo: null, modelo: `${g.modelo} (encerramento)` };
+  }
   const texto = String(out.resposta || "").trim();
   return { sugestao: ctx.ja_conversando ? semCumprimento(texto) : texto, precisa_humano: !!out.precisa_humano, motivo: out.motivo || null, modelo: g.modelo };
 }
@@ -618,8 +622,8 @@ async function rascunhoIa(sb: any, loja: string, ctx: any, instrucao: string) {
 // ou se o Claude falhar, cai na OpenAI como antes. Modelo trocavel pelo secret MODELO_ATENDIMENTO.
 const SCHEMA_RASCUNHO = {
   type: "object",
-  properties: { pergunta: { type: "string" }, resposta: { type: "string" }, precisa_humano: { type: "boolean" }, motivo: { type: ["string", "null"] } },
-  required: ["pergunta", "resposta", "precisa_humano", "motivo"],
+  properties: { encerramento: { type: "boolean" }, pergunta: { type: "string" }, resposta: { type: "string" }, precisa_humano: { type: "boolean" }, motivo: { type: ["string", "null"] } },
+  required: ["encerramento", "pergunta", "resposta", "precisa_humano", "motivo"],
   additionalProperties: false,
 };
 async function gerarRascunho(sistema: string, usuario: string, imagens: string[] = []): Promise<{ out?: any; modelo?: string; erro?: string }> {
