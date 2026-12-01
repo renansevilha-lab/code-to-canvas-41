@@ -1208,6 +1208,8 @@ drill-down e recarrega os totais. Receita/CMV expandem por empresa a partir de
 
 **Bônus de produção não conta duas vezes (23/nov/2026, opção A do dono):** o bônus por saco (R$ 1,80 mandioca / R$ 2,50 misturas) já está no CMV dos produtos fabricados (custo manual lançado pela Produção em 10/11) e o pagamento também vai ao Tiny (Pessoal, às vezes junto da diária). `view_dre_despesas` e `view_dre_despesas_detalhe` abatem de Pessoal o bônus pago no mês pelo registro da aba Bônus (`producao_bonus_pagamento`, mês de `pago_em`); no drill = grupo "Bônus de produção (já no CMV)", negativo, sem tiny_id. Nov/26: Pessoal 21,9 → 13,9 mil, lucro 2,9% → 4,4%; outros meses idênticos (md5). **Todo bônus pago tem de ser registrado na aba Bônus** (senão fica em dobro). SQL em `docs/dre-bonus-producao-no-cmv.sql`; baseline `_bkp_dre_mensal_bonus_23nov`.
 
+**RAC ZUZA sempre fora do DRE (30/nov/2026, pedido do dono):** as embalagens dela já entram no CMV. `categoria_despesa_dre` devolve `Mercadoria (ref)` para nome com a palavra "zuza" (migração `dre_rac_zuza_fora`; nenhum outro fornecedor mudou). Segue no contas a pagar, no fluxo e no balanço (em aberto = Fornecedores de mercadoria). **Categoria escolhida à mão no DRE vale mais que a regra**: o lançamento de 24/11 (821127701, R$ 7.693,11) está como `Embalagem` à mão e saiu por `excluir = true` (lucro de nov +7.693,11, ao centavo). O saco comprado só vira ativo (matéria-prima) com a entrada na Produção; a desta compra não foi achada. SQL + rollback em `docs/dre-rac-zuza-fora.sql`.
+
 ---
 
 ## 5.4 Fluxo de caixa × Shopee Acelera
