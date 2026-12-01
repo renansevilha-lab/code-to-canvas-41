@@ -4480,7 +4480,7 @@ iam como "Genérico"; a conferência do envio mostrava a mesma pendência duas v
   cadastros com o mesmo conteúdo também são recusados (GS1-1217), então o rascunho errado tem de ser excluído. "Finalizar" só mostra o resumo, NÃO
   salva ("Salvar" salva). Gerar exige a declaração de responsabilidade (OK do dono a cada vez). "Não possui CEST" e NCM 3505.10.00 iguais ao base (o
   15984 tem 1106.20.00 no Tiny: contador). O CNP para de responder depois de vários cadastros seguidos: não clicar de novo, esperar e conferir a lista.
-  1º gerado: **7898774450342** = 2 × 7898774450311 (kit 16839). Na Família, campo exigido e vazio (ex.: Cor) agora avisa e rola até o quadro.
+  Gerados (× 7898774450311): 16839 2× **7898774450342** · 16842 3× **7898774450359** · 16851 4× **7898774450366** · 16852 5× **7898774450373** (só no CNP; não gravados no Tiny nem no app). "Gerar GTIN-13" pode levar minutos; o código só nasce no "Gerar GTIN ativo". Na Família, campo exigido e vazio (ex.: Cor) agora avisa e rola até o quadro.
 
 ## 5.11.13 Termos de busca reais no título, nas palavras escondidas da Amazon e no Modelo do ML (20/out/2026)
 
