@@ -1,4 +1,6 @@
-// fiscal-nfe — espelho fiscal das NF-e do Tiny (conta ottz = ACZ Pet), para o fechamento contábil.
+// fiscal-nfe — espelho fiscal das NF-e do Tiny, para o fechamento contábil e para o emissor próprio.
+// &conta=ottz (ACZ Pet, padrão) | svl (SVL Store / BMPC). Cada conta tem fila, dias e token próprios;
+// nota que já pertence a outra conta (mesma chave nos dois Tinys) não muda de dona.
 // Opção A do dono (18/nov/2026): dados enxutos no banco (fiscal_nfe + fiscal_nfe_item) e o XML ORIGINAL
 // compactado no Storage (bucket privado fiscal-xml: nfe/AAAA-MM/<chave>.xml.gz e <chave>-canc.xml.gz).
 // Só LÊ o Tiny. Roda à noite por cron; cada chamada trabalha ~40 s e para sozinha.
@@ -20,13 +22,13 @@ import { eventosDe, lerXml, notaDe } from "../_shared/nfe.ts";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SRK = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const TINY = "https://api.tiny.com.br/public-api/v3";
-const CONTA = "ottz";
+const CONTAS = ["ottz", "svl"];
 const BUCKET = "fiscal-xml";
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-type Ctx = { db: any; token: string; inicio: number; orcamento: number; folga: number; chamadas: number; restante: number | null; parou: string | null };
+type Ctx = { db: any; conta: string; token: string; inicio: number; orcamento: number; folga: number; chamadas: number; restante: number | null; parou: string | null };
 const tempoOk = (c: Ctx, reserva = 0) => Date.now() - c.inicio < c.orcamento - reserva;
 const podeChamar = (c: Ctx) => !c.parou && (c.restante == null || c.restante > c.folga);
 
@@ -43,9 +45,9 @@ async function tiny(c: Ctx, path: string) {
   return { status: r.status, ok: r.ok, body: b };
 }
 
-async function lerToken(db: any): Promise<string | null> {
+async function lerToken(db: any, conta: string): Promise<string | null> {
   for (let i = 0; i < 3; i++) {
-    const { data, error } = await db.from("oauth_tokens_tiny").select("access_token").eq("conta", CONTA).limit(1).maybeSingle();
+    const { data, error } = await db.from("oauth_tokens_tiny").select("access_token").eq("conta", conta).limit(1).maybeSingle();
     if (!error && data?.access_token) return data.access_token;
     await sleep(700);
   }
@@ -59,9 +61,16 @@ const soDig = (s: unknown) => String(s ?? "").replace(/\D/g, "");
 /** Grava as notas de uma página da lista. Nota já guardada que passou a "cancelada" (3) volta para a fila do XML. */
 async function gravarPagina(c: Ctx, tipo: string, itens: any[]) {
   const linhas = itens.filter((x) => soDig(x.chaveAcesso).length === 44 && x.id && x.dataEmissao).map((x) => ({
-    chave: soDig(x.chaveAcesso), tiny_id: Number(x.id), conta: CONTA, tipo, numero: String(x.numero ?? ""), serie: String(x.serie ?? ""),
+    chave: soDig(x.chaveAcesso), tiny_id: Number(x.id), conta: c.conta, tipo, numero: String(x.numero ?? ""), serie: String(x.serie ?? ""),
     dia: String(x.dataEmissao).slice(0, 10), situacao_tiny: String(x.situacao ?? ""), v_nf_lista: Number(x.valor) || 0, visto_em: new Date().toISOString(),
   }));
+  if (linhas.length) {
+    // a mesma nota pode estar nos dois Tinys: fica com a conta que a guardou primeiro
+    const { data: alheias, error: eA } = await c.db.from("fiscal_nfe").select("chave").in("chave", linhas.map((l) => l.chave)).neq("conta", c.conta);
+    if (eA) return { com_chave: 0, voltaram: 0, erro: eA.message as string | null };
+    const fora = new Set(((alheias ?? []) as any[]).map((d) => d.chave));
+    if (fora.size) for (let i = linhas.length - 1; i >= 0; i--) if (fora.has(linhas[i].chave)) linhas.splice(i, 1);
+  }
   if (!linhas.length) return { com_chave: 0, voltaram: 0, erro: null as string | null };
   const viraram = linhas.filter((l) => l.situacao_tiny === "3").map((l) => l.chave);
   let voltar: string[] = [];
@@ -104,7 +113,7 @@ async function listar(c: Ctx, tipo: string, de: string, ate: string, extra = "")
 async function listarDia(c: Ctx, tipo: string, dia: string) {
   const r = await listar(c, tipo, dia, dia);
   if (r.completo || r.foraDoPlano) {
-    await c.db.from("fiscal_nfe_dia").upsert({ conta: CONTA, tipo, dia, total_api: r.total, com_chave: r.comChave, listado_em: new Date().toISOString(), fora_do_plano: r.foraDoPlano, erro: r.foraDoPlano ? r.erro : null }, { onConflict: "conta,tipo,dia" });
+    await c.db.from("fiscal_nfe_dia").upsert({ conta: c.conta, tipo, dia, total_api: r.total, com_chave: r.comChave, listado_em: new Date().toISOString(), fora_do_plano: r.foraDoPlano, erro: r.foraDoPlano ? r.erro : null }, { onConflict: "conta,tipo,dia" });
   }
   return r;
 }
@@ -118,7 +127,7 @@ const n2 = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? Ma
 /** Baixa o XML das notas pendentes (mais novas primeiro), guarda o arquivo e os dados. */
 async function baixar(c: Ctx, max: number) {
   const { data: fila, error } = await c.db.from("fiscal_nfe").select("chave, tiny_id, dia, xml_tentativas")
-    .is("xml_em", null).lt("xml_tentativas", 4).order("dia", { ascending: false }).limit(max);
+    .eq("conta", c.conta).is("xml_em", null).lt("xml_tentativas", 4).order("dia", { ascending: false }).limit(max);
   if (error) return { baixados: 0, falhas: 0, erro: `banco: ${error.message}` };
   const notas: any[] = []; const itens: any[] = []; const falhas: { chave: string; tentativas: number; erro: string }[] = [];
   for (const f of (fila ?? []) as any[]) {
@@ -195,10 +204,12 @@ Deno.serve(async (req) => {
     }
     if (modulo !== "rodar") return json({ erro: "modulo desconhecido (status | rodar)" }, 400);
 
-    const token = await lerToken(db);
+    const conta = (url.searchParams.get("conta") || "ottz").toLowerCase();
+    if (!CONTAS.includes(conta)) return json({ erro: "conta desconhecida (ottz | svl)" }, 400);
+    const token = await lerToken(db, conta);
     if (!token) return json({ erro: "não consegui ler o token do Tiny" }, 503);
     const c: Ctx = {
-      db, token, inicio: Date.now(), orcamento: 40000, chamadas: 0, restante: null, parou: null,
+      db, conta, token, inicio: Date.now(), orcamento: 40000, chamadas: 0, restante: null, parou: null,
       folga: Math.max(5, Number(url.searchParams.get("folga") || 15)),
     };
     const max = Math.min(60, Math.max(1, Number(url.searchParams.get("max") || 30)));
@@ -209,7 +220,7 @@ Deno.serve(async (req) => {
 
     // 1) os 3 últimos dias, 1× a cada ~20 h
     const recentes = [0, -1, -2].map((n) => maisDias(hoje, n));
-    const { data: jaLidos } = await db.from("fiscal_nfe_dia").select("tipo, dia, listado_em").eq("conta", CONTA).in("dia", recentes).in("tipo", ["S", "E"]);
+    const { data: jaLidos } = await db.from("fiscal_nfe_dia").select("tipo, dia, listado_em").eq("conta", conta).in("dia", recentes).in("tipo", ["S", "E"]);
     const lidoEm = new Map(((jaLidos ?? []) as any[]).map((d) => [`${d.tipo}|${d.dia}`, Date.parse(d.listado_em)]));
     const relidos: string[] = [];
     for (const dia of recentes) for (const tipo of ["S", "E"]) {
@@ -221,7 +232,7 @@ Deno.serve(async (req) => {
     feito.dias_recentes = relidos;
 
     // 2) canceladas dos últimos 60 dias, 1×/dia (marcador: tipo 'C' no dia de hoje)
-    const { data: marc } = await db.from("fiscal_nfe_dia").select("dia").eq("conta", CONTA).eq("tipo", "C").eq("dia", hoje).maybeSingle();
+    const { data: marc } = await db.from("fiscal_nfe_dia").select("dia").eq("conta", conta).eq("tipo", "C").eq("dia", hoje).maybeSingle();
     if (!marc && tempoOk(c, 15000) && podeChamar(c)) {
       let ok = true; let voltaram = 0; let vistas = 0;
       for (const [de, ate] of [[maisDias(hoje, -30), hoje], [maisDias(hoje, -60), maisDias(hoje, -31)]]) for (const tipo of ["S", "E"]) {
@@ -229,15 +240,15 @@ Deno.serve(async (req) => {
         if (!r.completo) { ok = false; break; }
         voltaram += r.voltaram; vistas += r.comChave;
       }
-      if (ok) await db.from("fiscal_nfe_dia").upsert({ conta: CONTA, tipo: "C", dia: hoje, total_api: vistas, com_chave: voltaram, listado_em: new Date().toISOString() }, { onConflict: "conta,tipo,dia" });
+      if (ok) await db.from("fiscal_nfe_dia").upsert({ conta, tipo: "C", dia: hoje, total_api: vistas, com_chave: voltaram, listado_em: new Date().toISOString() }, { onConflict: "conta,tipo,dia" });
       feito.canceladas = { completo: ok, vistas, voltaram_para_a_fila: voltaram };
     }
 
     // 3) carga para trás: só lista dia antigo quando a fila de XML está curta
-    const { count: pendAntes } = await db.from("fiscal_nfe").select("chave", { count: "exact", head: true }).is("xml_em", null).lt("xml_tentativas", 4);
+    const { count: pendAntes } = await db.from("fiscal_nfe").select("chave", { count: "exact", head: true }).eq("conta", conta).is("xml_em", null).lt("xml_tentativas", 4);
     const listados: string[] = [];
     if ((pendAntes ?? 0) < max * 4 && listarDias > 0) {
-      const { data: dias } = await db.rpc("fiscal_nfe_dias_a_listar", { p_piso: piso, p_n: listarDias });
+      const { data: dias } = await db.rpc("fiscal_nfe_dias_a_listar", { p_piso: piso, p_n: listarDias, p_conta: conta });
       for (const d of (dias ?? []) as any[]) {
         if (!tempoOk(c, 14000) || !podeChamar(c)) break;
         const r = await listarDia(c, d.tipo, d.dia);
@@ -248,8 +259,8 @@ Deno.serve(async (req) => {
 
     // 4) XML das pendentes
     const b = await baixar(c, max);
-    const { count: pendentes } = await db.from("fiscal_nfe").select("chave", { count: "exact", head: true }).is("xml_em", null).lt("xml_tentativas", 4);
-    return json({ modulo, ...feito, xml: b, pendentes: pendentes ?? null, chamadas_tiny: c.chamadas, restante_no_minuto: c.restante, parou: c.parou, ms: Date.now() - c.inicio });
+    const { count: pendentes } = await db.from("fiscal_nfe").select("chave", { count: "exact", head: true }).eq("conta", conta).is("xml_em", null).lt("xml_tentativas", 4);
+    return json({ modulo, conta, ...feito, xml: b, pendentes: pendentes ?? null, chamadas_tiny: c.chamadas, restante_no_minuto: c.restante, parou: c.parou, ms: Date.now() - c.inicio });
   } catch (e) {
     return json({ erro: (e as Error).message, onde: String((e as Error).stack ?? "").split(/\n/).slice(1, 3).map((s) => s.trim()) }, 500);
   }
