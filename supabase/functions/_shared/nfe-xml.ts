@@ -54,7 +54,9 @@ export type DadosNfe = {
   dest: { doc: string; xNome: string; indIEDest: string; IE?: string; email?: string; ender: { xLgr: string; nro: string; xCpl?: string; xBairro: string; cMun: string; xMun: string; UF: string; CEP: string; fone?: string } };
   itens: ItemNfe[];
   modFrete: string; transporta?: { CNPJ?: string; xNome?: string } | null; vol?: { qVol?: number; esp?: string; pesoL?: number; pesoB?: number } | null;
-  pag: { tPag: string; vPag: number; xPag?: string; tpIntegra?: string }[];
+  pag: { tPag: string; vPag: number; xPag?: string; tpIntegra?: string; cnpjCred?: string; cAut?: string; cnpjReceb?: string }[];
+  /** local de entrega, quando é diferente do endereço do destinatário */
+  entrega?: { doc: string; xNome?: string; ender: DadosNfe["emit"]["ender"] } | null;
   intermed?: { CNPJ: string; idCadIntTran: string } | null;
   infCpl?: string; respTec?: { CNPJ: string; xContato: string; email: string; fone: string } | null;
 };
@@ -109,7 +111,7 @@ export function montarInfNFe(d: DadosNfe) {
     const prod = g("prod",
       t("cProd", i.cProd) + t("cEAN", ean) + t("xProd", homolog && k === 0 ? "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : i.xProd) + t("NCM", dig(i.NCM)) + t("CEST", dig(i.CEST)) + t("cBenef", i.cBenef) + t("CFOP", i.CFOP) +
       t("uCom", i.uCom || "UN") + t("qCom", nq(i.qCom)) + t("vUnCom", nq(i.vUnCom, 10)) + t("vProd", n2(i.vProd)) + t("cEANTrib", ean) + t("uTrib", i.uCom || "UN") + t("qTrib", nq(i.qCom)) + t("vUnTrib", nq(i.vUnCom, 10)) +
-      (i.vFrete ? t("vFrete", n2(i.vFrete)) : "") + (i.vDesc ? t("vDesc", n2(i.vDesc)) : "") + (i.vOutro ? t("vOutro", n2(i.vOutro)) : "") + t("indTot", "1") + t("xPed", i.xPed));
+      (i.vFrete ? t("vFrete", n2(i.vFrete)) : "") + (i.vDesc ? t("vDesc", n2(i.vDesc)) : "") + (i.vOutro ? t("vOutro", n2(i.vOutro)) : "") + t("indTot", "1") + t("xPed", String(i.xPed ?? "").slice(0, 15)));
     const ipi = i.ipi ? g("IPI", t("cEnq", i.ipi.cEnq) + g("IPITrib", t("CST", i.ipi.CST) + t("vBC", n2(i.ipi.vBC)) + t("pIPI", n4(i.ipi.pIPI)) + t("vIPI", n2(i.ipi.vIPI)))) : "";
     const b = i.ibscbs;
     const ibs = b ? g("IBSCBS", t("CST", b.CST) + t("cClassTrib", b.cClassTrib) + g("gIBSCBS", t("vBC", n2(b.vBC)) + g("gIBSUF", t("pIBSUF", n2(b.pIBSUF)) + t("vIBSUF", n2(b.vIBSUF))) +
@@ -133,13 +135,16 @@ export function montarInfNFe(d: DadosNfe) {
   const transp = g("transp", t("modFrete", d.modFrete) +
     (d.transporta ? g("transporta", t("CNPJ", dig(d.transporta.CNPJ)) + t("xNome", d.transporta.xNome)) : "") +
     (d.vol ? g("vol", t("qVol", d.vol.qVol) + t("esp", d.vol.esp) + (d.vol.pesoL ? t("pesoL", nq(d.vol.pesoL, 3)) : "") + (d.vol.pesoB ? t("pesoB", nq(d.vol.pesoB, 3)) : "")) : ""));
-  const pag = g("pag", d.pag.map((p) => g("detPag", t("tPag", p.tPag) + t("xPag", p.xPag) + t("vPag", n2(p.vPag)) + (p.tpIntegra ? g("card", t("tpIntegra", p.tpIntegra)) : ""))).join(""));
+  const pag = g("pag", d.pag.map((p) => g("detPag", t("tPag", p.tPag) + t("xPag", p.xPag) + t("vPag", n2(p.vPag)) + (p.tpIntegra ? g("card", t("tpIntegra", p.tpIntegra) + t("CNPJ", dig(p.cnpjCred)) + t("cAut", p.cAut) + t("CNPJReceb", dig(p.cnpjReceb))) : ""))).join(""));
   const interm = d.intermed ? g("infIntermed", t("CNPJ", dig(d.intermed.CNPJ)) + t("idCadIntTran", d.intermed.idCadIntTran)) : "";
   const adic = g("infAdic", t("infCpl", d.infCpl));
+  const en = d.entrega;
+  const entrega = en ? g("entrega", t(dig(en.doc).length === 14 ? "CNPJ" : "CPF", dig(en.doc)) + t("xNome", en.xNome) + t("xLgr", en.ender.xLgr) + t("nro", en.ender.nro || "S/N") + t("xCpl", en.ender.xCpl) +
+    t("xBairro", en.ender.xBairro) + t("cMun", en.ender.cMun) + t("xMun", en.ender.xMun) + t("UF", en.ender.UF) + t("CEP", dig(en.ender.CEP))) : "";
   const aut = (d.autXML ?? []).map((c) => g("autXML", t(dig(c).length === 14 ? "CNPJ" : "CPF", dig(c)))).join("");
   const compra = g("compra", t("xPed", d.xPed));
   const resp = d.respTec ? g("infRespTec", t("CNPJ", dig(d.respTec.CNPJ)) + t("xContato", d.respTec.xContato) + t("email", d.respTec.email) + t("fone", dig(d.respTec.fone))) : "";
-  const xml = `<infNFe xmlns="${NS}" Id="NFe${chave}" versao="4.00">${ide}${emit}${dest}${aut}${det}${total}${transp}${pag}${interm}${adic}${compra}${resp}</infNFe>`;
+  const xml = `<infNFe xmlns="${NS}" Id="NFe${chave}" versao="4.00">${ide}${emit}${dest}${entrega}${aut}${det}${total}${transp}${pag}${interm}${adic}${compra}${resp}</infNFe>`;
   return { chave, infNFe: xml, totais: tot };
 }
 

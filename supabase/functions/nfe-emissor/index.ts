@@ -210,6 +210,9 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const vNF = r2(itens.reduce((a, i) => a + i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0), 0));
   if (Math.abs(vNF - Number(p.valorTotalPedido ?? vNF)) > 0.01) avisos.push(`total da nota ${vNF} difere do total do pedido ${p.valorTotalPedido}`);
   const pg = (p.pagamentosIntegrados ?? []) as any[];
+  const chaveEnd = (x: any) => semAcento([x?.endereco, x?.numero, x?.complemento, x?.bairro, String(x?.cep ?? "").replace(/\D/g, "")].join("|")).toLowerCase();
+  const entregaDif = !!ent && (chaveEnd(ent) !== chaveEnd(end) || String(ent.cpfCnpj).replace(/\D/g, "") !== doc);
+  const cMunEnt = entregaDif ? await cMunDoCep(String(ent.cep ?? ""), String(ent.municipio ?? ""), String(ent.uf ?? "").toUpperCase()) : "";
   const agora = dhBrasilia();
   const dados: DadosNfe = {
     ambiente: 2, cUF: "35", cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: op?.natureza ?? "Venda de Mercadoria", serie: em.serie, numero, dhEmi: agora, dhSaiEnt: agora,
@@ -218,8 +221,13 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     emit: { CNPJ: eFull.cnpj, xNome: eFull.razao_social, xFant: eFull.fantasia ?? undefined, IE: eFull.ie, CRT: String(eFull.crt), ender: ee },
     dest: { doc, xNome: semAcento(cli.nome), indIEDest: indIE, IE: ie || undefined, email: cli.emailNfe || cli.email || undefined,
       ender: { xLgr: semAcento(end.endereco), nro: semAcento(end.numero) || "S/N", xCpl: semAcento(end.complemento) || undefined, xBairro: semAcento(end.bairro), cMun, xMun: semAcento(end.municipio), UF: uf, CEP: String(end.cep ?? ""), fone: cli.celular || cli.telefone || undefined } },
-    itens, modFrete: "0", vol: pesoL || pesoB ? { pesoL, pesoB } : null,
-    pag: pg.length ? pg.map((x) => ({ tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })) : [{ tPag: "99", xPag: "Outros", vPag: vNF }],
+    itens, modFrete: "0", vol: { qVol: itens.reduce((a, i) => a + i.qCom, 0), pesoL: pesoL || undefined, pesoB: pesoB || undefined },
+    // pagamento intermediado (o marketplace recebe): com o CNPJ de quem intermediou, é pagamento integrado (tpIntegra 1)
+    pag: pg.length ? pg.map((x) => x.cnpjIntermediador
+      ? { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
+      : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" }) : [{ tPag: "99", xPag: "Outros", vPag: vNF }],
+    entrega: entregaDif ? { doc: String(ent.cpfCnpj), xNome: semAcento(ent.nomeDestinatario) || undefined,
+      ender: { xLgr: semAcento(ent.endereco), nro: semAcento(ent.numero) || "S/N", xCpl: semAcento(ent.complemento) || undefined, xBairro: semAcento(ent.bairro), cMun: cMunEnt, xMun: semAcento(ent.municipio), UF: String(ent.uf).toUpperCase(), CEP: String(ent.cep ?? "") } } : null,
     infCpl: `Ref. ao pedido numero ${p.ecommerce?.numeroPedidoEcommerce ?? ""}<br />N Pedido: ${p.numeroPedido}`, respTec: null,
   };
   if (ent && String(ent.cpfCnpj).replace(/\D/g, "") !== doc) avisos.push("o CPF/CNPJ da entrega é diferente do cliente");
@@ -371,7 +379,7 @@ Deno.serve(async (req) => {
           const esperado = /^(ide\/(cNF|serie|nNF|dhEmi|dhSaiEnt|cDV|tpAmb|verProc)|dest\/xNome|infRespTec\/.*)$/;
           for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
             if (esperado.test(k) || JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
-            dif[k] = /^dest\//.test(k) ? { tiny: a[k] ? "***" : null, nosso: b[k] ? "***" : null, iguais_sem_caixa: JSON.stringify(a[k] ?? "").toLowerCase() === JSON.stringify(b[k] ?? "").toLowerCase() } : { tiny: a[k] ?? null, nosso: b[k] ?? null };
+            dif[k] = /^(dest|entrega)\//.test(k) ? { tiny: a[k] ? "***" + String(a[k]).length : null, nosso: b[k] ? "***" + String(b[k]).length : null, iguais_sem_caixa: JSON.stringify(a[k] ?? "").toLowerCase() === JSON.stringify(b[k] ?? "").toLowerCase() } : { tiny: a[k] ?? null, nosso: b[k] ?? null };
           }
         } else dif = { aviso: "o XML da nota do Tiny ainda não está no espelho" };
       }
