@@ -30,6 +30,10 @@ const PROIBIDO: [RegExp, string][] = [
 // "nao prometa reembolso" pode; "prometa reembolso" nao
 const PROMESSA = /(?<!\b(?:n[aã]o|nunca|sem|jamais)\s(?:\S+\s){0,2})\b(promet\w+|garant\w+|ofere[cç]\w+|dê|conced\w+|liber\w+|autoriz\w+|aprove|confirme)\s+(?:\S+\s+){0,3}(reembolsos?|descontos?|cupom|cupons|brindes?|reenvios?|estornos?)/iu;
 
+/** O modelo as vezes copia a falta de acento das instrucoes. Estas palavras SEMPRE levam acento. */
+export const faltaAcento = (t: string) =>
+  /(?<![\p{L}\p{N}])(nao|voce|voces|ja|ate|entao|tambem|sao|estao|sera|duvidas?|anuncios?|regiao|proxim[oa]s?|codigo|numero|preco|possivel|informacao|informacoes|devolucao|solicitacao|preocupacao|situacao|avaliacao|opcao|opcoes|previsao)(?![\p{L}\p{N}])/iu.test(String(t || ""));
+
 /** Devolve o motivo para barrar a licao, ou null se ela pode ser usada. */
 export function checarLicao(quando: string, orientacao: string): string | null {
   const q = (quando || "").trim(), o = (orientacao || "").trim();

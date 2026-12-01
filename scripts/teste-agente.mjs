@@ -2,7 +2,7 @@
 globalThis.Deno = { env: { get: (k) => (k === "ANTHROPIC_API_KEY" ? "teste" : undefined) } };
 console.error = () => {};
 const { rodarAgente, registrarCorrecao, aprender } = await import("../supabase/functions/_shared/atendimento-agente.ts");
-const { checarLicao, foiCorrigida, orientacoesDaEquipe } = await import("../supabase/functions/_shared/atendimento-regras.ts");
+const { checarLicao, faltaAcento, foiCorrigida, orientacoesDaEquipe } = await import("../supabase/functions/_shared/atendimento-regras.ts");
 let ruins = 0;
 const ok = (nome, v, esp) => { const a = JSON.stringify(v), b = JSON.stringify(esp); if (a !== b) { ruins++; console.log("FALHOU:", nome, a, "esperado", b); } };
 
@@ -62,6 +62,15 @@ for (const [nome, r0] of [["recusa", { stop_reason: "refusal", content: [] }], [
   const c = claude([r0]); const r = await rodar(c.A); ok(`erro tratado: ${nome}`, !!r.erro && !r.out, true); }
 { const c = claude([usar(["ver", { codigo: "1" }]), new Error("529")]); const r = await rodar(c.A);
   ok("falhou depois de consultar: a reserva recebe a consulta", [!!r.erro, r.consultas.length], [true, 1]); }
+
+for (const t of ["Entendo sua preocupacao", "Voce recebe hoje", "Seu pedido ja saiu.", "Até hoje nao chegou"]) ok(`sem acento: ${t}`, faltaAcento(t), true);
+for (const t of ["Você já recebeu? Não se preocupe!", "Seu pedido está a caminho :)", "Enviamos até hoje, 01/12.", "Imagina, qualquer dúvida só nos chamar! :)", ""]) ok(`com acento: ${t}`, faltaAcento(t), false);
+{ const c = claude([fim({ resposta: "Voce recebe hoje" }), fim({ resposta: "Você recebe hoje" })]);
+  const r = await rodar(c.A); ok("pede de novo com acento, sem consultar", [r.out.resposta, c.pedidos[1].tool_choice.type, c.pedidos[1].messages.length], ["Você recebe hoje", "none", 3]); }
+{ const c = claude([fim({ resposta: "Voce recebe hoje" })]); const r = await rodar(c.A); ok("só pede uma vez", [r.out.resposta, c.pedidos.length], ["Voce recebe hoje", 2]); }
+{ const c = claude([fim({ resposta: "Voce recebe hoje" }), new Error("529")]); const r = await rodar(c.A); ok("a correção falhou: vale a primeira versão", [r.out?.resposta, r.erro], ["Voce recebe hoje", undefined]); }
+{ const c = claude([usar(["ver", { codigo: "1" }]), usar(["ver", { codigo: "2" }]), usar(["ver", { codigo: "3" }]), fim({ resposta: "nao" }), fim({ resposta: "não" })]);
+  const r = await rodar(c.A); ok("corrige acento mesmo depois de 3 consultas", [r.out.resposta, c.pedidos.length], ["não", 5]); }
 
 // ---- a correção entra na fila?
 async function correcao(linhas, sugestao, enviado) {
