@@ -24,7 +24,7 @@ import {
 // mín–máx deixam escolher o preço, e isso é feito no diálogo de aplicar, item a item.
 // ============================================================================
 
-async function chamarML(qs: string, escrita = false): Promise<any> {
+export async function chamarML(qs: string, escrita = false): Promise<any> {
   let bearer = EXTERNAL_PUBLISHABLE_KEY;
   if (escrita) {
     const { data } = await supabaseExternal.auth.getSession();

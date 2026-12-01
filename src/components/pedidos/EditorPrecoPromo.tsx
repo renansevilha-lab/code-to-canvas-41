@@ -69,7 +69,7 @@ export function EditorPrecoPromo({ pedido }: { pedido: PedidoBase }) {
               )}
               <p className="text-[11.5px] text-muted-foreground">
                 Nas campanhas em que o Mercado Livre deixa escolher, o desconto muda na hora (com confirmação e a margem recalculada). Nas promoções de preço fixo do
-                Mercado Livre só dá para entrar ou sair. O preço cheio do anúncio não muda por aqui.
+                Mercado Livre só dá para entrar ou sair. Para mudar o preço cheio, use &quot;Alterar preço&quot; (o anúncio precisa estar fora de promoção).
               </p>
               {atual && <PrecoPromoML key={atual} sku={atual} />}
             </div>

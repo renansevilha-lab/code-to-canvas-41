@@ -8,15 +8,16 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, CirclePlus, ExternalLink, Loader2, Percent, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, CirclePlus, ExternalLink, Loader2, Pencil, Percent, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { usePerfil } from "@/hooks/usePerfil";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL } from "@/lib/format";
+import { AlterarPrecoML } from "@/components/pedidos/AlterarPrecoML";
 import {
-  COLS_ITEM_ML, DialogoAcaoML, descDe, escolheDesconto, pctTxtDe, podeMudarDesconto, tipoDe,
+  COLS_ITEM_ML, DialogoAcaoML, chamarML, descDe, escolheDesconto, pctTxtDe, podeMudarDesconto, tipoDe,
   type Item, type TipoAcao,
 } from "@/components/promocoes/MercadoLivrePromo";
 
@@ -37,7 +38,10 @@ function Mc({ v, pct }: { v: number | null; pct: number | null }) {
 
 export function PrecoPromoML({ sku }: { sku: string }) {
   const qc = useQueryClient();
-  const quem = usePerfil().perfil?.nome ?? null;
+  const { perfil } = usePerfil();
+  const quem = perfil?.nome ?? null;
+  const podePreco = !!perfil?.modulos?.some((m) => m === "todos" || m === "ads");
+  const [precoDe, setPrecoDe] = useState<{ mlb: string; titulo: string } | null>(null);
   const [acao, setAcao] = useState<{ item: Item; tipo: TipoAcao } | null>(null);
   const [abertos, setAbertos] = useState<Set<string>>(new Set());
   const chave = ["pedido-preco-ml", sku];
@@ -77,6 +81,19 @@ export function PrecoPromoML({ sku }: { sku: string }) {
     );
   }
 
+  if (precoDe) {
+    return (
+      <AlterarPrecoML key={precoDe.mlb} mlb={precoDe.mlb} titulo={precoDe.titulo} sku={sku} onFechar={() => setPrecoDe(null)}
+        onAlterado={() => {
+          // as promoções do preço antigo saíram do sistema: pede as novas ao Mercado Livre e relê a janela
+          void chamarML(`modulo=item&mlb=${precoDe.mlb}`, true).catch(() => null).finally(() => {
+            void qc.invalidateQueries({ queryKey: chave });
+            void qc.invalidateQueries({ queryKey: ["promocoes-ml"] });
+          });
+        }} />
+    );
+  }
+
   const mlbs = [...new Set([...anuncios.map((a) => a.mlb), ...itens.map((i) => i.mlb)])];
   if (!mlbs.length) {
     return (
@@ -95,14 +112,15 @@ export function PrecoPromoML({ sku }: { sku: string }) {
         const dentro = doMlb.filter((i) => i.status === "started");
         const cand = doMlb.filter((i) => i.status !== "started").sort((a, z) => n(z.mc_promo) - n(a.mc_promo));
         const ref = doMlb[0] ?? null;
-        const cheio = n(ref?.original_price ?? an?.preco_original ?? an?.preco);
+        // fora de promoção vale o preço do anúncio (atualizado na hora por "Alterar preço")
+        const cheio = n(dentro.length === 0 ? an?.preco_original ?? an?.preco ?? ref?.original_price : ref?.original_price ?? an?.preco_original ?? an?.preco);
         const aberto = abertos.has(mlb);
         const full = (an?.logistic_type ?? ref?.logistic_type) === "fulfillment";
         return (
           <div key={mlb} className="rounded-lg border bg-card">
-            <div className="flex items-center gap-3 p-3 border-b">
+            <div className="flex flex-wrap items-center gap-3 p-3 border-b">
               {(an?.foto ?? ref?.foto) ? <img src={(an?.foto ?? ref?.foto)!} alt="" className="h-11 w-11 rounded-md object-cover border" /> : <div className="h-11 w-11 rounded-md bg-muted" />}
-              <div className="min-w-0 flex-1">
+              <div className="min-w-[180px] flex-1">
                 <div className="text-sm font-medium truncate">{an?.titulo ?? ref?.titulo ?? mlb}</div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground font-mono">
                   <span>{mlb}</span><span>SKU {sku}</span>
@@ -115,6 +133,11 @@ export function PrecoPromoML({ sku }: { sku: string }) {
                 <div className="text-[11px] text-muted-foreground">preço cheio</div>
                 <div className="text-sm font-semibold tabular-nums">{cheio ? formatBRL(cheio) : "—"}</div>
               </div>
+              {podePreco && (
+                <Button size="sm" variant="outline" className="h-8 gap-1.5 shrink-0" onClick={() => setPrecoDe({ mlb, titulo: an?.titulo ?? ref?.titulo ?? mlb })}>
+                  <Pencil className="h-3.5 w-3.5" />Alterar preço
+                </Button>
+              )}
               {(an?.permalink ?? ref?.permalink) && (
                 <a href={(an?.permalink ?? ref?.permalink)!} target="_blank" rel="noopener noreferrer" title="Abrir o anúncio no Mercado Livre" className="text-muted-foreground hover:text-foreground"><ExternalLink className="h-4 w-4" /></a>
               )}
