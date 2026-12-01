@@ -10,6 +10,8 @@ export const esc = (v: unknown) => String(v ?? "").replace(/[\r\n\t]+/g, " ").re
   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 /** tag com valor; valor nulo/vazio = tag omitida */
 const t = (nome: string, v: unknown) => (v === null || v === undefined || v === "" ? "" : `<${nome}>${esc(v)}</${nome}>`);
+/** corta o texto no tamanho máximo do campo no layout da NF-e */
+const c = (v: unknown, max: number) => (v === null || v === undefined ? v : String(v).trim().slice(0, max).trim());
 const g = (nome: string, dentro: string) => (dentro ? `<${nome}>${dentro}</${nome}>` : "");
 const n2 = (v: unknown) => (Math.round(Number(v ?? 0) * 100) / 100).toFixed(2);
 const n4 = (v: unknown) => Number(v ?? 0).toFixed(4);
@@ -62,7 +64,7 @@ export type DadosNfe = {
 };
 
 const ender = (nome: string, e: DadosNfe["emit"]["ender"]) => g(nome,
-  t("xLgr", e.xLgr) + t("nro", e.nro || "S/N") + t("xCpl", e.xCpl) + t("xBairro", e.xBairro) + t("cMun", e.cMun) + t("xMun", e.xMun) + t("UF", e.UF) +
+  t("xLgr", c(e.xLgr, 60)) + t("nro", c(e.nro || "S/N", 60)) + t("xCpl", c(e.xCpl, 60)) + t("xBairro", c(e.xBairro, 60)) + t("cMun", e.cMun) + t("xMun", c(e.xMun, 60)) + t("UF", e.UF) +
   t("CEP", dig(e.CEP)) + t("cPais", "1058") + t("xPais", "Brasil") + t("fone", dig(e.fone)));
 
 function icms(i: ItemNfe) {
@@ -104,12 +106,12 @@ export function montarInfNFe(d: DadosNfe) {
   const emit = g("emit", t("CNPJ", dig(d.emit.CNPJ)) + t("xNome", d.emit.xNome) + t("xFant", d.emit.xFant) + ender("enderEmit", d.emit.ender) + t("IE", dig(d.emit.IE)) + t("CRT", d.emit.CRT));
   const doc = dig(d.dest.doc);
   const dest = g("dest", t(doc.length === 14 ? "CNPJ" : "CPF", doc) +
-    t("xNome", homolog ? "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : d.dest.xNome) + ender("enderDest", d.dest.ender) +
+    t("xNome", homolog ? "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : c(d.dest.xNome, 60)) + ender("enderDest", d.dest.ender) +
     t("indIEDest", d.dest.indIEDest) + t("IE", d.dest.indIEDest === "1" ? dig(d.dest.IE) : "") + t("email", d.dest.email));
   const det = d.itens.map((i, k) => {
     const ean = dig(i.cEAN) || "SEM GTIN";
     const prod = g("prod",
-      t("cProd", i.cProd) + t("cEAN", ean) + t("xProd", homolog && k === 0 ? "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : i.xProd) + t("NCM", dig(i.NCM)) + t("CEST", dig(i.CEST)) + t("cBenef", i.cBenef) + t("CFOP", i.CFOP) +
+      t("cProd", c(i.cProd, 60)) + t("cEAN", ean) + t("xProd", homolog && k === 0 ? "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : c(i.xProd, 120)) + t("NCM", dig(i.NCM)) + t("CEST", dig(i.CEST)) + t("cBenef", i.cBenef) + t("CFOP", i.CFOP) +
       t("uCom", i.uCom || "UN") + t("qCom", nq(i.qCom)) + t("vUnCom", nq(i.vUnCom, 10)) + t("vProd", n2(i.vProd)) + t("cEANTrib", ean) + t("uTrib", i.uCom || "UN") + t("qTrib", nq(i.qCom)) + t("vUnTrib", nq(i.vUnCom, 10)) +
       (i.vFrete ? t("vFrete", n2(i.vFrete)) : "") + (i.vDesc ? t("vDesc", n2(i.vDesc)) : "") + (i.vOutro ? t("vOutro", n2(i.vOutro)) : "") + t("indTot", "1") + t("xPed", String(i.xPed ?? "").slice(0, 15)));
     const ipi = i.ipi ? g("IPI", t("cEnq", i.ipi.cEnq) + g("IPITrib", t("CST", i.ipi.CST) + t("vBC", n2(i.ipi.vBC)) + t("pIPI", n4(i.ipi.pIPI)) + t("vIPI", n2(i.ipi.vIPI)))) : "";
@@ -137,10 +139,10 @@ export function montarInfNFe(d: DadosNfe) {
     (d.vol ? g("vol", t("qVol", d.vol.qVol) + t("esp", d.vol.esp) + (d.vol.pesoL ? t("pesoL", nq(d.vol.pesoL, 3)) : "") + (d.vol.pesoB ? t("pesoB", nq(d.vol.pesoB, 3)) : "")) : ""));
   const pag = g("pag", d.pag.map((p) => g("detPag", t("tPag", p.tPag) + t("xPag", p.xPag) + t("vPag", n2(p.vPag)) + (p.tpIntegra ? g("card", t("tpIntegra", p.tpIntegra) + t("CNPJ", dig(p.cnpjCred)) + t("cAut", p.cAut) + t("CNPJReceb", dig(p.cnpjReceb))) : ""))).join(""));
   const interm = d.intermed ? g("infIntermed", t("CNPJ", dig(d.intermed.CNPJ)) + t("idCadIntTran", d.intermed.idCadIntTran)) : "";
-  const adic = g("infAdic", t("infCpl", d.infCpl));
+  const adic = g("infAdic", t("infCpl", c(d.infCpl, 5000)));
   const en = d.entrega;
-  const entrega = en ? g("entrega", t(dig(en.doc).length === 14 ? "CNPJ" : "CPF", dig(en.doc)) + t("xNome", en.xNome) + t("xLgr", en.ender.xLgr) + t("nro", en.ender.nro || "S/N") + t("xCpl", en.ender.xCpl) +
-    t("xBairro", en.ender.xBairro) + t("cMun", en.ender.cMun) + t("xMun", en.ender.xMun) + t("UF", en.ender.UF) + t("CEP", dig(en.ender.CEP))) : "";
+  const entrega = en ? g("entrega", t(dig(en.doc).length === 14 ? "CNPJ" : "CPF", dig(en.doc)) + t("xNome", c(en.xNome, 60)) + t("xLgr", c(en.ender.xLgr, 60)) + t("nro", c(en.ender.nro || "S/N", 60)) + t("xCpl", c(en.ender.xCpl, 60)) +
+    t("xBairro", c(en.ender.xBairro, 60)) + t("cMun", en.ender.cMun) + t("xMun", c(en.ender.xMun, 60)) + t("UF", en.ender.UF) + t("CEP", dig(en.ender.CEP))) : "";
   const aut = (d.autXML ?? []).map((c) => g("autXML", t(dig(c).length === 14 ? "CNPJ" : "CPF", dig(c)))).join("");
   const compra = g("compra", t("xPed", d.xPed));
   const resp = d.respTec ? g("infRespTec", t("CNPJ", dig(d.respTec.CNPJ)) + t("xContato", d.respTec.xContato) + t("email", d.respTec.email) + t("fone", dig(d.respTec.fone))) : "";

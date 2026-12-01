@@ -221,9 +221,11 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     emit: { CNPJ: eFull.cnpj, xNome: eFull.razao_social, xFant: eFull.fantasia ?? undefined, IE: eFull.ie, CRT: String(eFull.crt), ender: ee },
     dest: { doc, xNome: semAcento(cli.nome), indIEDest: indIE, IE: ie || undefined, email: cli.emailNfe || cli.email || undefined,
       ender: { xLgr: semAcento(end.endereco), nro: semAcento(end.numero) || "S/N", xCpl: semAcento(end.complemento) || undefined, xBairro: semAcento(end.bairro), cMun, xMun: semAcento(end.municipio), UF: uf, CEP: String(end.cep ?? ""), fone: cli.celular || cli.telefone || undefined } },
-    itens, modFrete: "0", vol: { qVol: itens.reduce((a, i) => a + i.qCom, 0), pesoL: pesoL || undefined, pesoB: pesoB || undefined },
+    itens, modFrete: "0", vol: pesoL || pesoB ? { pesoL, pesoB } : null,
     // pagamento intermediado (o marketplace recebe): com o CNPJ de quem intermediou, é pagamento integrado (tpIntegra 1)
-    pag: pg.length ? pg.map((x) => x.cnpjIntermediador
+    // regra do Tiny: pagamento que não fecha com o total da nota vai como "sem pagamento" (90); integrado só com código de autorização
+    pag: pg.length && Math.abs(pg.reduce((a, x) => a + Number(x.valor ?? 0), 0) - vNF) > 0.005 ? [{ tPag: "90", vPag: 0 }]
+      : pg.length ? pg.map((x) => x.cnpjIntermediador && x.codigoAutorizacao
       ? { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
       : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" }) : [{ tPag: "99", xPag: "Outros", vPag: vNF }],
     entrega: entregaDif ? { doc: String(ent.cpfCnpj), xNome: semAcento(ent.nomeDestinatario) || undefined,
