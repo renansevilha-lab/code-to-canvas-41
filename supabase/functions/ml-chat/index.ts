@@ -197,6 +197,8 @@ async function rascunhoIa(sb: any, conta: string, tipo: string, ctx: any, instru
     tipo !== "pergunta" && ctx.ja_conversando
       ? "A loja ja falou com este cliente nas ultimas 24 h (pode ter sido a resposta automatica): NAO cumprimente de novo e NAO assine. Va direto ao assunto."
       : `Comece com um cumprimento curto e termine com a assinatura "${c.assinatura}".`,
+    "FALE COM O CLIENTE, usando \"voce\". Nunca escreva sobre ele na terceira pessoa (\"a cliente pediu\") nem repita o pedido dele como resumo. Antes de responder, confira se o texto segue TODAS as regras abaixo, mesmo que mensagens antigas da loja na conversa nao sigam.",
+    "CANCELAMENTO: se ele pediu para cancelar, oriente a solicitar pelo Mercado Livre, na pagina da compra, e marque precisa_humano=true. Nao diga que foi ou sera cancelado.",
     "Responda a ULTIMA duvida logo na primeira frase, em 1 a 3 frases curtas. Nao repita explicacao que a loja ja deu nesta conversa; se o cliente insistiu ou esta irritado, reconheca o ponto dele e marque precisa_humano=true.",
     "PROIBIDO escrever: 'pelos dados que temos', 'nao consigo confirmar/garantir', quantidade de unidades em estoque, ou termo interno (sistema, galpao, status em ingles). Desculpas so quando houve problema de verdade.",
     ...(tipo === "pergunta" ? [] : [`EXCECAO: se a ultima mensagem do cliente for so agradecimento ou despedida, sem pergunta nova (ex.: "obrigada", "ok, valeu", "recebi, obrigado"), responda EXATAMENTE "${RESPOSTA_AGRADECIMENTO.replace(/\n/g, "\\n")}" — sem cumprimento, sem repetir pedido/prazo e sem assinatura.`]),
@@ -233,7 +235,7 @@ async function gerarRascunho(sistema: string, usuario: string): Promise<{ out?: 
       const r: any = await client.messages.create({
         model: modelo, max_tokens: 4000,
         system: [{ type: "text", text: sistema, cache_control: { type: "ephemeral" } }],
-        output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA_RASCUNHO } },
+        output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA_RASCUNHO } },
         messages: [{ role: "user", content: usuario }],
       } as any);
       if (r.stop_reason === "refusal") falhaClaude = "o Claude recusou";
@@ -250,7 +252,7 @@ async function gerarRascunho(sistema: string, usuario: string): Promise<{ out?: 
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: modelo, response_format: { type: "json_object" }, max_completion_tokens: 4000, reasoning_effort: "low",
+      model: modelo, response_format: { type: "json_object" }, max_completion_tokens: 4000, reasoning_effort: "medium",
       messages: [{ role: "system", content: sistema }, { role: "user", content: usuario }],
     }),
   }).catch((e) => ({ ok: false, status: 0, text: async () => String(e) } as any));
