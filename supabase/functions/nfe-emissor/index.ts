@@ -124,6 +124,31 @@ async function soapBanco(e: Emitente, url: string, servico: string, metodo: stri
   if (!data?.ok && data?.erro) throw new Error(data.erro);
   return { http: data.http as number, texto: String(data.texto ?? "") };
 }
+// ---------- Tiny (só leitura) ----------
+const TINY = "https://api.tiny.com.br/public-api/v3";
+async function tinyGet(conta: string, caminho: string) {
+  const { data } = await admin().from("oauth_tokens_tiny").select("access_token").eq("conta", conta).limit(1).maybeSingle();
+  if (!data?.access_token) throw new Error("token do Tiny não encontrado");
+  for (let i = 0; ; i++) {
+    const r = await fetch(TINY + caminho, { headers: { Authorization: "Bearer " + data.access_token }, signal: AbortSignal.timeout(15000) });
+    if (r.status === 429 && i < 2) { await new Promise((ok) => setTimeout(ok, 2500 * (i + 1))); continue; }
+    return { http: r.status, corpo: await r.json().catch(() => null) };
+  }
+}
+const SENSIVEL = /nome|cpf|cnpj|email|fone|celular|endereco|numero|complemento|bairro|cep|rg|inscricao/i;
+function mascarar(v: any, dentro = false): any {
+  if (Array.isArray(v)) return v.map((x) => mascarar(x, dentro));
+  if (v && typeof v === "object") {
+    const o: any = {};
+    for (const k of Object.keys(v)) {
+      const d = dentro || /cliente|entrega|contato|destinat/i.test(k);
+      const x = v[k];
+      o[k] = x && typeof x === "object" ? mascarar(x, d) : d && SENSIVEL.test(k) && x !== null && x !== "" ? `***(${String(x).length})` : x;
+    }
+    return o;
+  }
+  return v;
+}
 const tag = (xml: string, t: string) => (new RegExp(`<${t}[^>]*>([^<]*)</${t}>`).exec(xml) ?? [])[1] ?? null;
 
 // ---------- ensaio: refaz uma nota real do Tiny pelo nosso montador, na série e no ambiente de testes ----------
@@ -244,6 +269,14 @@ Deno.serve(async (req) => {
         : await soapBanco(em, SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF", corpo);
       return json({ ok: r.http === 200, ambiente: amb, http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), dhRecbto: tag(r.texto, "dhRecbto"), tMed: tag(r.texto, "tMed"), cru: r.http === 200 ? undefined : r.texto.slice(0, 600) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "teste-tiny") {
+    // sonda de leitura do Tiny (pedido, produto): dados do cliente saem mascarados
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    const caminho = u.searchParams.get("caminho") ?? "";
+    if (!/^\/(pedidos|produtos|notas)\/\d+$/.test(caminho)) return json({ erro: "caminho não permitido" }, 400);
+    const r = await tinyGet(u.searchParams.get("conta") === "svl" ? "svl" : "ottz", caminho);
+    return json({ http: r.http, corpo: mascarar(r.corpo) });
   }
   if (modulo === "teste-refazer") {
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
