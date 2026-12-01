@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v14.2 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -274,6 +274,8 @@ function situacaoDoEnvio(x: any, agoraMs = Date.now()): string | null {
 // o que a IA recebe de cada pedido: sem campo interno nem foto, datas em Brasilia
 function pedidoParaIa(x: any) {
   const { situacao_no_galpao: _g, criado: _c, itens_det, enviar_ate, ...resto } = x;
+  // reembolso sem devolucao ja aprovado: o rastreio antigo so confunde ("nova tentativa de entrega")
+  if (x.devolucao?.status === "ACCEPTED" && x.devolucao?.solucao === "so reembolso") { resto.rastreio = null; resto.rastreio_eventos = []; }
   return datasBrt({
     ...resto, situacao_do_envio: situacaoDoEnvio(x),
     prazo_para_a_loja_enviar: enviar_ate ? String(enviar_ate).split("-").reverse().join("/") : null,
