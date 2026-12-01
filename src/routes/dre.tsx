@@ -1016,15 +1016,30 @@ function DrillAcelera({ itens }: { itens: AceleraRow[] }) {
 }
 
 // Componentes que somam as "Deduções Marketplace", com a explicação de cada um.
-// A soma (comissão + taxa serviço + frete + afiliados − ajuste + outras) = total_deducao,
+// A soma (comissão + taxa serviço + frete + afiliados + diferença no repasse) = total_deducao,
 // que por sua vez fecha com a linha do DRE (view_dre_deducoes_marketplace).
-const DEDUCAO_LEGENDA: { key: keyof DeducaoMktRow; label: string; hint: string; credito?: boolean }[] = [
-  { key: "comissao", label: "Comissão", hint: "Comissão do marketplace sobre a venda." },
-  { key: "taxa_servico", label: "Taxa de serviço", hint: "Taxa de programa/serviço (ex.: Programa de Frete Grátis da Shopee)." },
-  { key: "frete_vendedor", label: "Frete vendedor", hint: "Frete pago pelo vendedor (ocorre no Mercado Livre; na Shopee costuma ser zero)." },
-  { key: "afiliados", label: "Afiliados", hint: "Comissão do programa de afiliados/creators." },
-  { key: "ajuste_comercial", label: "Ajuste comercial", hint: "Crédito/reembolso do marketplace — reduz a dedução (entra como −).", credito: true },
-  { key: "outras_escrow", label: "Outras (escrow)", hint: "Diferença entre o repasse real e as taxas acima: cashback em moedas, vouchers e ajustes de escrow." },
+// "Diferença no repasse" = outras_escrow − ajuste_comercial: na view, o ajuste entra como crédito
+// e o "outras" (a sobra da conta) o soma de volta. Separados, os dois só confundiam.
+const diferencaRepasse = (r: DeducaoMktRow) =>
+  Math.round((Number(r.outras_escrow ?? 0) - Number(r.ajuste_comercial ?? 0)) * 100) / 100;
+
+const DEDUCAO_LEGENDA: { key: string; label: string; hint: string; valor: (r: DeducaoMktRow) => number }[] = [
+  { key: "comissao", label: "Comissão", hint: "Comissão do marketplace sobre a venda.", valor: (r) => Number(r.comissao ?? 0) },
+  { key: "taxa_servico", label: "Taxa de serviço", hint: "Taxa de programa/serviço (ex.: Programa de Frete Grátis da Shopee).", valor: (r) => Number(r.taxa_servico ?? 0) },
+  { key: "frete_vendedor", label: "Frete vendedor", hint: "Frete pago pelo vendedor (ocorre no Mercado Livre; na Shopee costuma ser zero).", valor: (r) => Number(r.frete_vendedor ?? 0) },
+  { key: "afiliados", label: "Afiliados", hint: "Comissão do programa de afiliados/creators.", valor: (r) => Number(r.afiliados ?? 0) },
+  {
+    key: "diferenca_repasse",
+    label: "Diferença no repasse",
+    hint:
+      "O que falta para as colunas ao lado baterem com o repasse usado no DRE. Não é uma taxa: negativo reduz a dedução (a nosso favor) e positivo aumenta. " +
+      "Shopee: quase sempre pedidos com repasse calculado sobre um valor maior que a venda registrada, como em promoções da plataforma (cupons da Shopee, moedas e desconto no Pix não mudam o repasse). " +
+      "Mercado Livre: principalmente Flex (transportadora menos o crédito de frete) e pedidos sem margem calculada. " +
+      "TikTok: taxas estimadas de pedidos que ainda não têm o detalhe das taxas. " +
+      "Amazon: pequenas diferenças em poucos pedidos. " +
+      "Nos outros canais, pedidos sem margem calculada também entram aqui.",
+    valor: diferencaRepasse,
+  },
 ];
 
 function DrillDeducoes({ itens }: { itens: DeducaoMktRow[] }) {
@@ -1039,7 +1054,7 @@ function DrillDeducoes({ itens }: { itens: DeducaoMktRow[] }) {
             <tr>
               <th className="text-left font-medium py-1 pr-2">Canal</th>
               {DEDUCAO_LEGENDA.map((c) => (
-                <th key={String(c.key)} className="text-right font-medium py-1 px-1.5 whitespace-nowrap">
+                <th key={c.key} className="text-right font-medium py-1 px-1.5 whitespace-nowrap">
                   {c.label}
                 </th>
               ))}
@@ -1051,13 +1066,13 @@ function DrillDeducoes({ itens }: { itens: DeducaoMktRow[] }) {
               <tr key={r.canal} className="border-t border-border/50">
                 <td className="py-1 pr-2 font-medium whitespace-nowrap">{r.canal}</td>
                 {DEDUCAO_LEGENDA.map((c) => {
-                  const v = Number(r[c.key] ?? 0);
+                  const v = c.valor(r);
                   return (
                     <td
-                      key={String(c.key)}
+                      key={c.key}
                       className="text-right tabular-nums font-mono py-1 px-1.5 text-muted-foreground whitespace-nowrap"
                     >
-                      {v === 0 ? "—" : (c.credito ? "−" : "") + brlFull(v)}
+                      {v === 0 ? "—" : brlFull(v)}
                     </td>
                   );
                 })}
@@ -1071,7 +1086,7 @@ function DrillDeducoes({ itens }: { itens: DeducaoMktRow[] }) {
       </div>
       <ul className="space-y-0.5 text-[11px] text-muted-foreground">
         {DEDUCAO_LEGENDA.map((c) => (
-          <li key={String(c.key)}>
+          <li key={c.key}>
             <span className="font-medium text-foreground/80">{c.label}:</span> {c.hint}
           </li>
         ))}

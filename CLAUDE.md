@@ -1206,6 +1206,15 @@ idêntico ao centavo — validado). O front (`/dre`) grava por lançamento no
 drill-down e recarrega os totais. Receita/CMV expandem por empresa a partir de
 `view_dre_operacional`.
 
+**Deduções: "Diferença no repasse" (30/nov/2026, opção A do dono):** no drill das Deduções Marketplace (`dre.tsx`), "Ajuste comercial" e
+"Outras (escrow)" viraram UMA coluna = `outras_escrow − ajuste_comercial` (só front; view, Total e margem iguais; a soma das colunas bateu com o
+Total nas 45 linhas mês/canal de mai–nov). `outras_escrow` é a SOBRA da conta, não uma taxa: o `ajuste_acao_comercial` da Shopee (cupom da
+Shopee, moedas, Pix) entra na view como crédito, mas não muda o repasse (repasse = base − comissão − taxa de serviço), e a sobra o soma de volta.
+O que resta na Shopee é quase todo `venda − cost_of_goods_sold` (em out/nov, todos os pedidos com diferença tinham item em `platform_sale`; antes
+disso o `raw_json` já foi limpo). ML = Flex (transportadora − crédito) + pedidos sem margem; TikTok = taxas estimadas de pedidos com taxas nulas;
+Amazon = poucos pedidos (causa não apurada). **Pendente:** pedido `cobertura_cmv = 'completo'` com `margem` NULA soma a venda e não soma a
+margem, e infla as Deduções (ML: 18 pedidos em jul, R$ 433; 6 em nov, R$ 64).
+
 **Bônus de produção não conta duas vezes (23/nov/2026, opção A do dono):** o bônus por saco (R$ 1,80 mandioca / R$ 2,50 misturas) já está no CMV dos produtos fabricados (custo manual lançado pela Produção em 10/11) e o pagamento também vai ao Tiny (Pessoal, às vezes junto da diária). `view_dre_despesas` e `view_dre_despesas_detalhe` abatem de Pessoal o bônus pago no mês pelo registro da aba Bônus (`producao_bonus_pagamento`, mês de `pago_em`); no drill = grupo "Bônus de produção (já no CMV)", negativo, sem tiny_id. Nov/26: Pessoal 21,9 → 13,9 mil, lucro 2,9% → 4,4%; outros meses idênticos (md5). **Todo bônus pago tem de ser registrado na aba Bônus** (senão fica em dobro). SQL em `docs/dre-bonus-producao-no-cmv.sql`; baseline `_bkp_dre_mensal_bonus_23nov`.
 
 **RAC ZUZA sempre fora do DRE (30/nov/2026, pedido do dono):** as embalagens dela já entram no CMV. `categoria_despesa_dre` devolve `Mercadoria (ref)` para nome com a palavra "zuza" (migração `dre_rac_zuza_fora`; nenhum outro fornecedor mudou). Segue no contas a pagar, no fluxo e no balanço (em aberto = Fornecedores de mercadoria). **Categoria escolhida à mão no DRE vale mais que a regra**: o lançamento de 24/11 (821127701, R$ 7.693,11) está como `Embalagem` à mão e saiu por `excluir = true` (lucro de nov +7.693,11, ao centavo). O saco comprado só vira ativo (matéria-prima) com a entrada na Produção; a desta compra não foi achada. SQL + rollback em `docs/dre-rac-zuza-fora.sql`.
