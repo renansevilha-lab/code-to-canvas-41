@@ -5387,6 +5387,11 @@ página da tabela, filtros e rolagem).
   6, set 6,85% × 6 — estourou nos três.
 - `rotuloMes` formata a competência SEM `new Date()`: a competência é data pura
   e o parse com fuso jogaria o mês para trás.
+- **`/metas` (01/dez/2026):** a meta de margem de contribuição é em **%** (antes do ADS; a tela recusa 100 ou mais; nenhuma em R$
+  chegou a ser salva) e a receita é campo de texto lido por `lerReais` ("800.000" = 800 mil; no campo numérico antigo virava
+  R$ 800; formato duvidoso como "800,000" é recusado). **O Dashboard ainda não mostra a meta de margem:** a
+  `view_metas_realizado.margem_pct_meta` ainda divide por meta em R$ e usa outra margem (out/26: 13,8% × 15,5% do cartão
+  MC %). Para mostrar, comparar com a MC % da `dashboard_visao_geral`. Não conferida com login.
 
 **Feito em 21/jul/2026:** limpeza do Dashboard (`src/routes/index.tsx`):
 - Removida a query morta `view_receita_diaria_canal` (`limit(20000)`) e o código

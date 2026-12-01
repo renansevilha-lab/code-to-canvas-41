@@ -64,6 +64,17 @@ function labelCompetencia(iso: string) {
   return format(parseISO(iso), "MMMM 'de' yyyy", { locale: ptBR });
 }
 
+// Receita digitada como se escreve aqui: "800.000", "800.000,50", "800000" ou "800000,5".
+// Formato duvidoso (ex.: "800,000") devolve NaN: melhor recusar do que gravar outro valor.
+function lerReais(texto: string): number {
+  const v = texto.replace(/R\$|\s/g, "");
+  if (/^[1-9]\d{0,2}(\.\d{3})+(,\d{1,2})?$/.test(v)) {
+    return Number(v.replace(/\./g, "").replace(",", "."));
+  }
+  if (/^\d+([.,]\d{1,2})?$/.test(v)) return Number(v.replace(",", "."));
+  return NaN;
+}
+
 function MetasPage() {
   const [competencia, setCompetencia] = useState<string>(competenciaAtual());
   const [marketplace, setMarketplace] = useState<Marketplace>("todos");
@@ -108,7 +119,12 @@ function MetasPage() {
     const found = todas.filter(
       (m) => m.competencia === competencia && m.marketplace === marketplace,
     );
-    setReceita(found.find((m) => m.tipo === "receita")?.valor.toString() ?? "");
+    const valorReceita = found.find((m) => m.tipo === "receita")?.valor;
+    setReceita(
+      valorReceita == null
+        ? ""
+        : Number(valorReceita).toLocaleString("pt-BR", { maximumFractionDigits: 2 }),
+    );
     setMargem(found.find((m) => m.tipo === "margem")?.valor.toString() ?? "");
     setAcos(found.find((m) => m.tipo === "acos")?.valor.toString() ?? "");
   }, [competencia, marketplace, todas]);
@@ -138,16 +154,20 @@ function MetasPage() {
         toast.error("A meta de margem é em %. Digite um número menor que 100 (ex.: 16).");
         return;
       }
+      const receitaReais = receita.trim() ? lerReais(receita) : 0;
+      if (Number.isNaN(receitaReais)) {
+        toast.error("Não entendi a meta de receita. Digite como 800.000 ou 800.000,00.");
+        return;
+      }
       const rows: MetaRow[] = [];
-      const push = (tipo: Tipo, v: string) => {
-        const n = parse(v);
+      const push = (tipo: Tipo, n: number | null) => {
         if (n !== null) {
           rows.push({ competencia, marketplace, tipo, valor: n, observacao: null });
         }
       };
-      push("receita", receita);
-      push("margem", margem);
-      push("acos", acos);
+      push("receita", receitaReais > 0 ? receitaReais : null);
+      push("margem", margemPct);
+      push("acos", parse(acos));
 
       if (rows.length === 0) {
         toast.error("Informe pelo menos uma meta.");
@@ -237,7 +257,7 @@ function MetasPage() {
           <div className="space-y-1.5">
             <Label>Meta de Receita (R$)</Label>
             <Input
-              type="number"
+              type="text"
               inputMode="decimal"
               value={receita}
               onChange={(e) => setReceita(e.target.value)}
