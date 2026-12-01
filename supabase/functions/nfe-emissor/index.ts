@@ -1,10 +1,13 @@
 // Emissor próprio de NF-e — v0: só `?modulo=cert-status` (confere se o certificado A1 e a senha
 // cadastrados nos segredos abrem). Nunca devolve o certificado, a chave nem a senha: só nome, CNPJ e validade.
 import forge from "npm:node-forge@1.3.1";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { lerXml, lista } from "../_shared/nfe.ts";
+import { type DadosNfe, type ItemNfe, dhBrasilia, lote, nfeAssinada } from "../_shared/nfe-xml.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-ensaio",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -108,6 +111,68 @@ async function soap(apelido: string, url: string, servico: string, metodo: strin
 }
 const tag = (xml: string, t: string) => (new RegExp(`<${t}[^>]*>([^<]*)</${t}>`).exec(xml) ?? [])[1] ?? null;
 
+// ---------- ensaio: refaz uma nota real do Tiny pelo nosso montador, na série e no ambiente de testes ----------
+const ENSAIO_HASH = "d8339f08bd4ddd3b846cd03f4ddd7cb5fc5e1901d80249e080b9a3f6106d6d98";
+const ENSAIO_ATE = Date.parse("2026-12-04T03:00:00Z");
+async function ensaioOk(req: Request) {
+  if (Date.now() > ENSAIO_ATE) return false;
+  const k = req.headers.get("x-ensaio") ?? "";
+  const h = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return h === ENSAIO_HASH;
+}
+const grupo = (no: any): any => { if (!no || typeof no !== "object") return {}; const k = Object.keys(no).find((x) => typeof no[x] === "object"); return k ? no[k] : {}; };
+const N = (v: any) => (v === undefined || v === null || v === "" ? 0 : Number(v));
+
+function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
+  const ide = inf.ide, e = inf.emit, d = inf.dest;
+  const end = (x: any) => ({ xLgr: x.xLgr, nro: x.nro, xCpl: x.xCpl, xBairro: x.xBairro, cMun: x.cMun, xMun: x.xMun, UF: x.UF, CEP: x.CEP, fone: x.fone });
+  const itens: ItemNfe[] = lista(inf.det).map((dt: any) => {
+    const p = dt.prod, im = dt.imposto, ic = grupo(im.ICMS), pi = grupo(im.PIS), co = grupo(im.COFINS), uf = im.ICMSUFDest;
+    return {
+      cProd: p.cProd, cEAN: p.cEAN, xProd: p.xProd, NCM: p.NCM, CEST: p.CEST, CFOP: p.CFOP, uCom: p.uCom, qCom: N(p.qCom), vUnCom: N(p.vUnCom), vProd: N(p.vProd),
+      vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS),
+      difal: uf ? { vBC: N(uf.vBCUFDest), pFCP: N(uf.pFCPUFDest), pInterna: N(uf.pICMSUFDest), pInter: N(uf.pICMSInter), vFCP: N(uf.vFCPUFDest), vDifal: N(uf.vICMSUFDest) } : null,
+      cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd,
+    };
+  });
+  const tr = inf.transp ?? {}, vol = lista(tr.vol)[0];
+  return {
+    ambiente: 2, cUF: ide.cUF, cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: ide.natOp, serie, numero, dhEmi: dhBrasilia(),
+    tpNF: Number(ide.tpNF) as 0 | 1, idDest: Number(ide.idDest) as 1 | 2, cMunFG: ide.cMunFG, finNFe: Number(ide.finNFe) as 1 | 4, indFinal: Number(ide.indFinal) as 0 | 1,
+    indPres: ide.indPres, indIntermed: ide.indIntermed ?? null, verProc: "OttzGestao 1.0", refNFe: lista(ide.NFref).map((r: any) => r.refNFe).filter(Boolean),
+    emit: { CNPJ: e.CNPJ, xNome: e.xNome, xFant: e.xFant, IE: e.IE, CRT: e.CRT, ender: end(e.enderEmit) },
+    dest: { doc: d.CNPJ ?? d.CPF, xNome: d.xNome, indIEDest: d.indIEDest, IE: d.IE, email: d.email, ender: end(d.enderDest) },
+    itens, modFrete: tr.modFrete, transporta: tr.transporta ? { CNPJ: tr.transporta.CNPJ, xNome: tr.transporta.xNome } : null,
+    vol: vol ? { qVol: vol.qVol ? N(vol.qVol) : undefined, esp: vol.esp, pesoL: N(vol.pesoL), pesoB: N(vol.pesoB) } : null,
+    pag: lista(inf.pag?.detPag).map((x: any) => ({ tPag: x.tPag, xPag: x.xPag, vPag: N(x.vPag) })),
+    intermed: inf.infIntermed ? { CNPJ: inf.infIntermed.CNPJ, idCadIntTran: inf.infIntermed.idCadIntTran } : null,
+    infCpl: inf.infAdic?.infCpl, respTec: inf.infRespTec ? { CNPJ: inf.infRespTec.CNPJ, xContato: inf.infRespTec.xContato, email: inf.infRespTec.email, fone: inf.infRespTec.fone } : null,
+  };
+}
+/** folhas do XML como "caminho = valor", para comparar o original com o refeito */
+function folhas(no: any, pre = "", out: Record<string, string[]> = {}) {
+  for (const k of Object.keys(no ?? {})) {
+    if (k === "@Id") continue;
+    for (const v of lista(no[k])) { const c = pre ? pre + "/" + k : k; if (v && typeof v === "object") folhas(v, c, out); else (out[c] ??= []).push(String(v)); }
+  }
+  return out;
+}
+function assinadorDe(apelido: string) {
+  const c = abrirCert(apelido);
+  const sha1 = (t: string) => { const md = forge.md.sha1.create(); md.update(t, "utf8"); return md; };
+  return {
+    sha1b64: (t: string) => forge.util.encode64(sha1(t).digest().getBytes()),
+    rsaSha1b64: (t: string) => forge.util.encode64(c.key.sign(sha1(t))),
+    certB64: forge.util.encode64(forge.asn1.toDer(forge.pki.certificateToAsn1(c.titular)).getBytes()),
+  };
+}
+async function xmlDoBucket(path: string) {
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const { data, error } = await db.storage.from("fiscal-xml").download(path);
+  if (error || !data) throw new Error("não consegui ler o XML guardado: " + (error?.message ?? ""));
+  return await new Response(data.stream().pipeThrough(new DecompressionStream("gzip"))).text();
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const u = new URL(req.url);
@@ -119,6 +184,21 @@ Deno.serve(async (req) => {
       const r = await soap(u.searchParams.get("emitente") ?? "acz", SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF",
         `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`);
       return json({ ok: r.http === 200, ambiente: amb, http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), dhRecbto: tag(r.texto, "dhRecbto"), tMed: tag(r.texto, "tMed"), cru: r.http === 200 ? undefined : r.texto.slice(0, 600) });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "teste-refazer") {
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    try {
+      const chave = (u.searchParams.get("chave") ?? "").replace(/D/g, ""); const numero = Number(u.searchParams.get("numero") ?? 0);
+      if (chave.length !== 44 || !numero) return json({ erro: "informe chave (44 dígitos) e numero" }, 400);
+      const original = await xmlDoBucket(`nfe/20${chave.slice(2, 4)}-${chave.slice(4, 6)}/${chave}.xml.gz`);
+      const infO = (lerXml(original).nfeProc?.NFe ?? lerXml(original).NFe).infNFe;
+      const dados = dadosDeXml(infO, 26, numero);
+      const r = await nfeAssinada(dados, assinadorDe("acz"));
+      const infN = lerXml(r.xml).NFe.infNFe;
+      const a = folhas(infO), b = folhas(infN); const dif: Record<string, unknown> = {};
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) dif[k] = { tiny: a[k] ?? null, nosso: b[k] ?? null };
+      return json({ ok: true, chave: r.chave, diferencas: dif, lote: lote(r.xml, String(Date.now()).slice(-12)) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   return json({ erro: "módulo desconhecido" }, 400);
