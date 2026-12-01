@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: ml-chat v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v1 — atendimento do Mercado Livre com IA (26/nov/2026)
+// Edge Function: ml-chat v8 (01/dez: ?modulo=auto-resposta = resposta padrao fixa no pos-venda, sem IA; o pacote respondido pelo automatico segue na caixa; regras novas da IA) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v1 — atendimento do Mercado Livre com IA (26/nov/2026)
 // ----------------------------------------------------------------------------
 // Duas caixas por conta (ottz = 1107117809, svl = 1299638625):
 //   * perguntas (antes da compra): GET /questions/search?status=UNANSWERED;
@@ -147,6 +147,19 @@ async function lerConversa(sb: any, tk: string, seller: number, pack: string) {
   };
 }
 
+const AUTO_POR = "automático";
+const H24 = 24 * 3600e3;
+// ultimas mensagens do pacote (a API lista da mais ANTIGA para a mais nova)
+async function ultimasMsgs(tk: string, seller: number, pack: string, n: number) {
+  const base = `/messages/packs/${pack}/sellers/${seller}?tag=post_sale&mark_as_read=false`;
+  let r = await mlGet(tk, `${base}&limit=${n}`);
+  const total = Number(r.body?.paging?.total ?? 0);
+  if (r.status === 200 && total > n) r = await mlGet(tk, `${base}&limit=${n}&offset=${total - n}`);
+  const msgs = (r.body?.messages || []).slice().sort((x: any, y: any) =>
+    String(x.message_date?.created ?? x.message_date?.received ?? "").localeCompare(String(y.message_date?.created ?? y.message_date?.received ?? "")));
+  return { status: r.status, msgs, conv: r.body?.conversation_status || {} };
+}
+
 const TOM_PADRAO = 'TOM: simpatico, humano e natural, sem formalidade de robo e sem exagero. Comece com "Oi, tudo bem?". Use "voce", frases diretas, no maximo 1 emoji.';
 
 // v2 (26/nov): cliente que so agradece/encerra ("obrigada", "ok, valeu") recebe a resposta curta
@@ -177,20 +190,24 @@ async function rascunhoIa(sb: any, conta: string, tipo: string, ctx: any, instru
   const regras = [
     `Voce atende clientes da loja ${c.marca} no Mercado Livre Brasil (pet shop: areia para gatos, higiene e acessorios pet). Hoje e ${hoje}.`,
     tipo === "pergunta"
-      ? "Responda a PERGUNTA de um interessado num anuncio. A resposta fica PUBLICA no anuncio: sem dados pessoais, sem numero de pedido. Responda com base no titulo/atributos do anuncio e nas respostas anteriores da loja; se a informacao nao estiver nos dados, diga que o detalhe esta na descricao/ficha do anuncio ou que nao temos essa informacao, sem inventar."
+      ? "Responda a PERGUNTA de um interessado num anuncio. A resposta fica PUBLICA no anuncio: sem dados pessoais, sem numero de pedido. Responda com base no titulo/atributos do anuncio e nas respostas anteriores da loja; se a informacao nao estiver nos dados, nao invente: responda o que der e marque precisa_humano=true."
       : "Escreva a PROXIMA mensagem da loja na conversa pos-venda de um pedido.",
     `Portugues do Brasil, no maximo ${limite} caracteres (conte os caracteres: o limite e rigido).`,
     tom,
-    `Termine com a assinatura "${c.assinatura}".`,
+    tipo !== "pergunta" && ctx.ja_conversando
+      ? "A loja ja falou com este cliente nas ultimas 24 h (pode ter sido a resposta automatica): NAO cumprimente de novo e NAO assine. Va direto ao assunto."
+      : `Comece com um cumprimento curto e termine com a assinatura "${c.assinatura}".`,
+    "Responda a ULTIMA duvida logo na primeira frase, em 1 a 3 frases curtas. Nao repita explicacao que a loja ja deu nesta conversa; se o cliente insistiu ou esta irritado, reconheca o ponto dele e marque precisa_humano=true.",
+    "PROIBIDO escrever: 'pelos dados que temos', 'nao consigo confirmar/garantir', quantidade de unidades em estoque, ou termo interno (sistema, galpao, status em ingles). Desculpas so quando houve problema de verdade.",
     ...(tipo === "pergunta" ? [] : [`EXCECAO: se a ultima mensagem do cliente for so agradecimento ou despedida, sem pergunta nova (ex.: "obrigada", "ok, valeu", "recebi, obrigado"), responda EXATAMENTE "${RESPOSTA_AGRADECIMENTO.replace(/\n/g, "\\n")}" — sem cumprimento, sem repetir pedido/prazo e sem assinatura.`]),
     "Use SOMENTE os dados fornecidos. Nunca invente prazo, rastreio, estoque, preco, medida ou composicao.",
-    "NUNCA prometa reembolso, troca, desconto, cupom ou brinde. Problema com o produto ou entrega: acolha, peca foto/detalhes se faltar e oriente a usar 'Tenho um problema' / devolucao pelo Mercado Livre, dizendo que a equipe analisa com prioridade.",
+    "NUNCA prometa reembolso, troca, desconto, cupom ou brinde. Problema com o produto ou entrega: acolha em poucas palavras e peca foto/detalhes se faltar. So oriente 'Tenho um problema' / devolucao se o cliente relatou produto errado, com defeito ou faltando, se consta entregue e ele nao recebeu, ou se perguntou como devolver; NUNCA em duvida comum nem em pedido a caminho dentro do prazo. Nao diga que 'a equipe analisa com prioridade'.",
     "Nunca passe telefone, WhatsApp, e-mail, redes sociais nem link externo (regra do Mercado Livre).",
     "Se exigir decisao humana (reclamacao grave, produto errado/quebrado, pedido de reembolso, ameaca, informacao que os dados nao respondem), marque precisa_humano=true e escreva uma resposta segura de acolhimento.",
     'Responda APENAS um JSON: {"resposta": "...", "precisa_humano": true|false, "motivo": "frase curta para a equipe"}.',
     cfg("contexto_negocio"),
   ].filter(Boolean).join("\n");
-  const g = await gerarRascunho(regras, JSON.stringify({ ...ctx, instrucao_da_equipe: instrucao || null }));
+  const g = await gerarRascunho(regras, JSON.stringify({ hoje, ...ctx, instrucao_da_equipe: instrucao || null }));
   if (g.erro) return { erro: g.erro };
   const out = g.out;
   let resp = String(out.resposta || "").trim();
@@ -255,6 +272,85 @@ serve(async (req) => {
   const j = jwt(req);
   const logado = j.role === "authenticated" || j.role === "service_role";
   const ensaio = p("chave") === CHAVE_ENSAIO && Date.now() < ENSAIO_ATE && modulo !== "responder";
+
+  // ---- v8: resposta padrao automatica no pos-venda (texto fixo, SEM IA) ----
+  // ?modulo=auto-resposta[&dry=1]  (cron a cada 2 min). Mesma config e regras da shopee-chat:
+  // auto_resposta_ativa/desde/ottz/svl e a trava auto_lock_ml. PERGUNTA de anuncio fica de fora:
+  // ela aceita UMA resposta so, e o automatico ocuparia o lugar da resposta de verdade.
+  if (modulo === "auto-resposta") {
+    const dry = p("dry") === "1";
+    const inicio = Date.now();
+    const { data: cfgs, error: eCfg } = await sb.from("atendimento_config").select("chave, valor").like("chave", "auto_resposta%");
+    if (eCfg) return json({ erro: eCfg.message }, 500);
+    const cfg = (k: string) => (cfgs || []).find((x: any) => x.chave === `auto_resposta_${k}`)?.valor?.trim() || "";
+    const desde = Date.parse(cfg("desde"));
+    if (!dry && (cfg("ativa") !== "sim" || !Number.isFinite(desde))) return json({ modulo, motivo: "desligada" });
+    if (!dry) {
+      const { data: lk } = await sb.from("atendimento_config").update({ valor: "rodando", atualizado_em: new Date().toISOString() })
+        .eq("chave", "auto_lock_ml").or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180e3).toISOString()}`).select("chave");
+      if (!lk?.length) return json({ modulo, motivo: "outra rodada em andamento" });
+    }
+    const out: any[] = [];
+    try {
+      for (const [nome, ct] of Object.entries(CONTAS)) {
+        const res: any = { conta: nome, vistas: 0, enviadas: 0, receberiam: 0, falhas: [] as any[] };
+        out.push(res);
+        const texto = cfg(nome);
+        if (!texto || texto.length > 350) { res.motivo = "sem texto ou acima de 350 caracteres"; continue; }
+        try {
+          const tkc = await token(sb, ct.user_id);
+          const agora = Date.now();
+          const min = Math.max(dry ? 0 : desde, agora - 3 * 3600e3);
+          const un = await mlGet(tkc, "/messages/unread?role=seller&tag=post_sale");
+          if (un.status !== 200) { res.falhas.push({ erro: `mensagens ${un.status}` }); continue; }
+          const packs: string[] = (un.body?.results || []).map((x: any) => String(x.resource || "").split("/")[2]).filter(Boolean).slice(0, 60);
+          res.vistas = packs.length;
+          if (!packs.length) continue;
+          const { data: regs, error: eR } = await sb.from("atendimento_respostas").select("referencia, por, ok, resposta")
+            .eq("marketplace", "mercadolivre").eq("conta", nome).gte("criado_em", new Date(agora - H24).toISOString()).in("referencia", packs);
+          if (eR) { res.falhas.push({ erro: eR.message }); continue; } // sem ler o registro, nao envia
+          const livres = packs.filter((pk) => {
+            const rs = (regs || []).filter((x: any) => x.referencia === pk);
+            if (rs.some((x: any) => (x.por !== AUTO_POR && x.ok) || (x.por === AUTO_POR && (x.ok || x.resposta?.estado !== "erro")))) return false;
+            return rs.filter((x: any) => x.por === AUTO_POR).length < 3;
+          });
+          for (let i = 0; i < livres.length && Date.now() - inicio < 40000; i += 5) {
+            await Promise.all(livres.slice(i, i + 5).map(async (pack) => {
+              const u = await ultimasMsgs(tkc, ct.user_id, pack, 10);
+              if (u.status !== 200 || u.conv.status === "blocked" || !u.msgs.length) return;
+              const quando = (m: any) => Date.parse(m.message_date?.created ?? m.message_date?.received ?? "");
+              const ult = u.msgs[u.msgs.length - 1];
+              if (Number(ult.from?.user_id) === ct.user_id || !(quando(ult) > min)) return;
+              if (u.msgs.some((m: any) => Number(m.from?.user_id) === ct.user_id && quando(m) > agora - H24)) return;
+              if (soAgradecimento([{ de: "cliente", texto: String(ult.text ?? "") }])) return;
+              if (dry) { res.receberiam++; return; }
+              const comprador = String(ult.from?.user_id ?? "");
+              if (!/^\d+$/.test(comprador)) return;
+              const { data: linha, error: eI } = await sb.from("atendimento_respostas").insert({
+                marketplace: "mercadolivre", conta: nome, tipo: "pos_venda", referencia: pack, comprador_id: comprador, texto,
+                sugestao_ia: null, editado: null, ok: false, resposta: { estado: "enviando" }, por: AUTO_POR,
+              }).select("id").single();
+              if (eI || !linha) { res.falhas.push({ erro: eI?.message || "nao gravou o registro" }); return; }
+              const env = await mlPost(tkc, `/messages/packs/${pack}/sellers/${ct.user_id}?tag=post_sale`, {
+                from: { user_id: String(ct.user_id) }, to: { user_id: comprador }, text: texto,
+              });
+              const ok = env.status >= 200 && env.status < 300;
+              // so recusa clara (4xx) pode ser tentada de novo
+              const estado = ok ? "enviada" : env.status >= 400 && env.status < 500 ? "erro" : "incerto";
+              await sb.from("atendimento_respostas").update({
+                ok, resposta: { estado, http: env.status, id: env.body?.id ?? null, erro: ok ? null : env.body?.message || env.body?.error || null },
+              }).eq("id", linha.id);
+              if (ok) res.enviadas++; else res.falhas.push({ erro: env.body?.message || env.body?.error || `http ${env.status}` });
+            }));
+          }
+        } catch (e) { res.falhas.push({ erro: (e as Error).message }); }
+      }
+    } finally {
+      if (!dry) await sb.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_ml");
+    }
+    return json({ modulo, dry, contas: out, tempo_ms: Date.now() - inicio });
+  }
+
   if (!logado && !ensaio) return json({ erro: "exige login" }, 401);
 
   const conta = (p("conta") || "ottz").toLowerCase();
@@ -275,15 +371,22 @@ serve(async (req) => {
     const amap = await anuncios(sb, [...new Set(perguntas.map((q: any) => q.item_id))] as string[]);
     for (const q of perguntas) { const a = amap.get(q.item_id); q.anuncio = a ? { titulo: a.titulo, foto: a.foto, preco: a.preco, estoque: a.estoque } : null; }
 
-    const packs = (unread.body?.results || []).slice(0, 30).map((r: any) => ({
+    const packs: { pack: string; nao_lidas: number }[] = (unread.body?.results || []).slice(0, 30).map((r: any) => ({
       pack: String(r.resource || "").split("/")[2], nao_lidas: r.count ?? 0,
     })).filter((x: any) => x.pack);
+    // v8: responder pode marcar o pacote como lido; quem so recebeu o automatico continua na caixa
+    const { data: auR } = await sb.from("atendimento_respostas").select("referencia, texto").eq("marketplace", "mercadolivre")
+      .eq("conta", conta).eq("por", AUTO_POR).gte("criado_em", new Date(Date.now() - 6 * H24).toISOString()).order("criado_em", { ascending: false }).limit(200);
+    const textosAuto = new Set((auR || []).map((x: any) => String(x.texto).trim()));
+    for (const ref of new Set((auR || []).map((x: any) => String(x.referencia)))) {
+      if (packs.length >= 60) break;
+      if (!packs.some((x) => x.pack === ref)) packs.push({ pack: ref as string, nao_lidas: 0 });
+    }
     const posVenda = await emLotes(packs, 6, async (x: any) => {
-      // a lista vem da mais ANTIGA para a mais nova: le o total e pede a ultima
-      let r = await mlGet(tk, `/messages/packs/${x.pack}/sellers/${c.user_id}?tag=post_sale&mark_as_read=false&limit=1`);
-      const total = Number(r.body?.paging?.total ?? 0);
-      if (total > 1) r = await mlGet(tk, `/messages/packs/${x.pack}/sellers/${c.user_id}?tag=post_sale&mark_as_read=false&limit=1&offset=${total - 1}`);
-      const m = r.body?.messages?.[0];
+      const u = await ultimasMsgs(tk, c.user_id, x.pack, 10);
+      const r = { body: { conversation_status: u.conv } } as any;
+      const ehAuto = (k: any) => Number(k.from?.user_id) === c.user_id && textosAuto.has(String(k.text ?? "").trim());
+      const m = [...u.msgs].reverse().find((k: any) => !ehAuto(k));
       return {
         ...x,
         ultima_msg: m?.text ?? null, ultima_em: m?.message_date?.created ?? null,
@@ -367,7 +470,13 @@ serve(async (req) => {
     } else {
       const r = await lerConversa(sb, tk, c.user_id, ref);
       if (r.erro) return json({ modulo, erro: r.erro }, 502);
-      ctx = { conversa: r.mensagens.slice(-20).map((m: any) => ({ de: m.de_nos ? "loja" : "cliente", texto: m.texto, em: m.em })), pedidos: r.pedidos };
+      const { data: au } = await sb.from("atendimento_respostas").select("texto").eq("por", AUTO_POR).eq("referencia", ref).limit(20);
+      const textosAuto = new Set((au || []).map((x: any) => String(x.texto).trim()));
+      ctx = {
+        conversa: r.mensagens.slice(-20).map((m: any) => ({ de: m.de_nos ? (textosAuto.has(m.texto.trim()) ? "loja (resposta automatica)" : "loja") : "cliente", texto: m.texto, em: m.em })),
+        pedidos: r.pedidos,
+        ja_conversando: r.mensagens.some((m: any) => m.de_nos && m.em && Date.parse(m.em) > Date.now() - H24),
+      };
       if (r.bloqueada) return json({ modulo, erro: `conversa bloqueada pelo Mercado Livre (${r.motivo_bloqueio || "sem motivo"}) — nao aceita mensagem` }, 409);
     }
     const out = await rascunhoIa(sb, conta, tipo, ctx, (p("instrucao") || "").slice(0, 500));

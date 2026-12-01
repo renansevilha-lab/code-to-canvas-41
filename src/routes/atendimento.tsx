@@ -46,6 +46,8 @@ const NOME_LOJA: Record<Mkt, Record<Loja, string>> = {
   shopee: { ottz: "Shopee Ottz", svl: "Shopee Bumi" },
   ml: { ottz: "Mercado Livre Ottz", svl: "Mercado Livre SVL" },
 };
+// conversa sem mensagem há mais que isso não aparece (pedido do dono, 01/dez/2026)
+const DIAS_FILA = 5;
 const LIMITE = (it: Item) => (it.mkt === "ml" ? (it.tipo === "perg" ? 2000 : 350) : 1000);
 const TIPOS_TEXTO = new Set(["text", "image", "video", "order", "item", "product", "sticker", null as any]);
 const AJUSTES: [string, string][] = [
@@ -103,7 +105,7 @@ function CentralAtendimento() {
   const fontes = useQueries({
     queries: ([["shopee", "ottz"], ["shopee", "svl"], ["ml", "ottz"], ["ml", "svl"]] as [Mkt, Loja][]).map(([mkt, loja]) => ({
       queryKey: ["atendimento", "caixa", mkt, loja],
-      queryFn: () => mkt === "shopee" ? chamar("shopee-chat", "conversas", { loja, limite: "60" }) : chamar("ml-chat", "caixa", { conta: loja }),
+      queryFn: () => mkt === "shopee" ? chamar("shopee-chat", "conversas", { loja, limite: "60", dias: String(DIAS_FILA) }) : chamar("ml-chat", "caixa", { conta: loja }),
       refetchInterval: 90_000, staleTime: 30_000, placeholderData: undefined,
       meta: { mkt, loja },
     })),
@@ -135,7 +137,9 @@ function CentralAtendimento() {
           compradorId: v.comprador_id, produto: v.produto ?? null });
       }
     }
-    return out.sort((a, b) => String(b.em).localeCompare(String(a.em)));
+    // conversa vazia (ninguém escreveu) e conversa parada há mais de 5 dias ficam fora
+    return out.filter((i) => (i.prev || i.mkt === "ml") && i.em != null && minutosDesde(i.em) <= DIAS_FILA * 1440)
+      .sort((a, b) => Date.parse(b.em ?? "") - Date.parse(a.em ?? ""));
   }, [fontes.map((q) => q.dataUpdatedAt).join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pendente = (it: Item) => !it.deNos && !respondidas.has(it.chave) && resolvidas[it.chave] !== String(it.em);
@@ -166,10 +170,10 @@ function CentralAtendimento() {
       const ini = new Date(); ini.setHours(0, 0, 0, 0);
       const sete = new Date(Date.now() - 7 * 864e5).toISOString();
       const [a, b] = await Promise.all([
-        supabaseExternal.from("shopee_chat_respostas" as any).select("criado_em, ok, editado").gte("criado_em", sete).limit(2000),
-        supabaseExternal.from("atendimento_respostas" as any).select("criado_em, ok, editado").gte("criado_em", sete).limit(2000),
+        supabaseExternal.from("shopee_chat_respostas" as any).select("criado_em, ok, editado, por").gte("criado_em", sete).limit(2000),
+        supabaseExternal.from("atendimento_respostas" as any).select("criado_em, ok, editado, por").gte("criado_em", sete).limit(2000),
       ]);
-      const rows = [...((a.data as any[]) ?? []), ...((b.data as any[]) ?? [])].filter((r) => r.ok);
+      const rows = [...((a.data as any[]) ?? []), ...((b.data as any[]) ?? [])].filter((r) => r.ok && r.por !== "automático"); // a resposta padrão não conta como atendimento
       const hoje = rows.filter((r) => new Date(r.criado_em) >= ini).length;
       const comIa = rows.filter((r) => r.editado !== null && r.editado !== undefined);
       const semMudar = comIa.length ? Math.round(100 * comIa.filter((r) => r.editado === false).length / comIa.length) : null;
