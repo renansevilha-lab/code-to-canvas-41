@@ -7,7 +7,7 @@
 //      (freteNoPreco), conferido em 305 vendas reais: 297 iguais ao centavo, as outras até R$ 0,30.
 //      frete_vendedor = frete no preço da PROMOÇÃO; sem resposta do ML = mediana, com frete_estimado.
 //      O robô relê o frete ao vivo antes de entrar, trocar ou ajustar o preço; sem o frete, não mexe.
-//      modulo=auto&dry=1 = simulação, com a regra ligada.
+//      O sync também atualiza o frete das linhas que não entraram na rodada. modulo=auto&dry=1 = simulação.
 // v27 (16/nov): sair de promoção (troca do robô e botão remover) manda offer_id — SMART recusa sem ele ("Offer id is required").
 // v27 (16/nov): listas do ML lidas com arr() (429 devolve objeto, não lista); erro 500 traz onde.
 // v27 (16/nov): SYNC — (1) paginação pelo search_after do ML: o offset é IGNORADO (devolvia sempre a
@@ -781,11 +781,32 @@ serve(async (req) => {
       if (Date.now() - inicio > 24000) { semTempo += ordem.length - k; break; }
       await Promise.all(ordem.slice(k, k + 6).map(gravar));
     }
+    // v28: linhas fora desta rodada (Relâmpago, lidas há pouco, ou que o ML não põe na lista da campanha) também
+    // ganham o frete do preço delas. Só o frete muda: atualizado_em decide a limpeza e não é tocado.
+    const feitas = new Set(ordem.map((i) => `${i.promocao_id}|${i.mlb}`));
+    const { data: resto } = await supabase.from("ml_promocao_itens").select("promocao_id, mlb, status, promo_price, frete_vendedor, frete_estimado").limit(1000);
+    const peso = (r: any) => (r.frete_estimado ? 2 : 0) + (r.status === "started" ? 1 : 0);
+    const faltam = ((resto ?? []) as any[]).filter((r) => num(r.promo_price) && !feitas.has(`${r.promocao_id}|${r.mlb}`))
+      .map((r) => ({ r, o: peso(r) + Math.random() })).sort((a, b) => b.o - a.o).map((x) => x.r);
+    let fretesLidos = 0, fretesMudados = 0, fretesSemTempo = 0;
+    for (let k = 0; k < faltam.length; k += 8) {
+      if (Date.now() - inicio > 24000) { fretesSemTempo += faltam.length - k; break; }
+      await Promise.all(faltam.slice(k, k + 8).map(async (r: any) => {
+        const f = await freteNoPreco(token, r.mlb, Number(r.promo_price));
+        if (f == null) return;
+        fretesLidos++;
+        if (Math.abs(f - Number(r.frete_vendedor ?? -1)) < 0.005 && r.frete_estimado === false) return;
+        // só grava se o preço da linha ainda for o que foi consultado
+        const { error } = await supabase.from("ml_promocao_itens").update({ frete_vendedor: f, frete_estimado: false })
+          .eq("promocao_id", r.promocao_id).eq("mlb", r.mlb).eq("promo_price", r.promo_price);
+        if (!error) fretesMudados++;
+      }));
+    }
     for (const p of promos) {
       const { count } = await supabase.from("ml_promocao_itens").select("mlb", { count: "exact", head: true }).eq("promocao_id", p.id);
       await supabase.from("ml_promocoes").update({ n_itens: count ?? 0 }).eq("promocao_id", p.id);
     }
-    return json({ modulo: "sync", promos: promos.length, so_no_app: promos.filter((p: any) => p._conhecida).length, limpos, encerradas: (vencidas ?? []).length, started: started.length, candidatos: candidates.length, processados: ordem.length, novos_no_espelho: novosNoEspelho, gravados, semTempo, ms: Date.now() - inicio });
+    return json({ modulo: "sync", promos: promos.length, so_no_app: promos.filter((p: any) => p._conhecida).length, limpos, encerradas: (vencidas ?? []).length, started: started.length, candidatos: candidates.length, processados: ordem.length, novos_no_espelho: novosNoEspelho, gravados, semTempo, fretes_lidos: fretesLidos, fretes_mudados: fretesMudados, fretes_sem_tempo: fretesSemTempo, ms: Date.now() - inicio });
   } catch (e) {
     return json({ erro: (e as Error).message, modulo, onde: String((e as Error).stack ?? "").split(/\n/).slice(1, 4).map((s) => s.trim()) }, { status: 500 });
   }
