@@ -84,13 +84,18 @@ jO5PLg5SWjfcOtBG2rz02EIvQAmLcb0kGBtfdj0lW/w=
 -----END CERTIFICATE-----`;
 
 /** Abre o certificado dos segredos e devolve os PEM para a conexão. Nunca sai da função. */
-function abrirCert(apelido: string) {
+function abrirCert(apelido: string, cnpjEsperado?: string) {
   const A = apelido.toUpperCase();
+  if (!Deno.env.get(`NFE_CERT_PFX_B64_${A}`) || !Deno.env.get(`NFE_CERT_SENHA_${A}`)) throw new Error(`certificado do emitente "${apelido}" não está cadastrado`);
   const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.decode64((Deno.env.get(`NFE_CERT_PFX_B64_${A}`) ?? "").replace(/\s+/g, ""))), Deno.env.get(`NFE_CERT_SENHA_${A}`) ?? "");
   const certs = (p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []).map((b: any) => b.cert).filter(Boolean);
   const kb = [...(p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] ?? []), ...(p12.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag] ?? [])];
   const titular = certs.find((c: any) => !certs.some((o: any) => o !== c && o.issuer.hash === c.subject.hash)) ?? certs[0];
   const resto = certs.filter((c: any) => c !== titular && c.subject.hash !== c.issuer.hash);
+  // trava: o certificado tem de ser da MESMA empresa que vai emitir, e estar dentro da validade
+  const cnpjCert = (/(d{14})/.exec(String(titular.subject.getField("CN")?.value ?? "")) ?? [])[1] ?? "";
+  if (cnpjEsperado && cnpjCert !== cnpjEsperado) throw new Error(`o certificado cadastrado para "${apelido}" é do CNPJ ${cnpjCert || "?"}, não do emitente ${cnpjEsperado}`);
+  if ((titular.validity.notAfter as Date).getTime() < Date.now()) throw new Error(`o certificado de "${apelido}" está vencido`);
   return { key: kb[0].key, titular, certPem: [titular, ...resto].map((c: any) => forge.pki.certificateToPem(c)).join(""), keyPem: forge.pki.privateKeyToPem(kb[0].key) };
 }
 
@@ -110,8 +115,8 @@ async function soap(apelido: string, url: string, servico: string, metodo: strin
   } finally { try { client.close(); } catch { /* */ } }
 }
 /** Mesma chamada, mas saindo pelo BANCO (função nfe_sefaz_post, libcurl): é o caminho que a SEFAZ-SP aceita. */
-async function soapBanco(apelido: string, url: string, servico: string, metodo: string, corpo: string) {
-  const c = abrirCert(apelido);
+async function soapBanco(e: Emitente, url: string, servico: string, metodo: string, corpo: string) {
+  const c = abrirCert(e.apelido, e.cnpj);
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/${servico}">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
   const { data, error } = await db.rpc("nfe_sefaz_post", { p_url: url, p_content_type: `application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/${servico}/${metodo}"`, p_corpo: env, p_cert: c.certPem, p_key: c.keyPem });
@@ -172,8 +177,27 @@ function folhas(no: any, pre = "", out: Record<string, string[]> = {}) {
   }
   return out;
 }
-function assinadorDe(apelido: string) {
-  const c = abrirCert(apelido);
+type Emitente = { id: number; apelido: string; cnpj: string; uf: string; serie: number; ambiente: number; ativo: boolean };
+const admin = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+/** Acha a empresa que emite: pelo apelido, pelo CNPJ ou pela loja (lojas.cnpj). Sem cadastro = erro, nunca um padrão. */
+async function emitenteDe(q: { apelido?: string | null; cnpj?: string | null; shop_id?: string | null }): Promise<Emitente> {
+  const db = admin(); let cnpj = (q.cnpj ?? "").replace(/D/g, "");
+  if (!q.apelido && !cnpj && q.shop_id) {
+    const { data: l } = await db.from("lojas").select("cnpj").eq("shop_id", q.shop_id).maybeSingle();
+    cnpj = String(l?.cnpj ?? "").replace(/D/g, "");
+    if (!cnpj) throw new Error(`a loja ${q.shop_id} não tem CNPJ cadastrado`);
+  }
+  let c = db.from("nfe_emitente").select("id, apelido, cnpj, uf, serie, ambiente, ativo");
+  c = q.apelido ? c.eq("apelido", q.apelido) : c.eq("cnpj", cnpj);
+  const { data: e, error } = await c.maybeSingle();
+  if (error) throw new Error("não consegui ler o emitente: " + error.message);
+  if (!e) throw new Error(`não há emitente cadastrado para ${q.apelido ?? cnpj}`);
+  if (!e.ativo) throw new Error(`o emitente ${e.apelido} está desligado`);
+  if (e.uf !== "SP") throw new Error(`o emitente ${e.apelido} é de ${e.uf}: só a SEFAZ de SP está ligada`);
+  return e as Emitente;
+}
+function assinadorDe(e: Emitente) {
+  const c = abrirCert(e.apelido, e.cnpj);
   const sha1 = (t: string) => { const md = forge.md.sha1.create(); md.update(t, "utf8"); return md; };
   return {
     sha1b64: (t: string) => forge.util.encode64(sha1(t).digest().getBytes()),
@@ -193,11 +217,31 @@ Deno.serve(async (req) => {
   const u = new URL(req.url);
   const modulo = u.searchParams.get("modulo") ?? "cert-status";
   if (modulo === "cert-status") return json(certStatus(u.searchParams.get("emitente") ?? "acz"));
+  if (modulo === "emitentes") {
+    const db = admin();
+    const { data: es } = await db.from("nfe_emitente").select("id, apelido, cnpj, razao_social, uf, crt, serie, proximo_numero, ambiente, ativo").order("id");
+    const { data: ls } = await db.from("lojas").select("shop_id, nome, cnpj, ativa").neq("shop_id", 0);
+    const emitentes = (es ?? []).map((e: any) => {
+      const c = certStatus(e.apelido) as any;
+      return { apelido: e.apelido, cnpj: e.cnpj, razao_social: e.razao_social, uf: e.uf, crt: e.crt, serie: e.serie, proximo_numero: e.proximo_numero, ambiente: e.ambiente === 1 ? "producao" : "testes", ativo: e.ativo,
+        certificado: !c.tem_certificado || !c.tem_senha ? "não cadastrado" : !c.cnpj ? (c.erro ?? "não abriu") : c.cnpj !== e.cnpj ? `de outra empresa (${c.cnpj})` : c.dias_restantes < 0 ? "vencido" : "ok",
+        certificado_vence: c.valido_ate ?? null, dias_restantes: c.dias_restantes ?? null,
+        pronto: e.ativo && c.ok === true && c.cnpj === e.cnpj && e.uf === "SP" };
+    });
+    const lojas = (ls ?? []).filter((l: any) => l.ativa).map((l: any) => {
+      const e = emitentes.find((x: any) => x.cnpj === String(l.cnpj ?? "").replace(/D/g, ""));
+      return { loja: l.nome, cnpj: l.cnpj, emitente: e?.apelido ?? null, pronto: !!e?.pronto, falta: !e ? "emitente não cadastrado" : e.pronto ? null : `certificado ${e.certificado}` };
+    });
+    return json({ emitentes, lojas });
+  }
   if (modulo === "sefaz-status") {
     const amb = u.searchParams.get("ambiente") === "1" ? "1" : "2";
     try {
-      const r = await (u.searchParams.get("via") === "banco" ? soapBanco : soap)(u.searchParams.get("emitente") ?? "acz", SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF",
-        `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`);
+      const em = await emitenteDe({ apelido: u.searchParams.get("emitente") ?? "acz" });
+      const corpo = `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`;
+      const r = u.searchParams.get("via") === "direto"
+        ? await soap(em.apelido, SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF", corpo)
+        : await soapBanco(em, SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF", corpo);
       return json({ ok: r.http === 200, ambiente: amb, http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), dhRecbto: tag(r.texto, "dhRecbto"), tMed: tag(r.texto, "tMed"), cru: r.http === 200 ? undefined : r.texto.slice(0, 600) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
@@ -208,15 +252,17 @@ Deno.serve(async (req) => {
       if (chave.length !== 44 || !numero) return json({ erro: "informe chave (44 dígitos) e numero" }, 400);
       const original = await xmlDoBucket(`nfe/20${chave.slice(2, 4)}-${chave.slice(4, 6)}/${chave}.xml.gz`);
       const infO = (lerXml(original).nfeProc?.NFe ?? lerXml(original).NFe).infNFe;
-      const dados = dadosDeXml(infO, 26, numero);
-      const r = await nfeAssinada(dados, assinadorDe("acz"));
+      // quem emite = o CNPJ da nota original; sem emitente cadastrado ou com certificado de outra empresa, recusa
+      const em = await emitenteDe({ cnpj: infO.emit?.CNPJ });
+      const dados = dadosDeXml(infO, em.serie, numero);
+      const r = await nfeAssinada(dados, assinadorDe(em));
       const infN = lerXml(r.xml).NFe.infNFe;
       const a = folhas(infO), b = folhas(infN); const dif: Record<string, unknown> = {};
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) dif[k] = { tiny: a[k] ?? null, nosso: b[k] ?? null };
       const baseIbs = dados.itens.map((i) => ({ tiny: i.ibscbs?.vBC ?? null, formula: Math.round((i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0) - (i.cstICMS === "00" ? i.vICMS ?? 0 : 0) - i.vPIS - i.vCOFINS - (i.difal?.vDifal ?? 0) - (i.difal?.vFCP ?? 0)) * 100) / 100 }));
       const xmlLote = lote(r.xml, String(Date.now()).slice(-12));
       if (u.searchParams.get("enviar") === "1") {
-        const e = await soapBanco("acz", SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", xmlLote);
+        const e = await soapBanco(em, SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", xmlLote);
         const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
         return json({ ok: true, chave: r.chave, enviado_pelo_banco: true, http: e.http, lote_cStat: tag(e.texto, "cStat"), cStat: tag(prot, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt") });
       }
@@ -228,8 +274,10 @@ Deno.serve(async (req) => {
     try {
       const b = await req.json();
       const chave = String(b.chave ?? "").replace(/\D/g, "");
-      if (chave.length !== 44 || chave.slice(6, 20) !== "37393638000140" || chave.slice(22, 25) !== "026") return json({ erro: "só notas de teste da série 26 da ACZ" }, 400);
-      const r = await eventoAssinado({ tipo: b.tipo === "cce" ? "cce" : "cancelamento", chave, cnpj: "37393638000140", ambiente: 2, seq: Number(b.seq ?? 1), nProt: b.nProt, texto: String(b.texto ?? "") }, assinadorDe("acz"));
+      if (chave.length !== 44) return json({ erro: "chave inválida" }, 400);
+      const em = await emitenteDe({ cnpj: chave.slice(6, 20) });
+      if (Number(chave.slice(22, 25)) !== em.serie) return json({ erro: `só notas da série ${em.serie} do emitente ${em.apelido}` }, 400);
+      const r = await eventoAssinado({ tipo: b.tipo === "cce" ? "cce" : "cancelamento", chave, cnpj: em.cnpj, ambiente: 2, seq: Number(b.seq ?? 1), nProt: b.nProt, texto: String(b.texto ?? "") }, assinadorDe(em));
       return json({ ok: true, id: r.id, lote: r.lote });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
