@@ -4472,6 +4472,14 @@ iam como "Genérico"; a conferência do envio mostrava a mesma pendência duas v
 - **Duplicado no Tiny:** o pai **16853** (17h50, mesmo nome do 16837) ficou com as variações 16854/55/58/60/62 SIMPLES
   ("Registro em duplicidade - nome do produto já cadastrado", a mesma armadilha do 16523): inativar no Tiny. O "Criar
   produto com variações" ainda não barra nome repetido.
+- **EAN próprio para cada kit, pelo CNP da GS1 (30/nov/2026, pedido do dono; cnp.gs1br.org, login dele no Chrome).** O validador da Amazon recusa
+  ficha Bumi sem código (90220 `externally_assigned_product_identifier`; sem o pedido de isenção). Variação de 1 un = EAN do produto base; kits de 2+ =
+  GTIN novo com "GTINs contidos: N × <EAN do base>" (modelo: 7898774450335 = 5 × 7898774450199). Caminho: Novo Produto › Copiar atributos de outro (o base)
+  **SEM copiar peso bruto, peso líquido e conteúdo líquido**: copiados, viram o valor original e o CNP recusa gerar (GS1-2405 / GS1-2407); dois
+  cadastros com o mesmo conteúdo também são recusados (GS1-1217), então o rascunho errado tem de ser excluído. "Finalizar" só mostra o resumo, NÃO
+  salva ("Salvar" salva). Gerar exige a declaração de responsabilidade (OK do dono a cada vez). "Não possui CEST" e NCM 3505.10.00 iguais ao base (o
+  15984 tem 1106.20.00 no Tiny: contador). O CNP para de responder depois de vários cadastros seguidos: não clicar de novo, esperar e conferir a lista.
+  1º gerado: **7898774450342** = 2 × 7898774450311 (kit 16839). Na Família, campo exigido e vazio (ex.: Cor) agora avisa e rola até o quadro.
 
 ## 5.11.13 Termos de busca reais no título, nas palavras escondidas da Amazon e no Modelo do ML (20/out/2026)
 
