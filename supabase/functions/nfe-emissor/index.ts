@@ -128,11 +128,14 @@ function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
   const end = (x: any) => ({ xLgr: x.xLgr, nro: x.nro, xCpl: x.xCpl, xBairro: x.xBairro, cMun: x.cMun, xMun: x.xMun, UF: x.UF, CEP: x.CEP, fone: x.fone });
   const itens: ItemNfe[] = lista(inf.det).map((dt: any) => {
     const p = dt.prod, im = dt.imposto, ic = grupo(im.ICMS), pi = grupo(im.PIS), co = grupo(im.COFINS), uf = im.ICMSUFDest;
+    const ip = im.IPI, it = ip ? grupo(ip) : null, ib = im.IBSCBS, gi = ib?.gIBSCBS;
     return {
       cProd: p.cProd, cEAN: p.cEAN, xProd: p.xProd, NCM: p.NCM, CEST: p.CEST, CFOP: p.CFOP, uCom: p.uCom, qCom: N(p.qCom), vUnCom: N(p.vUnCom), vProd: N(p.vProd),
       vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS),
       difal: uf ? { vBC: N(uf.vBCUFDest), pFCP: N(uf.pFCPUFDest), pInterna: N(uf.pICMSUFDest), pInter: N(uf.pICMSInter), vFCP: N(uf.vFCPUFDest), vDifal: N(uf.vICMSUFDest) } : null,
-      cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd,
+      cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd, xPed: p.xPed,
+      ipi: ip && it?.CST ? { cEnq: ip.cEnq, CST: it.CST, vBC: N(it.vBC), pIPI: N(it.pIPI), vIPI: N(it.vIPI) } : null,
+      ibscbs: gi ? { CST: ib.CST, cClassTrib: ib.cClassTrib, vBC: N(gi.vBC), pIBSUF: N(gi.gIBSUF?.pIBSUF), vIBSUF: N(gi.gIBSUF?.vIBSUF), pIBSMun: N(gi.gIBSMun?.pIBSMun), vIBSMun: N(gi.gIBSMun?.vIBSMun), vIBS: N(gi.vIBS), pCBS: N(gi.gCBS?.pCBS), vCBS: N(gi.gCBS?.vCBS) } : null,
     };
   });
   const tr = inf.transp ?? {}, vol = lista(tr.vol)[0];
@@ -140,11 +143,12 @@ function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
     ambiente: 2, cUF: ide.cUF, cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: ide.natOp, serie, numero, dhEmi: dhBrasilia(),
     tpNF: Number(ide.tpNF) as 0 | 1, idDest: Number(ide.idDest) as 1 | 2, cMunFG: ide.cMunFG, finNFe: Number(ide.finNFe) as 1 | 4, indFinal: Number(ide.indFinal) as 0 | 1,
     indPres: ide.indPres, indIntermed: ide.indIntermed ?? null, verProc: "OttzGestao 1.0", refNFe: lista(ide.NFref).map((r: any) => r.refNFe).filter(Boolean),
+    dhSaiEnt: ide.dhSaiEnt ? dhBrasilia() : null, autXML: lista(inf.autXML).map((a: any) => a.CNPJ ?? a.CPF).filter(Boolean), xPed: inf.compra?.xPed ?? null,
     emit: { CNPJ: e.CNPJ, xNome: e.xNome, xFant: e.xFant, IE: e.IE, CRT: e.CRT, ender: end(e.enderEmit) },
     dest: { doc: d.CNPJ ?? d.CPF, xNome: d.xNome, indIEDest: d.indIEDest, IE: d.IE, email: d.email, ender: end(d.enderDest) },
     itens, modFrete: tr.modFrete, transporta: tr.transporta ? { CNPJ: tr.transporta.CNPJ, xNome: tr.transporta.xNome } : null,
     vol: vol ? { qVol: vol.qVol ? N(vol.qVol) : undefined, esp: vol.esp, pesoL: N(vol.pesoL), pesoB: N(vol.pesoB) } : null,
-    pag: lista(inf.pag?.detPag).map((x: any) => ({ tPag: x.tPag, xPag: x.xPag, vPag: N(x.vPag) })),
+    pag: lista(inf.pag?.detPag).map((x: any) => ({ tPag: x.tPag, xPag: x.xPag, vPag: N(x.vPag), tpIntegra: x.card?.tpIntegra })),
     intermed: inf.infIntermed ? { CNPJ: inf.infIntermed.CNPJ, idCadIntTran: inf.infIntermed.idCadIntTran } : null,
     infCpl: inf.infAdic?.infCpl, respTec: inf.infRespTec ? { CNPJ: inf.infRespTec.CNPJ, xContato: inf.infRespTec.xContato, email: inf.infRespTec.email, fone: inf.infRespTec.fone } : null,
   };
@@ -198,7 +202,8 @@ Deno.serve(async (req) => {
       const infN = lerXml(r.xml).NFe.infNFe;
       const a = folhas(infO), b = folhas(infN); const dif: Record<string, unknown> = {};
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) dif[k] = { tiny: a[k] ?? null, nosso: b[k] ?? null };
-      return json({ ok: true, chave: r.chave, diferencas: dif, lote: lote(r.xml, String(Date.now()).slice(-12)) });
+      const baseIbs = dados.itens.map((i) => ({ tiny: i.ibscbs?.vBC ?? null, formula: Math.round((i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0) - (i.cstICMS === "00" ? i.vICMS ?? 0 : 0) - i.vPIS - i.vCOFINS - (i.difal?.vDifal ?? 0) - (i.difal?.vFCP ?? 0)) * 100) / 100 }));
+      return json({ ok: true, chave: r.chave, base_ibs: baseIbs, diferencas: dif, lote: lote(r.xml, String(Date.now()).slice(-12)) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   return json({ erro: "módulo desconhecido" }, 400);
