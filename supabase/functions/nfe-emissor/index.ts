@@ -99,7 +99,7 @@ const SEFAZ_SP: Record<string, Record<string, string>> = {
 /** Chamada SOAP 1.2 à SEFAZ com o certificado do emitente. */
 async function soap(apelido: string, url: string, servico: string, metodo: string, corpo: string) {
   const c = abrirCert(apelido);
-  const client = (Deno as any).createHttpClient({ caCerts: [ICP_RAIZ_V10], cert: c.certPem, key: c.keyPem, certChain: c.certPem, privateKey: c.keyPem });
+  const client = (Deno as any).createHttpClient({ http1: true, http2: false, caCerts: [ICP_RAIZ_V10], cert: c.certPem, key: c.keyPem, certChain: c.certPem, privateKey: c.keyPem });
   const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/${servico}">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
   try {
     const r = await fetch(url, { method: "POST", client, body: env, headers: { "Content-Type": `application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/${servico}/${metodo}"` }, signal: AbortSignal.timeout(20000) } as any);
