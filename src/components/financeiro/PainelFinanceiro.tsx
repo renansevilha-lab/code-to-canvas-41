@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 
 import { L, ddmm, idade, pct, rpc } from "@/components/dashboard/formato";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { CustoFixoDetalhe } from "./CustoFixoDetalhe";
 
 // ============================================================================
 // Painel financeiro (26/nov/2026; desenho aprovado pelo dono, com pedido de ser interativo:
@@ -294,43 +295,6 @@ function AdsDetalhe({ m, ant, parcial }: { m: Mes; ant: Mes | null; parcial: boo
   );
 }
 
-// Colunas da view_dre_mensal que formam o custo_fixo_sem_ads.
-const FIXAS: Array<[string, string]> = [
-  ["pessoal", "Pessoal"], ["aluguel", "Aluguel"], ["administrativas", "Administrativas"], ["embalagem", "Embalagem"],
-  ["frete_logistica", "Frete e logística"], ["financeiras", "Financeiras"], ["creative_revisar", "Pessoal/Creative (revisar)"],
-  ["outras", "Outras / a classificar"], ["custos_full", "Custos do Full (ML e Shopee)"], ["acelera", "Antecipação Shopee Acelera"],
-];
-function FixoDetalhe({ m, ant, parcial }: { m: Mes; ant: Mes | null; parcial: boolean }) {
-  const meses = [m.mes, ...(ant ? [ant.mes] : [])];
-  const q = useQuery({
-    queryKey: ["financeiro", "fixo-categoria", ...meses],
-    placeholderData: undefined,
-    queryFn: async () => {
-      const { data, error } = await supabaseExternal.from("view_dre_mensal" as never).select(["mes", ...FIXAS.map(([k]) => k)].join(",")).in("mes", meses);
-      if (error) throw error;
-      return (data ?? []) as unknown as Array<Record<string, number | string>>;
-    },
-  });
-  if (q.isLoading) return <div style={sub}>Carregando o custo fixo por categoria…</div>;
-  if (q.error) return <div style={{ ...sub, color: "var(--pm-r)" }}>Não consegui ler o custo fixo: {(q.error as Error).message}</div>;
-  const valor = (mes: string | undefined, k: string) => { const r = (q.data ?? []).find((x) => x.mes === mes); return r && n(r[k]) !== 0 ? n(r[k]) : null; };
-  const linhas: LinhaMes[] = FIXAS.map(([k, nome]) => ({ nome, atual: valor(m.mes, k), ant: valor(ant?.mes, k) })).filter((l) => l.atual != null || l.ant != null);
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <TabelaMes mes={m.mes} ant={ant?.mes ?? null} parcial={parcial} linhas={[
-        ...linhas,
-        { nome: "Custo fixo sem ADS", atual: n(m.fixo), ant: ant ? n(ant.fixo) : null, forte: true },
-        { nome: "+ ADS", atual: n(m.ads), ant: ant ? n(ant.ads) : null },
-        { nome: "Custo fixo com ADS", atual: n(m.despesas), ant: ant ? n(ant.despesas) : null, forte: true },
-      ]} />
-      <div style={{ ...sub, padding: "0 8px" }}>
-        As contas a pagar entram no mês do vencimento.{parcial ? " O valor já inclui as que vencem até o fim do mês e muda conforme novas contas são lançadas." : ""}
-      </div>
-      <LinkDre />
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- tela
 export function PainelFinanceiro() {
   const q = useQuery({ queryKey: ["financeiro", "painel"], queryFn: () => rpc<Painel>("financeiro_painel"), staleTime: 5 * 60_000 });
@@ -402,7 +366,7 @@ export function PainelFinanceiro() {
         </div>
       );
       case "ads": return <AdsDetalhe m={atual} ant={antFechado} parcial={ehParcial} />;
-      case "fixo": return <FixoDetalhe m={atual} ant={antFechado} parcial={ehParcial} />;
+      case "fixo": return <CustoFixoDetalhe m={atual} ant={antFechado} parcial={ehParcial} />;
       case "receita": return (
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <Linha nome={`Receita de ${nomeMes(atual.mes)} até agora`} valor={L(atual.receita)} />
