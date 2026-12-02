@@ -481,7 +481,8 @@ async function emitirPedido(conta: string, id: string, apelido: string, o: { con
 const LOJA_DO_CANAL: Record<string, number> = { shopee_bumi: 759046323 };
 const MOTIVOS_DEV = ["cancelado", "falha_entrega", "extravio", "reembolso_produto", "reembolso_dinheiro"];
 type RespDev = { status: number; body: Record<string, unknown> };
-async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number }): Promise<DadosNfe> {
+type Recorte = { sku: string; qtd: number }[];
+async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number; recorte?: Recorte | null }): Promise<DadosNfe> {
   const { data: arq, error } = await admin().storage.from("fiscal-xml").download(venda.xml_path);
   if (error || !arq) throw new Error("não li o XML da nota de venda: " + (error?.message ?? ""));
   const x = lerXml(await arq.text());
@@ -489,22 +490,44 @@ async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 
   const cfg = eFull.config ?? {};
   const mesmaUF = v.dest.ender.UF === eFull.uf;
   const r2 = (n: number) => Math.round(n * 100) / 100;
-  const itens: ItemNfe[] = v.itens.map((i, k) => ({
+  // reembolso PARCIAL: só os SKUs e quantidades reembolsados, cada um apontando para o item de origem na nota de venda.
+  // SKU que não está na nota (ou quantidade maior que a da nota) = para tudo: nunca chuta item.
+  let base = v.itens.map((i, k) => ({ i, nItem: k + 1 }));
+  if (o.recorte?.length) {
+    const nm = (x: unknown) => String(x ?? "").trim().toUpperCase();
+    const pedir = new Map<string, number>();
+    for (const d of o.recorte) pedir.set(nm(d.sku), (pedir.get(nm(d.sku)) ?? 0) + (Number(d.qtd) || 0));
+    const out: typeof base = []; const falta: string[] = [];
+    for (const [sku, q] of pedir) {
+      let resta = q;
+      for (const b of base.filter((x) => nm(x.i.cProd) === sku)) {
+        if (resta <= 0) break;
+        const usa = Math.min(resta, b.i.qCom); if (usa <= 0) continue;
+        const fr = usa / b.i.qCom;
+        out.push({ nItem: b.nItem, i: { ...b.i, qCom: usa, vProd: r2(usa * b.i.vUnCom), vDesc: r2((b.i.vDesc ?? 0) * fr), vFrete: r2((b.i.vFrete ?? 0) * fr), vOutro: r2((b.i.vOutro ?? 0) * fr) } });
+        resta -= usa;
+      }
+      if (resta > 0) falta.push(`${sku} (reembolsado ${q}, na nota ${q - resta})`);
+    }
+    if (falta.length || !out.length) throw new Error("REVISAR_ITENS: o reembolso cita item que não bate com a nota de venda: " + (falta.join(", ") || "nenhum item"));
+    base = out.sort((a, b) => a.nItem - b.nItem);
+  }
+  const itens: ItemNfe[] = base.map(({ i, nItem }) => ({
     cProd: i.cProd, cEAN: i.cEAN, cEANTrib: i.cEANTrib, xProd: i.xProd, NCM: i.NCM, CEST: i.CEST, CFOP: mesmaUF ? op.cfop_interno : op.cfop_interestadual,
     uCom: i.uCom, qCom: i.qCom, vUnCom: i.vUnCom, vProd: i.vProd, vFrete: i.vFrete, vDesc: i.vDesc, vOutro: i.vOutro, orig: i.orig, cstICMS: i.cstICMS,
     cstPIS: op.cst_pis, pPIS: 0, vPIS: 0, cstCOFINS: op.cst_cofins, pCOFINS: 0, vCOFINS: 0, vBCPisCofins: r2(i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0)),
     ipi: cfg.ipi ? { cEnq: String(cfg.ipi.cenq ?? "999"), CST: "49", vBC: 0, pIPI: 0, vIPI: 0 } : null, // entrada: IPI 49 (outras entradas), como o Tiny
-    ref: { chave: venda.chave, nItem: k + 1 }, difal: null, ibscbs: null,
+    ref: { chave: venda.chave, nItem }, difal: null, ibscbs: null,
   }));
   return {
     ...v, ambiente: o.ambiente, natOp: op.natureza, serie: o.serie, numero: o.numero, tpNF: 0, idDest: mesmaUF ? 1 : 2, finNFe: 4, indFinal: 1,
     indPres: String(cfg.ind_pres ?? "2"), indIntermed: "0", intermed: null, refNFe: [] /* a referência vai POR ITEM (DFeReferenciado); as duas juntas = rejeição 1010 da SEFAZ */, dhSaiEnt: null, autXML: (cfg.aut_xml ?? []) as string[], xPed: null,
     itens, modFrete: "9", transporta: null, vol: null, pag: [{ tPag: "90", vPag: 0 }], entrega: null,
-    infCpl: `Devolucao da NF ${venda.numero}/${venda.serie} - pedido ${venda.pedido_ref}`, respTec: null,
+    infCpl: `Devolucao ${o.recorte?.length ? "parcial " : ""}da NF ${venda.numero}/${venda.serie} - pedido ${venda.pedido_ref}`, respTec: null,
   };
 }
 /** confere AO VIVO se a devolução cabe: pedido cancelado na Shopee, ou reembolso aceito que cobre o pedido inteiro */
-async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolean; codigo?: string; erro?: string; guard?: string }> {
+async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolean; codigo?: string; erro?: string; guard?: string; recorte?: Recorte }> {
   const shop = LOJA_DO_CANAL[String(venda.canal)];
   if (!shop) return { ok: false, codigo: "canal_nao_suportado", erro: `a devolução pelo sistema ainda não confere o canal ${venda.canal}` };
   const db = admin();
@@ -513,14 +536,23 @@ async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolea
     const r = (ret ?? [])[0] as any;
     if (!r) return { ok: false, codigo: "nao_cancelado", erro: "o pedido não tem reembolso aceito na Shopee" };
     const norm = (v: unknown) => String(v ?? "").trim().toUpperCase();
-    const devolver = ((r.itens ?? []) as any[]).map((i) => ({ sku: norm(i.sku), qtd: Number(i.qtd ?? 1) || 1 })).filter((i) => i.sku);
+    const devolver = ((r.itens ?? []) as any[]).map((i) => ({ sku: norm(i.sku), cru: String(i.sku ?? "").trim(), qtd: Number(i.qtd ?? 1) || 1 })).filter((i) => i.sku);
     const { data: pi } = await db.from("pedido_itens").select("sku_pai, sku_filho, quantidade").eq("pedido_id", venda.pedido_ref);
-    const itensPed = ((pi ?? []) as any[]).map((p) => ({ pai: norm(p.sku_pai), filho: norm(p.sku_filho), qtd: Number(p.quantidade) || 1 }));
+    const itensPed = ((pi ?? []) as any[]).map((p) => ({ pai: norm(p.sku_pai), filho: norm(p.sku_filho), filhoCru: String(p.sku_filho ?? "").trim(), paiCru: String(p.sku_pai ?? "").trim(), qtd: Number(p.quantidade) || 1 }));
     const { data: ped } = await db.from("pedidos").select("subtotal_produtos").eq("id", venda.pedido_ref).maybeSingle();
     const cobreItens = itensPed.length > 0 && itensPed.every((ip) => { const d = devolver.find((y) => y.sku === ip.pai || y.sku === ip.filho); return !!d && d.qtd >= ip.qtd; });
     const subtotal = Number(ped?.subtotal_produtos ?? 0); const cobreValor = subtotal > 0 && Number(r.refund_amount ?? 0) >= subtotal - 0.01;
     if (cobreItens || cobreValor || devolver.length === 0) return { ok: true, guard: `reembolso_aceito(${r.return_sn}, ${cobreItens ? "itens" : cobreValor ? "valor" : "sem_itens_na_devolucao"})` };
-    return { ok: false, codigo: "reembolso_parcial", erro: `o reembolso ${r.return_sn} cobre só parte do pedido: a devolução parcial pelo sistema ainda não é automática` };
+    // PARCIAL: o SKU da devolução é o do anúncio; a nota traz o SKU vendido com o kit aberto nos componentes
+    const recorte: Recorte = [];
+    for (const d of devolver) {
+      const ip = itensPed.find((y) => y.pai === d.sku || y.filho === d.sku);
+      const skuVendido = ip?.filhoCru || ip?.paiCru || d.cru;
+      const { data: kit } = await db.from("produto_kits").select("sku_componente, quantidade").eq("sku_kit", skuVendido);
+      if ((kit ?? []).length) for (const k of kit as any[]) recorte.push({ sku: String(k.sku_componente), qtd: d.qtd * (Number(k.quantidade) || 1) });
+      else recorte.push({ sku: skuVendido, qtd: d.qtd });
+    }
+    return { ok: true, guard: `reembolso_aceito(${r.return_sn}, parcial)`, recorte };
   }
   const c = await shopeeCtx(shop);
   const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: venda.pedido_ref, response_optional_fields: "order_status" });
@@ -529,7 +561,7 @@ async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolea
   if (st !== "CANCELLED") return { ok: false, codigo: "nao_cancelado", erro: `o pedido está ${st} na Shopee, não cancelado: não gero devolução de pedido ativo` };
   return { ok: true, guard: "cancelado_na_shopee" };
 }
-async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean } | null }): Promise<RespDev> {
+async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; recorte?: Recorte | null } | null }): Promise<RespDev> {
   const db = admin();
   if (!MOTIVOS_DEV.includes(o.motivo)) return { status: 400, body: { ok: false, codigo: "erro", erro: "motivo inválido" } };
   let qv = db.from("nfe_emissao").select("*").eq("ambiente", 1).eq("operacao", "venda");
@@ -548,7 +580,7 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
 
   // ensaio no ambiente de testes da SEFAZ: não grava nada e não usa número de produção
   if (o.teste) {
-    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 2, serie: em.serie, numero: o.teste.numero });
+    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 2, serie: em.serie, numero: o.teste.numero, recorte: o.teste.recorte });
     const r = await nfeAssinada(d, assinadorDe(em));
     const fl = folhas(lerXml(r.xml).NFe.infNFe);
     for (const k of Object.keys(fl)) if (/^(dest|entrega)\//.test(k) && !/(UF|indIEDest|cMun|xMun)$/.test(k)) fl[k] = fl[k].map((x) => "***" + x.length);
@@ -576,9 +608,9 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
     return ult?.numero ? Number(ult.numero) + 1 : Number(eFull.config?.proximo_numero_devolucao ?? 1);
   };
   if (!o.confirmar) {
-    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo() });
+    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo(), recorte: gd.recorte });
     const r = await nfeAssinada(d, assinadorDe(em));
-    return { status: 200, body: { ok: true, previa: true, guard: gd.guard, ...resumoDe(d, r.chave, r.totais.vNF) } };
+    return { status: 200, body: { ok: true, previa: true, guard: gd.guard, parcial: !!gd.recorte, ...resumoDe(d, r.chave, r.totais.vNF) } };
   }
   // numeração: uma emissão por vez (a mesma trava da rotina de vendas), solta sozinha em 3 min
   const token = crypto.randomUUID(); let travou = false;
@@ -590,11 +622,11 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   if (!travou) return { status: 423, body: { ok: false, codigo: "ocupado", erro: "outra emissão em andamento: tenta na próxima rodada" } };
   try {
     const agora = () => new Date().toISOString();
-    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo() });
+    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo(), recorte: gd.recorte });
     const r = await nfeAssinada(d, assinadorDe(em));
-    const resumo = { guard: gd.guard, ...resumoDe(d, r.chave, r.totais.vNF) };
+    const resumo = { guard: gd.guard, parcial: !!gd.recorte, ...resumoDe(d, r.chave, r.totais.vNF) };
     const linha = { emitente_id: em.id, operacao: "devolucao", canal: venda.canal, pedido_ref: venda.pedido_ref, ref_chave: venda.chave, ambiente: 1, serie, numero: d.numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
-      dados: { motivo: o.motivo, guard: gd.guard, venda: { id: venda.id, numero: venda.numero, serie: venda.serie, chave: venda.chave }, loja: venda.dados?.loja ?? null, cliente: d.dest.xNome,
+      dados: { motivo: o.motivo, guard: gd.guard, parcial: !!gd.recorte, venda: { id: venda.id, numero: venda.numero, serie: venda.serie, chave: venda.chave }, loja: venda.dados?.loja ?? null, cliente: d.dest.xNome,
         doc_tipo: String(d.dest.doc).length === 14 ? "cnpj" : "cpf", uf: d.dest.ender.UF, cidade: d.dest.ender.xMun, natureza: d.natOp, itens: d.itens.map((i) => ({ sku: i.cProd, nome: i.xProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP })) },
       tentativas: (ja?.tentativas ?? 0) + 1, criado_por: o.criadoPor, atualizado_em: agora() };
     const gravou = ja ? await db.from("nfe_emissao").update(linha).eq("id", ja.id).select("id").single() : await db.from("nfe_emissao").insert(linha).select("id").single();
@@ -947,12 +979,17 @@ Deno.serve(async (req) => {
       const pedido = String(b.pedido ?? u.searchParams.get("pedido") ?? "").trim(); const chaveVenda = String(b.chave_venda ?? u.searchParams.get("chave_venda") ?? "").replace(/\D/g, "");
       const motivo = String(b.motivo ?? u.searchParams.get("motivo") ?? "cancelado");
       if (!pedido && chaveVenda.length !== 44) return json({ erro: "informe o pedido ou a chave da nota de venda" }, 400);
-      const teste = u.searchParams.get("teste") === "1" ? { numero: Number(u.searchParams.get("numero") ?? 0), enviar: u.searchParams.get("enviar") === "1" } : null;
+      const teste = u.searchParams.get("teste") === "1" ? { numero: Number(u.searchParams.get("numero") ?? 0), enviar: u.searchParams.get("enviar") === "1",
+        recorte: (u.searchParams.get("itens") ?? "").split(",").map((x) => x.trim()).filter(Boolean).map((x) => ({ sku: x.split(":")[0], qtd: Number(x.split(":")[1] ?? 1) })) } : null;
       if (teste && !teste.numero) return json({ erro: "no ensaio, informe o numero" }, 400);
       const confirmar = (b.confirmar === true || u.searchParams.get("confirmar") === "1") && servico; // emissão real: só a rotina
       const r = await emitirDevolucao({ pedido: pedido || undefined, chaveVenda: chaveVenda.length === 44 ? chaveVenda : undefined, motivo, confirmar, criadoPor: String(b.por ?? (servico ? "automatico" : "ensaio")), teste });
       return json(r.body, r.status);
-    } catch (e) { return json({ ok: false, codigo: "erro", erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
+    } catch (e) {
+      const m = String((e as Error).message ?? e);
+      if (m.startsWith("REVISAR_ITENS:")) return json({ ok: false, codigo: "revisar_itens", erro: m.slice(15).trim().slice(0, 400) }, 409);
+      return json({ ok: false, codigo: "erro", erro: m.slice(0, 500) }, 500);
+    }
   }
   if (modulo === "auto") {
     // Rotina automática (cron): nota pelo app para pedido APROVADO da Shopee Bumi. Só executa a regra fixa;

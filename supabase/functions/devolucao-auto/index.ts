@@ -476,14 +476,14 @@ serve(async (req: Request) => {
         const tent = Number(f.tentativas || 0) + 1;
         let upd: Record<string, unknown>;
         if (cod === "autorizada") {
-          upd = { estado: "emitida", numero_nota: String(r.numero), proxima_em: null, detalhe: `autorizada ${r.chave} (emissor do sistema, NF ${r.numero}/${r.serie}, ${r.guard ?? ""})` };
+          upd = { estado: "emitida", numero_nota: String(r.numero), proxima_em: null, itens_parcial: r.parcial === true, detalhe: `autorizada ${r.chave} (emissor do sistema, NF ${r.numero}/${r.serie}, ${r.guard ?? ""})` };
         } else if (cod === "ja_existe" && r?.nota?.estado === "autorizada") {
           upd = { estado: "emitida", numero_nota: String(r.nota.numero), proxima_em: null, detalhe: `autorizada ${r.nota.chave} (emissor do sistema, NF ${r.nota.numero}/${r.nota.serie})` };
         } else if (cod === "ja_existe" && r?.no_tiny) {
           upd = { estado: "ja_existe", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
         } else if (cod === "nao_cancelado") {
           upd = { estado: "nao_cancelado", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
-        } else if (cod === "reembolso_parcial" || cod === "regime_nao_suportado" || cod === "canal_nao_suportado" || cod === "sem_nota_do_sistema") {
+        } else if (cod === "reembolso_parcial" || cod === "revisar_itens" || cod === "regime_nao_suportado" || cod === "canal_nao_suportado" || cod === "sem_nota_do_sistema") {
           upd = { estado: "revisar", proxima_em: null, detalhe: String(r.erro ?? cod).slice(0, 300) };
         } else if (cod === "rejeitada") {
           const msg = `a SEFAZ recusou a devolucao pelo sistema: ${r.cStat ?? ""} ${r.xMotivo ?? ""}`.slice(0, 300);
