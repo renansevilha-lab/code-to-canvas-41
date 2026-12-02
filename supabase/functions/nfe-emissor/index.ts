@@ -193,6 +193,8 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
   const { data: op } = await db.from("nfe_regra_operacao").select("natureza").eq("emitente_id", em.id).eq("operacao", "venda").single();
   const cfg = eFull.config ?? {}; const ee = eFull.endereco ?? {};
+  // pedido do marketplace: no Tiny da SVL o pedido é uma cópia sem canal, e o número da Shopee vem na ordem de compra
+  const xPedPedido = String(p.ecommerce?.numeroPedidoEcommerce || p.numeroOrdemCompra || "") || undefined;
   const ent = p.enderecoEntrega?.cpfCnpj ? p.enderecoEntrega : null; const cli = p.cliente ?? {}; const end = cli.endereco ?? {};
   const doc = String(cli.cpfCnpj ?? "").replace(/\D/g, "");
   if (doc.length !== 11 && doc.length !== 14) throw new Error("o pedido está sem CPF/CNPJ do cliente");
@@ -217,12 +219,12 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     const q = Number(it.quantidade);
     pesoL += q * Number(pd.dimensoes?.pesoLiquido ?? 0); pesoB += q * Number(pd.dimensoes?.pesoBruto ?? 0);
     itens.push({
-      cProd: String(it.produto.sku), cEAN: String(pd.gtin ?? ""), xProd: semAcento(it.produto.descricao), NCM: ncm, CEST: String(pd.cest ?? pd.tributacao?.cest ?? ""), cBenef: c.c_benef ?? undefined, CFOP: c.cfop,
+      cProd: String(it.produto.sku), cEAN: String(pd.gtin ?? ""), cEANTrib: String(pd.gtinEmbalagem ?? "") || undefined, xProd: semAcento(it.produto.descricao), NCM: ncm, CEST: String(pd.cest ?? pd.tributacao?.cest ?? ""), cBenef: c.c_benef ?? undefined, CFOP: c.cfop,
       uCom: semAcento(pd.unidade || "UN"), qCom: q, vUnCom: Number(it.valorUnitario), vProd: vProds[i], vDesc: descs[i], vFrete: fretes[i], vOutro: outros[i], orig,
       cstICMS: c.cst_icms, vBC: Number(c.v_bc), pICMS: Number(c.p_icms), vICMS: Number(c.v_icms),
       difal: c.cst_icms === "00" && uf !== em.uf && indIE === "9" ? { vBC: base, pFCP: Number(c.p_fcp), pInterna: Number(c.aliq_interna_destino), pInter: Number(c.p_icms), vFCP: Number(c.v_fcp), vDifal: Number(c.v_difal) } : null,
       cstPIS: c.cst_pis, pPIS: Number(c.p_pis), vPIS: Number(c.v_pis), cstCOFINS: c.cst_cofins, pCOFINS: Number(c.p_cofins), vCOFINS: Number(c.v_cofins), vBCPisCofins: base,
-      xPed: p.ecommerce?.numeroPedidoEcommerce || undefined,
+      xPed: xPedPedido,
       ipi: c.ipi ? { cEnq: c.ipi.cenq, CST: c.ipi.cst, vBC: Number(c.ipi.v_bc), pIPI: 0, vIPI: 0 } : null,
       ibscbs: c.ibs ? { CST: c.ibs.cst, cClassTrib: c.ibs.cclasstrib, vBC: Number(c.ibs.v_bc), pIBSUF: Number(c.ibs.p_ibs_uf), vIBSUF: Number(c.ibs.v_ibs_uf), pIBSMun: Number(c.ibs.p_ibs_mun), vIBSMun: Number(c.ibs.v_ibs_mun), vIBS: r2(Number(c.ibs.v_ibs_uf) + Number(c.ibs.v_ibs_mun)), pCBS: Number(c.ibs.p_cbs), vCBS: Number(c.ibs.v_cbs) } : null,
     });
@@ -237,7 +239,7 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const dados: DadosNfe = {
     ambiente: 2, cUF: "35", cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: op?.natureza ?? "Venda de Mercadoria", serie: em.serie, numero, dhEmi: agora, dhSaiEnt: agora,
     tpNF: 1, idDest: uf === em.uf ? 1 : 2, cMunFG: ee.cMun, finNFe: 1, indFinal: 1, indPres: cfg.ind_pres ?? "2", indIntermed: cfg.ind_intermed ?? "0", verProc: "OttzGestao 1.0",
-    autXML: cfg.aut_xml ?? [], xPed: p.ecommerce?.numeroPedidoEcommerce || null,
+    autXML: cfg.aut_xml ?? [], xPed: xPedPedido ?? null,
     emit: { CNPJ: eFull.cnpj, xNome: eFull.razao_social, xFant: eFull.fantasia ?? undefined, IE: eFull.ie, CRT: String(eFull.crt), ender: ee },
     dest: { doc, xNome: semAcento(cli.nome), indIEDest: indIE, IE: ie || undefined, email: cli.emailNfe || cli.email || undefined,
       ender: { xLgr: semAcento(end.endereco), nro: semAcento(end.numero) || "S/N", xCpl: semAcento(end.complemento) || undefined, xBairro: semAcento(end.bairro), cMun, xMun: semAcento(end.municipio), UF: uf, CEP: String(end.cep ?? ""), fone: cli.celular || cli.telefone || undefined } },
@@ -250,10 +252,12 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
       : Number(x.tipoPagamento) === 99 ? { tPag: "99", xPag: "Outros", vPag: Number(x.valor) }
       : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })
       // sem pagamento informado no pedido: como o Tiny faz por canal (Mercado Livre = "Outros"; os demais = carteira digital)
+      : cfg.pag_sem_integrado === "90" ? [{ tPag: "90", vPag: 0 }] // SVL: o Tiny manda "sem pagamento" no pedido cópia
       : /mercado livre/i.test(String(p.ecommerce?.nome ?? "")) ? [{ tPag: "99", xPag: "Outros", vPag: vNF }] : [{ tPag: "18", vPag: vNF, tpIntegra: "2" }],
     entrega: entregaDif ? { doc: String(ent.cpfCnpj), xNome: semAcento(ent.nomeDestinatario) || undefined,
       ender: { xLgr: semAcento(ent.endereco), nro: semAcento(ent.numero) || "S/N", xCpl: semAcento(ent.complemento) || undefined, xBairro: semAcento(ent.bairro), cMun: cMunEnt, xMun: semAcento(ent.municipio), UF: String(ent.uf).toUpperCase(), CEP: String(ent.cep ?? "") } } : null,
-    infCpl: `Ref. ao pedido numero ${p.ecommerce?.numeroPedidoEcommerce ?? ""}<br />N Pedido: ${p.numeroPedido}`, respTec: null,
+    infCpl: cfg.inf_cpl_observacoes ? semAcento(String(p.observacoes ?? "")).trim().replace(/\r?\n/g, "<br />") || undefined
+      : `Ref. ao pedido numero ${p.ecommerce?.numeroPedidoEcommerce ?? ""}<br />N Pedido: ${p.numeroPedido}`, respTec: null,
   };
   if (ent && String(ent.cpfCnpj).replace(/\D/g, "") !== doc) avisos.push("o CPF/CNPJ da entrega é diferente do cliente");
   return { dados, emitente: em, pedido: p, avisos };
