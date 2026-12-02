@@ -773,7 +773,7 @@ Deno.serve(async (req) => {
         response_optional_fields: "buyer_user_id,buyer_username,estimated_shipping_fee,recipient_address,actual_shipping_fee,goods_to_declare,note,note_update_time,item_list,pay_time,dropshipper,dropshipper_phone,split_up,buyer_cancel_reason,cancel_by,cancel_reason,actual_shipping_fee_confirmed,buyer_cpf_id,fulfillment_flag,pickup_done_time,package_list,shipping_carrier,payment_method,total_amount,invoice_data,order_chargeable_weight_gram,return_request_due_date,edt" });
       const esc = await shopeeGet(c, "/api/v2/payment/get_escrow_detail", { order_sn: pedido });
       const inv = await shopeePost(c, "/api/v2/order/get_buyer_invoice_info", { queries: [{ order_sn: pedido }] });
-      const doc = await shopeeGet(c, "/api/v2/logistics/get_shipping_document_data_info", { order_sn: pedido }).catch((e) => ({ erro: String(e) }));
+      const doc = await shopeePost(c, "/api/v2/logistics/get_shipping_document_data_info", { order_sn: pedido, recipient_address_info: ["name","phone","full_address","town","district","city","state","region","zipcode"].map((key) => ({ key })) }).catch((e) => ({ erro: String(e) }));
       const tapa = (v: any, k = ""): any => {
         if (Array.isArray(v)) return v.map((x) => tapa(x, k));
         if (v && typeof v === "object") { const o: any = {}; for (const kk of Object.keys(v)) o[kk] = tapa(v[kk], kk); return o; }
