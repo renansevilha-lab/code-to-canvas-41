@@ -732,7 +732,7 @@ Deno.serve(async (req) => {
     if (!quem?.user) return json({ erro: "faça login" }, 401);
     const { data: pode } = await usuario.rpc("tem_modulo", { p_modulo: "financeiro" });
     if (pode !== true) return json({ erro: "sem permissão (módulo financeiro)" }, 403);
-    const id = Number(u.searchParams.get("id") ?? 0);
+    const id = (u.searchParams.get("id") ?? "").trim(); if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ erro: "informe o id da nota" }, 400);
     const { data: nf } = await admin().from("nfe_emissao").select("chave, xml_path, numero, serie").eq("id", id).maybeSingle();
     if (!nf?.xml_path) return json({ erro: "nota sem XML autorizado" }, 404);
     const { data: arq, error } = await admin().storage.from("fiscal-xml").download(nf.xml_path);

@@ -111,6 +111,7 @@ const ROTA_MODULO: Array<[string, string]> = [
   ["/usuarios", "todos"],
   ["/financeiro", "financeiro"],
   ["/contas-pagar", "financeiro"],
+  ["/notas-fiscais", "financeiro"],
   ["/fluxo-caixa", "financeiro"],
   ["/carteira-saldos", "financeiro"],
   ["/carteira", "financeiro"],

@@ -34,6 +34,7 @@ import { Route as HistoricoSeparacaoRouteImport } from './routes/historico-separ
 import { Route as MapeamentoSkusRouteImport } from './routes/mapeamento-skus'
 import { Route as MetasRouteImport } from './routes/metas'
 import { Route as MonitoramentoRouteImport } from './routes/monitoramento'
+import { Route as NotasFiscaisRouteImport } from './routes/notas-fiscais'
 import { Route as PedidosRouteImport } from './routes/pedidos'
 import { Route as PedidosIntegradosRouteImport } from './routes/pedidos-integrados'
 import { Route as PesquisaProdutosRouteImport } from './routes/pesquisa-produtos'
@@ -183,6 +184,11 @@ const MetasRoute = MetasRouteImport.update({
 const MonitoramentoRoute = MonitoramentoRouteImport.update({
   id: '/monitoramento',
   path: '/monitoramento',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NotasFiscaisRoute = NotasFiscaisRouteImport.update({
+  id: '/notas-fiscais',
+  path: '/notas-fiscais',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PedidosRoute = PedidosRouteImport.update({
@@ -337,6 +343,7 @@ export interface FileRoutesByFullPath {
   '/mapeamento-skus': typeof MapeamentoSkusRoute
   '/metas': typeof MetasRoute
   '/monitoramento': typeof MonitoramentoRoute
+  '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
@@ -389,6 +396,7 @@ export interface FileRoutesByTo {
   '/mapeamento-skus': typeof MapeamentoSkusRoute
   '/metas': typeof MetasRoute
   '/monitoramento': typeof MonitoramentoRoute
+  '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
@@ -442,6 +450,7 @@ export interface FileRoutesById {
   '/mapeamento-skus': typeof MapeamentoSkusRoute
   '/metas': typeof MetasRoute
   '/monitoramento': typeof MonitoramentoRoute
+  '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
@@ -496,6 +505,7 @@ export interface FileRouteTypes {
     | '/mapeamento-skus'
     | '/metas'
     | '/monitoramento'
+    | '/notas-fiscais'
     | '/pedidos'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
@@ -548,6 +558,7 @@ export interface FileRouteTypes {
     | '/mapeamento-skus'
     | '/metas'
     | '/monitoramento'
+    | '/notas-fiscais'
     | '/pedidos'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
@@ -600,6 +611,7 @@ export interface FileRouteTypes {
     | '/mapeamento-skus'
     | '/metas'
     | '/monitoramento'
+    | '/notas-fiscais'
     | '/pedidos'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
@@ -653,6 +665,7 @@ export interface RootRouteChildren {
   MapeamentoSkusRoute: typeof MapeamentoSkusRoute
   MetasRoute: typeof MetasRoute
   MonitoramentoRoute: typeof MonitoramentoRoute
+  NotasFiscaisRoute: typeof NotasFiscaisRoute
   PedidosRoute: typeof PedidosRoute
   PedidosIntegradosRoute: typeof PedidosIntegradosRoute
   PesquisaProdutosRoute: typeof PesquisaProdutosRoute
@@ -855,6 +868,13 @@ declare module '@tanstack/react-router' {
       path: '/monitoramento'
       fullPath: '/monitoramento'
       preLoaderRoute: typeof MonitoramentoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/notas-fiscais': {
+      id: '/notas-fiscais'
+      path: '/notas-fiscais'
+      fullPath: '/notas-fiscais'
+      preLoaderRoute: typeof NotasFiscaisRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pedidos': {
@@ -1061,6 +1081,7 @@ const rootRouteChildren: RootRouteChildren = {
   MapeamentoSkusRoute: MapeamentoSkusRoute,
   MetasRoute: MetasRoute,
   MonitoramentoRoute: MonitoramentoRoute,
+  NotasFiscaisRoute: NotasFiscaisRoute,
   PedidosRoute: PedidosRoute,
   PedidosIntegradosRoute: PedidosIntegradosRoute,
   PesquisaProdutosRoute: PesquisaProdutosRoute,
