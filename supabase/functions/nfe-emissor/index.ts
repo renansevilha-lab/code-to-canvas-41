@@ -705,7 +705,7 @@ Deno.serve(async (req) => {
     // sonda de leitura do Tiny (pedido, produto): dados do cliente saem mascarados
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
     const caminho = u.searchParams.get("caminho") ?? "";
-    if (!/^\/(pedidos|produtos|notas)\/\d+$/.test(caminho) && !/^\/pedidos\?((cpfCnpj|dataInicial|dataFinal|numero|situacao|limit|offset)=[\w.\-]+&?)+$/.test(caminho)) return json({ erro: "caminho não permitido" }, 400);
+    if (!/^\/(pedidos|produtos|notas|estoque)\/\d+$/.test(caminho) && !/^\/pedidos\?((cpfCnpj|dataInicial|dataFinal|numero|situacao|limit|offset)=[\w.\-]+&?)+$/.test(caminho)) return json({ erro: "caminho não permitido" }, 400);
     const r = await tinyGet(u.searchParams.get("conta") === "svl" ? "svl" : "ottz", caminho);
     return json({ http: r.http, corpo: mascarar(r.corpo) });
   }
