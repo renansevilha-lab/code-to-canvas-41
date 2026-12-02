@@ -474,6 +474,152 @@ async function emitirPedido(conta: string, id: string, apelido: string, o: { con
   await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
   return { status: 200, body: { ok: false, cStat, xMotivo, http: e.http, ...resumo } };
 }
+// ---------- DEVOLUÇÃO (nota de entrada) de uma venda cuja nota é do SISTEMA — 02/dez/2026, pedido do dono ----------
+// Espelha a nota de venda guardada (mesmos itens, valores e cliente), com as regras da devolução do emitente
+// (nfe_regra_operacao) e a referência à venda POR ITEM (DFeReferenciado), igual à devolução que o Tiny emite.
+// Só Simples Nacional por enquanto (SVL). Uma devolução por pedido (único emitente+ambiente+operação+pedido).
+const LOJA_DO_CANAL: Record<string, number> = { shopee_bumi: 759046323 };
+const MOTIVOS_DEV = ["cancelado", "falha_entrega", "extravio", "reembolso_produto", "reembolso_dinheiro"];
+type RespDev = { status: number; body: Record<string, unknown> };
+async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number }): Promise<DadosNfe> {
+  const { data: arq, error } = await admin().storage.from("fiscal-xml").download(venda.xml_path);
+  if (error || !arq) throw new Error("não li o XML da nota de venda: " + (error?.message ?? ""));
+  const x = lerXml(await arq.text());
+  const v = dadosDeXml((x.nfeProc?.NFe ?? x.NFe).infNFe, o.serie, o.numero);
+  const cfg = eFull.config ?? {};
+  const mesmaUF = v.dest.ender.UF === eFull.uf;
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const itens: ItemNfe[] = v.itens.map((i, k) => ({
+    cProd: i.cProd, cEAN: i.cEAN, cEANTrib: i.cEANTrib, xProd: i.xProd, NCM: i.NCM, CEST: i.CEST, CFOP: mesmaUF ? op.cfop_interno : op.cfop_interestadual,
+    uCom: i.uCom, qCom: i.qCom, vUnCom: i.vUnCom, vProd: i.vProd, vFrete: i.vFrete, vDesc: i.vDesc, vOutro: i.vOutro, orig: i.orig, cstICMS: i.cstICMS,
+    cstPIS: op.cst_pis, pPIS: 0, vPIS: 0, cstCOFINS: op.cst_cofins, pCOFINS: 0, vCOFINS: 0, vBCPisCofins: r2(i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0)),
+    ipi: cfg.ipi ? { cEnq: String(cfg.ipi.cenq ?? "999"), CST: "49", vBC: 0, pIPI: 0, vIPI: 0 } : null, // entrada: IPI 49 (outras entradas), como o Tiny
+    ref: { chave: venda.chave, nItem: k + 1 }, difal: null, ibscbs: null,
+  }));
+  return {
+    ...v, ambiente: o.ambiente, natOp: op.natureza, serie: o.serie, numero: o.numero, tpNF: 0, idDest: mesmaUF ? 1 : 2, finNFe: 4, indFinal: 1,
+    indPres: String(cfg.ind_pres ?? "2"), indIntermed: "0", intermed: null, refNFe: [], dhSaiEnt: null, autXML: (cfg.aut_xml ?? []) as string[], xPed: null,
+    itens, modFrete: "9", transporta: null, vol: null, pag: [{ tPag: "90", vPag: 0 }], entrega: null,
+    infCpl: `Devolucao da NF ${venda.numero}/${venda.serie} - pedido ${venda.pedido_ref}`, respTec: null,
+  };
+}
+/** confere AO VIVO se a devolução cabe: pedido cancelado na Shopee, ou reembolso aceito que cobre o pedido inteiro */
+async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolean; codigo?: string; erro?: string; guard?: string }> {
+  const shop = LOJA_DO_CANAL[String(venda.canal)];
+  if (!shop) return { ok: false, codigo: "canal_nao_suportado", erro: `a devolução pelo sistema ainda não confere o canal ${venda.canal}` };
+  const db = admin();
+  if (motivo.startsWith("reembolso")) {
+    const { data: ret } = await db.from("shopee_devolucoes").select("return_sn, itens, refund_amount").eq("order_sn", venda.pedido_ref).eq("shop_id", shop).eq("status", "ACCEPTED").order("create_time", { ascending: false }).limit(1);
+    const r = (ret ?? [])[0] as any;
+    if (!r) return { ok: false, codigo: "nao_cancelado", erro: "o pedido não tem reembolso aceito na Shopee" };
+    const norm = (v: unknown) => String(v ?? "").trim().toUpperCase();
+    const devolver = ((r.itens ?? []) as any[]).map((i) => ({ sku: norm(i.sku), qtd: Number(i.qtd ?? 1) || 1 })).filter((i) => i.sku);
+    const { data: pi } = await db.from("pedido_itens").select("sku_pai, sku_filho, quantidade").eq("pedido_id", venda.pedido_ref);
+    const itensPed = ((pi ?? []) as any[]).map((p) => ({ pai: norm(p.sku_pai), filho: norm(p.sku_filho), qtd: Number(p.quantidade) || 1 }));
+    const { data: ped } = await db.from("pedidos").select("subtotal_produtos").eq("id", venda.pedido_ref).maybeSingle();
+    const cobreItens = itensPed.length > 0 && itensPed.every((ip) => { const d = devolver.find((y) => y.sku === ip.pai || y.sku === ip.filho); return !!d && d.qtd >= ip.qtd; });
+    const subtotal = Number(ped?.subtotal_produtos ?? 0); const cobreValor = subtotal > 0 && Number(r.refund_amount ?? 0) >= subtotal - 0.01;
+    if (cobreItens || cobreValor || devolver.length === 0) return { ok: true, guard: `reembolso_aceito(${r.return_sn}, ${cobreItens ? "itens" : cobreValor ? "valor" : "sem_itens_na_devolucao"})` };
+    return { ok: false, codigo: "reembolso_parcial", erro: `o reembolso ${r.return_sn} cobre só parte do pedido: a devolução parcial pelo sistema ainda não é automática` };
+  }
+  const c = await shopeeCtx(shop);
+  const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: venda.pedido_ref, response_optional_fields: "order_status" });
+  const st = det?.response?.order_list?.[0]?.order_status;
+  if (!st) return { ok: false, codigo: "erro", erro: "a Shopee não devolveu o pedido: " + String(det?.message ?? det?.error ?? "").slice(0, 120) };
+  if (st !== "CANCELLED") return { ok: false, codigo: "nao_cancelado", erro: `o pedido está ${st} na Shopee, não cancelado: não gero devolução de pedido ativo` };
+  return { ok: true, guard: "cancelado_na_shopee" };
+}
+async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean } | null }): Promise<RespDev> {
+  const db = admin();
+  if (!MOTIVOS_DEV.includes(o.motivo)) return { status: 400, body: { ok: false, codigo: "erro", erro: "motivo inválido" } };
+  let qv = db.from("nfe_emissao").select("*").eq("ambiente", 1).eq("operacao", "venda");
+  qv = o.chaveVenda ? qv.eq("chave", o.chaveVenda) : qv.eq("pedido_ref", String(o.pedido ?? ""));
+  const { data: vendas, error: eV } = await qv.limit(2);
+  if (eV) return { status: 500, body: { ok: false, codigo: "erro", erro: "não li a nota de venda: " + eV.message } };
+  const venda = (vendas ?? []).find((n: any) => n.estado === "autorizada") as any;
+  if (!venda || !venda.xml_path) return { status: 404, body: { ok: false, codigo: "sem_nota_do_sistema", erro: "não há nota de venda autorizada pelo sistema para este pedido" } };
+  const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", venda.emitente_id).single();
+  const em = await emitenteDe({ apelido: eFull.apelido });
+  if (Number(eFull.crt) !== 1) return { status: 400, body: { ok: false, codigo: "regime_nao_suportado", erro: `a devolução pelo sistema só está pronta para empresa do Simples (emitente ${eFull.apelido} é CRT ${eFull.crt})` } };
+  const { data: op } = await db.from("nfe_regra_operacao").select("*").eq("emitente_id", em.id).eq("operacao", "devolucao").maybeSingle();
+  if (!op) return { status: 400, body: { ok: false, codigo: "erro", erro: "a empresa não tem a regra da devolução cadastrada" } };
+  const resumoDe = (d: DadosNfe, chave: string, vNF: number) => ({ emitente: eFull.apelido, pedido: venda.pedido_ref, motivo: o.motivo, venda: { numero: venda.numero, serie: venda.serie, chave: venda.chave },
+    serie: d.serie, numero: d.numero, chave, v_nf: vNF, natureza: d.natOp, destino_uf: d.dest.ender.UF, itens: d.itens.map((i) => ({ sku: i.cProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP })) });
+
+  // ensaio no ambiente de testes da SEFAZ: não grava nada e não usa número de produção
+  if (o.teste) {
+    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 2, serie: em.serie, numero: o.teste.numero });
+    const r = await nfeAssinada(d, assinadorDe(em));
+    const fl = folhas(lerXml(r.xml).NFe.infNFe);
+    for (const k of Object.keys(fl)) if (/^(dest|entrega)\//.test(k) && !/(UF|indIEDest|cMun|xMun)$/.test(k)) fl[k] = fl[k].map((x) => "***" + x.length);
+    const base = { ok: true, teste: true, ...resumoDe(d, r.chave, r.totais.vNF), folhas: fl };
+    if (!o.teste.enviar) return { status: 200, body: base };
+    const e = await soapBanco(em, SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12)));
+    const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+    return { status: 200, body: { ...base, folhas: undefined, http: e.http, cStat: tag(prot, "cStat") ?? tag(e.texto, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt") } };
+  }
+
+  // produção
+  const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "devolucao").eq("pedido_ref", venda.pedido_ref).maybeSingle();
+  if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
+    return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `este pedido já tem devolução pelo sistema (${ja.estado})`, nota: { numero: ja.numero, serie: ja.serie, chave: ja.chave, estado: ja.estado } } };
+  if (eFull.apelido === "svl") {
+    const { data: noTiny } = await db.from("devolucoes_svl_base").select("id_nota, numero").eq("chave_referenciada", venda.chave).limit(1);
+    if ((noTiny ?? []).length) return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `já existe devolução desta nota no Tiny (nº ${(noTiny as any[])[0].numero})`, no_tiny: true } };
+  }
+  const gd = await guardaDevolucao(venda, o.motivo);
+  if (!gd.ok) return { status: 409, body: { ok: false, codigo: gd.codigo, erro: gd.erro } };
+  const serie = Number(eFull.config?.serie_devolucao ?? eFull.config?.serie_producao ?? em.serie);
+  const proximo = async () => {
+    if (ja?.numero && Number(ja.serie) === serie) return Number(ja.numero); // rejeitada: o número não foi usado
+    const { data: ult } = await db.from("nfe_emissao").select("numero").eq("emitente_id", em.id).eq("ambiente", 1).eq("serie", serie).order("numero", { ascending: false }).limit(1).maybeSingle();
+    return ult?.numero ? Number(ult.numero) + 1 : Number(eFull.config?.proximo_numero_devolucao ?? 1);
+  };
+  if (!o.confirmar) {
+    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo() });
+    const r = await nfeAssinada(d, assinadorDe(em));
+    return { status: 200, body: { ok: true, previa: true, guard: gd.guard, ...resumoDe(d, r.chave, r.totais.vNF) } };
+  }
+  // numeração: uma emissão por vez (a mesma trava da rotina de vendas), solta sozinha em 3 min
+  const token = crypto.randomUUID(); let travou = false;
+  for (let t = 0; t < 4 && !travou; t++) {
+    const { data: trava } = await db.from("atendimento_config").update({ valor: token, atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe")
+      .or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180_000).toISOString()}`).select("chave");
+    travou = !!trava?.length; if (!travou) await new Promise((ok) => setTimeout(ok, 4000));
+  }
+  if (!travou) return { status: 423, body: { ok: false, codigo: "ocupado", erro: "outra emissão em andamento: tenta na próxima rodada" } };
+  try {
+    const agora = () => new Date().toISOString();
+    const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo() });
+    const r = await nfeAssinada(d, assinadorDe(em));
+    const resumo = { guard: gd.guard, ...resumoDe(d, r.chave, r.totais.vNF) };
+    const linha = { emitente_id: em.id, operacao: "devolucao", canal: venda.canal, pedido_ref: venda.pedido_ref, ref_chave: venda.chave, ambiente: 1, serie, numero: d.numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
+      dados: { motivo: o.motivo, guard: gd.guard, venda: { id: venda.id, numero: venda.numero, serie: venda.serie, chave: venda.chave }, loja: venda.dados?.loja ?? null, cliente: d.dest.xNome,
+        doc_tipo: String(d.dest.doc).length === 14 ? "cnpj" : "cpf", uf: d.dest.ender.UF, cidade: d.dest.ender.xMun, natureza: d.natOp, itens: d.itens.map((i) => ({ sku: i.cProd, nome: i.xProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP })) },
+      tentativas: (ja?.tentativas ?? 0) + 1, criado_por: o.criadoPor, atualizado_em: agora() };
+    const gravou = ja ? await db.from("nfe_emissao").update(linha).eq("id", ja.id).select("id").single() : await db.from("nfe_emissao").insert(linha).select("id").single();
+    if (gravou.error) return { status: 500, body: { ok: false, codigo: "erro", erro: "não gravei o registro antes do envio, nada foi enviado: " + gravou.error.message } };
+    const rowId = gravou.data.id; const aamm = agora().slice(0, 7);
+    await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
+    let e;
+    try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
+    catch (err) {
+      await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+      return { status: 502, body: { ok: false, codigo: "incerto", erro: "o envio não teve resposta: a rotina consulta a chave antes de qualquer reenvio", ...resumo } };
+    }
+    const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+    const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
+    if (cStat === "100" || cStat === "150") {
+      const path = await guardarProc(r.xml, prot, aamm, r.chave);
+      await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
+      return { status: 200, body: { ok: true, codigo: "autorizada", cStat, xMotivo, protocolo: nProt, ...resumo } };
+    }
+    await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+    return { status: 200, body: { ok: false, codigo: cStat ? "rejeitada" : "incerto", cStat, xMotivo, ...resumo } };
+  } finally {
+    await db.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe").eq("valor", token);
+  }
+}
 /** junta a nota assinada e o protocolo (nfeProc) e guarda no bucket */
 async function guardarProc(xmlAssinado: string, prot: string, aamm: string, chave: string) {
   const protNs = prot.startsWith("<protNFe xmlns") ? prot : prot.replace("<protNFe", `<protNFe xmlns="http://www.portalfiscal.inf.br/nfe"`);
@@ -564,7 +710,7 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
     } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_consulta", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
   // 2) nota autorizada que ainda não foi aceita pela Shopee (até 4 tentativas)
-  const { data: semShopee } = await db.from("nfe_emissao").select("id, pedido_ref, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("estado", "autorizada").eq("canal", "shopee_bumi")
+  const { data: semShopee } = await db.from("nfe_emissao").select("id, pedido_ref, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").eq("canal", "shopee_bumi")
     .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).limit(50);
   for (const n of ((semShopee ?? []) as any[]).filter((x) => x.dados?.shopee?.ok !== true && Number(x.dados?.shopee?.tentativas ?? 0) < 4)) {
     if (!tempo()) break;
@@ -789,6 +935,24 @@ Deno.serve(async (req) => {
       await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: pedido, status_http: (r.envio as any)?.ok ? 200 : 409, resultado: r });
       return json({ ok: !!(r.envio as any)?.ok, ...r });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "devolucao") {
+    // Nota de DEVOLUÇÃO de uma venda com nota do sistema. Produção: só a rotina de devolução (devolucao-auto, chave de serviço).
+    // POST JSON {pedido | chave_venda, motivo, confirmar, por}. Ensaio (chave de ensaio): &teste=1&numero=N[&enviar=1] = ambiente de testes, nada gravado.
+    const servico = (req.headers.get("Authorization") ?? "") === `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`;
+    const ensaio = await ensaioOk(req);
+    if (!servico && !ensaio) return json({ erro: "sem permissão" }, 401);
+    try {
+      const b: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+      const pedido = String(b.pedido ?? u.searchParams.get("pedido") ?? "").trim(); const chaveVenda = String(b.chave_venda ?? u.searchParams.get("chave_venda") ?? "").replace(/\D/g, "");
+      const motivo = String(b.motivo ?? u.searchParams.get("motivo") ?? "cancelado");
+      if (!pedido && chaveVenda.length !== 44) return json({ erro: "informe o pedido ou a chave da nota de venda" }, 400);
+      const teste = u.searchParams.get("teste") === "1" ? { numero: Number(u.searchParams.get("numero") ?? 0), enviar: u.searchParams.get("enviar") === "1" } : null;
+      if (teste && !teste.numero) return json({ erro: "no ensaio, informe o numero" }, 400);
+      const confirmar = (b.confirmar === true || u.searchParams.get("confirmar") === "1") && servico; // emissão real: só a rotina
+      const r = await emitirDevolucao({ pedido: pedido || undefined, chaveVenda: chaveVenda.length === 44 ? chaveVenda : undefined, motivo, confirmar, criadoPor: String(b.por ?? (servico ? "automatico" : "ensaio")), teste });
+      return json(r.body, r.status);
+    } catch (e) { return json({ ok: false, codigo: "erro", erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
   }
   if (modulo === "auto") {
     // Rotina automática (cron): nota pelo app para pedido APROVADO da Shopee Bumi. Só executa a regra fixa;
