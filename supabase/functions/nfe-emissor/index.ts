@@ -501,10 +501,22 @@ async function avisarDiscordNfe(titulo: string, linhas: string[], nivel: "ok" | 
 }
 /** Rotina automática da Shopee Bumi: nota pelo app (SVL, série 26) só para pedido APROVADO no Tiny e sem nota; depois manda à Shopee. */
 async function rotinaAutoBumi(executar: boolean, inicio: number) {
-  const db = admin(); const ORC = 40_000; const MAX = 6;
+  const db = admin();
   const { data: eSvl } = await db.from("nfe_emitente").select("id, config").eq("apelido", "svl").single();
   const ligada = eSvl?.config?.auto_ativo === true;
   if (executar && !ligada) return { ok: true, ligada: false, detalhe: "emissão automática desligada (nfe_emitente.config.auto_ativo)" };
+  // uma rodada por vez: duas juntas pegariam o mesmo número de nota. Trava em atendimento_config (auto_lock_nfe), solta sozinha em 3 min.
+  const token = crypto.randomUUID();
+  if (executar) {
+    const { data: trava } = await db.from("atendimento_config").update({ valor: token, atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe")
+      .or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180_000).toISOString()}`).select("chave");
+    if (!trava?.length) return { ok: true, ligada, detalhe: "outra rodada em andamento" };
+  }
+  try { return await corpoAutoBumi(executar, inicio, eSvl!, ligada); }
+  finally { if (executar) await db.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe").eq("valor", token); }
+}
+async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: number }, ligada: boolean) {
+  const db = admin(); const ORC = 40_000; const MAX = 6;
   const res: Record<string, unknown>[] = []; const problemas: string[] = []; const emitidas: string[] = [];
   const tempo = () => Date.now() - inicio < ORC;
   // 1) nota "incerta" (envio sem resposta): consulta a chave. Autorizada = fecha; 217 (não chegou) = libera para reenviar com o mesmo número.
