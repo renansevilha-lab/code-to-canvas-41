@@ -100,8 +100,8 @@ function abrirCert(apelido: string, cnpjEsperado?: string) {
 }
 
 const SEFAZ_SP: Record<string, Record<string, string>> = {
-  "2": { status: "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx", autorizacao: "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx" },
-  "1": { status: "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx", autorizacao: "https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx" },
+  "2": { status: "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx", autorizacao: "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx", consulta: "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeconsultaprotocolo4.asmx" },
+  "1": { status: "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx", autorizacao: "https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx", consulta: "https://nfe.fazenda.sp.gov.br/ws/nfeconsultaprotocolo4.asmx" },
 };
 
 /** Chamada SOAP 1.2 à SEFAZ com o certificado do emitente. */
@@ -123,6 +123,13 @@ async function soapBanco(e: Emitente, url: string, servico: string, metodo: stri
   if (error) throw new Error(error.message);
   if (!data?.ok && data?.erro) throw new Error(data.erro);
   return { http: data.http as number, texto: String(data.texto ?? "") };
+}
+/** NFeConsultaProtocolo4: situação de uma nota pela chave. */
+async function consultarChave(em: Emitente, chave: string, amb: "1" | "2") {
+  const corpo = `<consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe>`;
+  const r = await soapBanco(em, SEFAZ_SP[amb].consulta, "NFeConsultaProtocolo4", "nfeConsultaNF", corpo);
+  const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(r.texto)?.[0] ?? "";
+  return { http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), prot_cStat: tag(prot, "cStat"), nProt: tag(prot, "nProt"), prot };
 }
 // ---------- Tiny (só leitura) ----------
 const TINY = "https://api.tiny.com.br/public-api/v3";
@@ -183,13 +190,14 @@ async function calcularItem(emitenteId: number, crt: number, cfg: any, x: { uf: 
     ipi: cfg.ipi ? { cst: cfg.ipi.cst, cenq: cfg.ipi.cenq, v_bc: cfg.ipi.cst === "99" ? x.base : 0 } : null, ibs: null, c_benef: null,
   };
 }
-async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number) {
+async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number, opts: { emitente?: string; ambiente?: 1 | 2 } = {}) {
   const avisos: string[] = [];
   const pr = await tinyGet(conta, `/pedidos/${tinyPedidoId}`);
   if (pr.http !== 200 || !pr.corpo) throw new Error(`o Tiny não devolveu o pedido (${pr.http})`);
   const p = pr.corpo; const db = admin();
   // quem emite = a empresa da conta do Tiny (ottz = ACZ, Lucro Real; svl = SVL, Simples Nacional)
-  const em = await emitenteDe({ apelido: conta === "svl" ? "svl" : "acz" });
+  // (opts.emitente: pedido da Bumi lido no Tiny da Ottz, mas a nota é da SVL)
+  const em = await emitenteDe({ apelido: opts.emitente ?? (conta === "svl" ? "svl" : "acz") });
   const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
   const { data: op } = await db.from("nfe_regra_operacao").select("natureza").eq("emitente_id", em.id).eq("operacao", "venda").single();
   const cfg = eFull.config ?? {}; const ee = eFull.endereco ?? {};
@@ -203,7 +211,8 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const ie = String(cli.inscricaoEstadual ?? "").replace(/\D/g, ""); const indIE = doc.length === 14 && ie ? "1" : "9";
   const itensP = (p.itens ?? []) as any[]; if (!itensP.length) throw new Error("o pedido está sem itens");
   // Full do Mercado Livre e FBA da Amazon: quem emite a nota é o próprio marketplace (série própria). Nunca emitir por aqui.
-  const serieTiny = String(p.notaFiscal?.serie ?? ""); const serieDoTiny = String(cfg.serie_tiny ?? "20");
+  // nota do Tiny já CANCELADA (situação 3) não conta
+  const serieTiny = String(p.notaFiscal?.situacao ?? "") === "3" ? "" : String(p.notaFiscal?.serie ?? ""); const serieDoTiny = String(cfg.serie_tiny ?? "20");
   if (/amazon/i.test(String(p.ecommerce?.nome ?? "")) || /fulfillment|full/i.test(String(p.transportador?.formaEnvio?.nome ?? "")) || (serieTiny && serieTiny !== serieDoTiny && serieTiny !== String(em.serie)))
     throw new Error(`pedido do Full/FBA ou de outra série (${serieTiny || "sem nota"}): a nota é emitida pelo marketplace, não por nós`);
   const prods = [] as any[];
@@ -237,7 +246,7 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const cMunEnt = entregaDif ? await cMunDoCep(String(ent.cep ?? ""), String(ent.municipio ?? ""), String(ent.uf ?? "").toUpperCase()) : "";
   const agora = dhBrasilia();
   const dados: DadosNfe = {
-    ambiente: 2, cUF: "35", cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: op?.natureza ?? "Venda de Mercadoria", serie: em.serie, numero, dhEmi: agora, dhSaiEnt: agora,
+    ambiente: opts.ambiente ?? 2, cUF: "35", cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: op?.natureza ?? "Venda de Mercadoria", serie: em.serie, numero, dhEmi: agora, dhSaiEnt: agora,
     tpNF: 1, idDest: uf === em.uf ? 1 : 2, cMunFG: ee.cMun, finNFe: 1, indFinal: 1, indPres: cfg.ind_pres ?? "2", indIntermed: cfg.ind_intermed ?? "0", verProc: "OttzGestao 1.0",
     autXML: cfg.aut_xml ?? [], xPed: xPedPedido ?? null,
     emit: { CNPJ: eFull.cnpj, xNome: eFull.razao_social, xFant: eFull.fantasia ?? undefined, IE: eFull.ie, CRT: String(eFull.crt), ender: ee },
@@ -387,9 +396,78 @@ Deno.serve(async (req) => {
     // sonda de leitura do Tiny (pedido, produto): dados do cliente saem mascarados
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
     const caminho = u.searchParams.get("caminho") ?? "";
-    if (!/^\/(pedidos|produtos|notas)\/\d+$/.test(caminho)) return json({ erro: "caminho não permitido" }, 400);
+    if (!/^\/(pedidos|produtos|notas)\/\d+$/.test(caminho) && !/^\/pedidos\?((cpfCnpj|dataInicial|dataFinal|numero|situacao|limit|offset)=[\w.\-]+&?)+$/.test(caminho)) return json({ erro: "caminho não permitido" }, 400);
     const r = await tinyGet(u.searchParams.get("conta") === "svl" ? "svl" : "ottz", caminho);
     return json({ http: r.http, corpo: mascarar(r.corpo) });
+  }
+  if (modulo === "consultar") {
+    // situação da nota na SEFAZ pela chave (resolve envio sem resposta antes de qualquer reenvio)
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    try {
+      const chave = (u.searchParams.get("chave") ?? "").replace(/\D/g, ""); if (chave.length !== 44) return json({ erro: "informe a chave" }, 400);
+      const amb = u.searchParams.get("ambiente") === "2" ? "2" : "1";
+      const em = await emitenteDe({ cnpj: chave.slice(6, 20) });
+      const r = await consultarChave(em, chave, amb);
+      return json({ ok: true, http: r.http, cStat: r.cStat, xMotivo: r.xMotivo, prot_cStat: r.prot_cStat, nProt: r.nProt });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "emitir") {
+    // EMISSÃO REAL (ambiente 1) a partir do pedido do Tiny. Sem confirmar=1 = só monta e mostra.
+    // Uma nota por pedido (nfe_emissao único por emitente+ambiente+operação+pedido); resposta vazia = "incerto", nunca reenvia sozinho.
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    const db = admin();
+    try {
+      const conta = u.searchParams.get("conta") === "svl" ? "svl" : "ottz";
+      const id = (u.searchParams.get("tiny_pedido_id") ?? "").replace(/\D/g, "");
+      const apelido = u.searchParams.get("emitente") ?? (conta === "svl" ? "svl" : "acz");
+      const confirmar = u.searchParams.get("confirmar") === "1";
+      if (!id) return json({ erro: "informe tiny_pedido_id" }, 400);
+      const em = await emitenteDe({ apelido });
+      const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
+      const previa = await dadosDePedido(conta, id, 1, { emitente: apelido, ambiente: 1 });
+      const ref = String(previa.dados.xPed ?? "") || `tiny:${conta}:${id}`;
+      const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", ref).maybeSingle();
+      if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
+        return json({ ok: false, erro: `este pedido já tem nota neste emissor (${ja.estado})`, nota: { numero: ja.numero, serie: ja.serie, chave: ja.chave, estado: ja.estado, protocolo: ja.protocolo } }, 409);
+      const serie = Number(eFull.config?.serie_producao ?? em.serie);
+      let numero = ja?.numero as number | undefined;
+      if (!numero) {
+        const { data: ult } = await db.from("nfe_emissao").select("numero").eq("emitente_id", em.id).eq("ambiente", 1).eq("serie", serie).order("numero", { ascending: false }).limit(1).maybeSingle();
+        numero = ult?.numero ? Number(ult.numero) + 1 : Number(eFull.config?.proximo_numero_producao ?? 1);
+      }
+      previa.dados.numero = numero; previa.dados.serie = serie;
+      const r = await nfeAssinada(previa.dados, assinadorDe(em));
+      const resumo = { emitente: apelido, pedido: ref, serie, numero, chave: r.chave, v_nf: r.totais.vNF, destino_uf: previa.dados.dest.ender.UF,
+        itens: previa.dados.itens.map((i) => ({ sku: i.cProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP, cst: i.cstICMS, ncm: i.NCM })), pagamento: previa.dados.pag, avisos: previa.avisos };
+      if (!confirmar) return json({ ok: true, previa: true, ...resumo });
+      const agora = () => new Date().toISOString();
+      const linha = { emitente_id: em.id, operacao: "venda", canal: conta, pedido_ref: ref, ambiente: 1, serie, numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
+        dados: { tiny_pedido_id: id, conta }, tentativas: (ja?.tentativas ?? 0) + 1, criado_por: "ensaio", atualizado_em: agora() };
+      const gravou = ja ? await db.from("nfe_emissao").update(linha).eq("id", ja.id).select("id").single() : await db.from("nfe_emissao").insert(linha).select("id").single();
+      if (gravou.error) return json({ ok: false, erro: "não gravei o registro antes do envio, nada foi enviado: " + gravou.error.message }, 500);
+      const rowId = gravou.data.id;
+      const aamm = agora().slice(0, 7);
+      await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
+      let e;
+      try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
+      catch (err) {
+        await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+        return json({ ok: false, incerto: true, erro: "o envio não teve resposta: consulte a chave antes de qualquer reenvio", ...resumo }, 502);
+      }
+      const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+      const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
+      if (cStat === "100" || cStat === "150") {
+        const protNs = prot.startsWith("<protNFe xmlns") ? prot : prot.replace("<protNFe", `<protNFe xmlns="http://www.portalfiscal.inf.br/nfe"`);
+        const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">${r.xml}${protNs}</nfeProc>`;
+        const path = `emitidas/${aamm}/${r.chave}.xml`;
+        await db.storage.from("fiscal-xml").upload(path, new Blob([proc], { type: "application/xml" }), { upsert: true });
+        await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
+        return json({ ok: true, autorizada: true, cStat, xMotivo, protocolo: nProt, xml_path: path, ...resumo });
+      }
+      // rejeição: o número não foi usado; a linha fica "rejeitada" e o próximo envio do pedido reaproveita o número
+      await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+      return json({ ok: false, cStat, xMotivo, http: e.http, ...resumo });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "teste-xml") {
     // leitura de uma nota do espelho fiscal (para copiar a estrutura): destinatário e entrega mascarados
