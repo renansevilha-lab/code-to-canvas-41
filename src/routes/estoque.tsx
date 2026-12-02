@@ -116,7 +116,13 @@ function Saldos({ busca, muda }: { busca: Busca; muda: (p: Partial<Busca>) => vo
         const { data: ex } = await supabaseExternal.from("mv_estoque_valor").select("sku, full_amazon, full_ml, full_shopee, full_transito, un30, custo, cobertura_dias, situacao").in("sku", skus);
         for (const e of (ex ?? []) as Extra[]) extra.set(e.sku, e);
       }
-      return { linhas, extra };
+      // o que já saiu no app (venda com nota do sistema) e o espelho do Tiny ainda não mostra; sem a view, segue sem
+      const pend = new Map<string, number>();
+      if (skus.length) {
+        const { data: pv, error: ePv } = await supabaseExternal.from("view_estoque_saida_pendente").select("sku, unidades").in("sku", skus);
+        if (!ePv) for (const x of (pv ?? []) as { sku: string; unidades: number }[]) pend.set(x.sku, Number(x.unidades));
+      }
+      return { linhas, extra, pend };
     },
   });
   const resumoQ = useQuery({
@@ -173,6 +179,9 @@ function Saldos({ busca, muda }: { busca: Busca; muda: (p: Partial<Busca>) => vo
                 const e = listaQ.data?.extra.get(l.sku);
                 const fulls = e ? Number(e.full_amazon ?? 0) + Number(e.full_ml ?? 0) + Number(e.full_shopee ?? 0) : null;
                 const disp = l.saldo_geral == null ? null : Number(l.saldo_geral) - Number(l.reservado_geral ?? 0);
+                const pend = listaQ.data?.pend.get(l.sku) ?? 0; // vendido com nota do sistema, ainda não baixado no saldo lido do Tiny
+                const saldo = l.saldo_geral == null ? null : Number(l.saldo_geral) - pend;
+                const reservado = l.reservado_geral == null ? null : Math.max(Number(l.reservado_geral) - pend, 0);
                 const on = aberto === l.sku;
                 return (
                   <Fragment key={l.sku}>
@@ -188,8 +197,10 @@ function Saldos({ busca, muda }: { busca: Busca; muda: (p: Partial<Busca>) => vo
                           </span>
                         </span>
                       </td>
-                      <td className="r" style={{ fontWeight: 600, color: l.saldo_geral != null && l.saldo_geral < 0 ? VERMELHO : undefined }}>{N(l.saldo_geral)}</td>
-                      <td className="r">{N(l.reservado_geral)}</td>
+                      <td className="r" style={{ fontWeight: 600, color: saldo != null && saldo < 0 ? VERMELHO : undefined }} title={pend > 0 ? `No Tiny: ${N(l.saldo_geral)}. Já vendidas com nota do sistema e ainda não baixadas lá: ${N(pend)}` : undefined}>
+                        {N(saldo)}{pend > 0 && <span className="gz-nota" style={{ display: "block", fontWeight: 400 }}>Tiny {N(l.saldo_geral)} − {N(pend)}</span>}
+                      </td>
+                      <td className="r">{N(reservado)}</td>
                       <td className="r" style={{ color: disp != null && disp < 0 ? VERMELHO : undefined }}>{N(disp)}</td>
                       <td className="r" title={e ? `Amazon ${N(e.full_amazon)} · Mercado Livre ${N(e.full_ml)} · Shopee ${N(e.full_shopee)}` : ""}>{fulls ? N(fulls) : "—"}</td>
                       <td className="r">{e?.full_transito ? N(e.full_transito) : "—"}</td>
@@ -206,7 +217,7 @@ function Saldos({ busca, muda }: { busca: Busca; muda: (p: Partial<Busca>) => vo
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="gz-nota">{N(total)} produto{total === 1 ? "" : "s"} · saldo do depósito Geral como estava na última leitura (abra o produto para ler agora)</span>
+        <span className="gz-nota">{N(total)} produto{total === 1 ? "" : "s"} · saldo do depósito Geral na última leitura do Tiny, já sem as vendas com nota do sistema que o Tiny ainda não baixou (abra o produto para ler agora)</span>
         {paginas > 1 && (
           <nav className="gz-pager" aria-label="Páginas">
             <button type="button" disabled={pagina <= 1} onClick={() => muda({ pagina: pagina - 1 })}>‹</button>

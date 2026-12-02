@@ -1,5 +1,8 @@
 // ============================================================================
-// Edge Function: estoque v3 (02/dez/2026, pedido do dono)
+// Edge Function: estoque v4 (02/dez/2026, pedido do dono)
+// v4: LIVRO DE ESTOQUE DO APP (tabela estoque_movimento, docs/estoque-movimento.sql — criada na noite de 02/dez). O
+//   extrato do produto vem do livro (alimentado por gatilhos nas origens); o lançamento manual grava no livro. Enquanto
+//   a tabela não existir, o extrato é montado das tabelas de origem como na v3.
 // ----------------------------------------------------------------------------
 // BAIXA DE ESTOQUE DOS PEDIDOS FATURADOS PELO SISTEMA. A nota desses pedidos sai do app (nfe-emissor), então o Tiny
 // nunca "fatura" o pedido: ele fica reservado (aprovado / preparando envio) e o saldo nunca baixa. Enquanto o estoque
@@ -146,9 +149,17 @@ async function saldoAoVivo(token: string, p: { sku: string; id_tiny: number; nom
   return { ok: true as const, saldo: Number(r.body?.saldo ?? 0), reservado: Number(r.body?.reservado ?? 0), disponivel: Number(r.body?.disponivel ?? 0), depositos: deps, geral };
 }
 type Mov = { em: string | null; tipo: string; qtd: number | null; origem: string; ref: string | null; por: string | null; obs: string | null; ok: boolean | null };
+const ORIGEM_PT: Record<string, string> = { venda: "Venda (nota do sistema)", compra: "Compra", full: "Envio ao Full", producao: "Produção", falta: "Falta de estoque", contagem: "Contagem de inventário", manual: "Lançamento manual" };
 /** extrato do que o APP lançou para o SKU (o Tiny não expõe o extrato dele) */
 async function extratoDoApp(sku: string, dias: number): Promise<Mov[]> {
   const desde = new Date(Date.now() - dias * 86400_000).toISOString();
+  // v4: o livro de estoque, quando existe
+  const lv = await db.from("estoque_movimento").select("em, tipo, quantidade, deposito, origem, descricao, obs, por, tiny_estado").eq("sku", sku).gte("em", desde).order("em", { ascending: false }).limit(300);
+  if (!lv.error) {
+    return ((lv.data ?? []) as any[]).map((x) => ({ em: x.em, tipo: String(x.tipo), qtd: Number(x.quantidade), origem: ORIGEM_PT[x.origem] ?? String(x.origem),
+      ref: [x.descricao, x.deposito && x.deposito !== "Geral" ? `depósito ${x.deposito}` : null].filter(Boolean).join(" · ") || null, por: x.por ?? null,
+      obs: x.tiny_estado === "pendente" ? (x.obs ?? "aguardando a rodada da noite no Tiny") : x.obs ?? null, ok: x.tiny_estado === "lancado" ? true : x.tiny_estado === "pendente" ? null : false }));
+  }
   const [ven, com, ful, pro, fal, con, man] = await Promise.all([
     db.from("nfe_emissao").select("numero, serie, pedido_ref, autorizada_em, dados").eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").gte("autorizada_em", desde).contains("dados", { itens: [{ sku }] }).order("autorizada_em", { ascending: false }).limit(200),
     db.from("compras_estoque_lancamentos").select("ordem_tiny_id, quantidade, lancado_por, lancado_em, base").eq("sku", sku).gte("lancado_em", desde).order("lancado_em", { ascending: false }).limit(100),
@@ -255,6 +266,9 @@ Deno.serve(async (req) => {
       const novo = okT ? await saldoAoVivo(token, p as any) : null;
       await db.from("debug_fulfillment").insert({ modulo: "estoque-lancamento", etapa: sku, status_http: r.status, resultado: { ...reg, id_lancamento: r.body?.idLancamento ?? null, saldo_depois: novo && novo.ok ? novo.geral?.saldo ?? null : null, erro: okT ? null : erroTiny(r.body) || null } });
       if (!okT) return json({ ok: false, erro: erroTiny(r.body) || `o Tiny respondeu ${r.status}` }, 502);
+      // v4: livro de estoque (melhor-esforço: se a tabela ainda não existe, fica só o registro acima)
+      await db.from("estoque_movimento").insert({ sku, deposito: "Geral", tipo, quantidade: qtd, custo_unit: Number(p.custo ?? 0) || null, origem: "manual", descricao: "lançamento manual pela tela de Estoque",
+        obs, por: q.nome, tiny_estado: "lancado", tiny_em: new Date().toISOString() }).then(() => null, () => null);
       return json({ ok: true, saldo_antes: antes, saldo_depois: novo && novo.ok ? novo.geral?.saldo ?? null : depois });
     }
     if (modulo === "lista") {
