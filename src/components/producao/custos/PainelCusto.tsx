@@ -2,6 +2,9 @@
 // O número vem de custo_cenario_calcular (banco). Editar um campo grava em custo_cenario_sku e o banco recalcula.
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
+import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { lerReaisBR } from "@/lib/numeroBR";
 import { Botao, Campo, Cartao, Entrada, Escolha, Selo, tabela, td, th } from "../ui";
 import { brl, int, kg, useFotos } from "@/lib/producao";
 import { Produtividade } from "./Produtividade";
@@ -230,8 +233,9 @@ function ExplicacaoCusto({ c, col, cenario, cfg, prod, precos, mcs, precosCarreg
       );
       case "envase": return (
         <>
-          <p style={{ margin: "0 0 6px" }}>Valor pago à equipe por saco envasado (bônus de produção), dividido entre quem trabalhou no lote. Vem da ficha do produto — muda em Painel do dia › ficha › "Editar ficha" (Mão de obra por saco). Ordem de produção com bônus próprio paga o valor dela.</p>
+          <p style={{ margin: "0 0 6px" }}>Valor pago à equipe por saco envasado (bônus de produção), dividido entre quem trabalhou no lote. Vem da ficha do produto (o mesmo campo de "Editar ficha" › Mão de obra por saco). Ordem de produção com bônus próprio paga o valor dela.</p>
           <L r="Mão de obra (envase) por saco" v={brl(c.envase ?? 0)} sub={(c.envase ?? 0) === 0 ? "a ficha não tem valor por saco" : "valor por saco da ficha"} />
+          <EditorEnvase c={c} />
         </>
       );
       case "premio": return (
@@ -271,6 +275,51 @@ function ExplicacaoCusto({ c, col, cenario, cfg, prod, precos, mcs, precosCarreg
       {ajustar
         ? <EditorSku key={`tudo-${c.sku}`} c={c} cfg={cfg} cenario={cenario} />
         : col !== "total" && col !== "envase" && <div style={{ maxWidth: 900 }}><EditorSku key={`${col}-${c.sku}`} c={c} cfg={cfg} cenario={cenario} so={col} /></div>}
+    </div>
+  );
+}
+
+// 02/dez (pedido do dono): trocar a mão de obra (envase) por saco aqui mesmo. Grava na FICHA do produto
+// (producao_parametros.pagamento_saco, só o administrador — RLS tem_modulo('todos')), não no cenário: o mesmo valor é o
+// bônus a pagar dos lotes sem bônus próprio na ordem (também os já encerrados e não pagos) e o da folha de controle.
+// Lote já pago não muda (valor congelado em producao_bonus_pago_lote).
+function EditorEnvase({ c }: { c: CustoSku }) {
+  const qc = useQueryClient();
+  const recalcular = useRecalcular();
+  const atual = Number(c.envase ?? 0);
+  const [txt, setTxt] = useState(() => (atual ? atual.toFixed(2).replace(".", ",") : ""));
+  const [salvando, setSalvando] = useState(false);
+  const v = txt.trim() === "" ? 0 : lerReaisBR(txt);
+  const erro = Number.isNaN(v) ? "Valor inválido: use 1,80." : v > 50 ? "Valor alto demais para um saco." : "";
+  const mudou = !erro && Math.abs(v - atual) > 0.0001;
+
+  async function salvar() {
+    if (!mudou) return;
+    if (!window.confirm(`Trocar a mão de obra (envase) do ${c.sku} de ${brl(atual)} para ${brl(v)} por saco?\n\nVale na ficha do produto: o custo (todos os cenários), a folha de controle e o bônus a pagar dos lotes sem bônus próprio na ordem, inclusive os já encerrados e ainda não pagos. Lote já pago não muda. O custo lançado no sistema só muda quando você clicar em Lançar.`)) return;
+    setSalvando(true);
+    try {
+      const { data, error } = await supabaseExternal.from("producao_parametros" as never)
+        .update({ pagamento_saco: v || null, updated_at: new Date().toISOString() } as never).eq("sku", c.sku).select("sku");
+      if (error) throw error;
+      if (!data || (data as unknown[]).length === 0) throw new Error("Sem permissão para mudar a ficha (só o administrador) ou produto sem ficha.");
+      toast.success(`Mão de obra do ${c.sku}: ${brl(v)} por saco.`);
+      recalcular();
+      void qc.invalidateQueries({ queryKey: ["producao"] });
+    } catch (e) {
+      toast.error("Não deu para salvar", { description: (e as Error).message });
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "flex", alignItems: "flex-end", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+      <Campo rotulo="Mão de obra (envase) por saco (R$)">
+        <Entrada inputMode="decimal" value={txt} onChange={(e) => setTxt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void salvar(); }}
+          aria-invalid={!!erro} style={{ width: 120, textAlign: "right" }} placeholder="0,00" />
+      </Campo>
+      <Botao tom="primario" onClick={() => void salvar()} disabled={!mudou || salvando} style={{ height: 34 }}>{salvando ? "Salvando…" : "Salvar na ficha"}</Botao>
+      {erro && <span role="alert" style={{ fontSize: 12, color: "var(--pm-r)" }}>{erro}</span>}
     </div>
   );
 }
@@ -348,7 +397,7 @@ function CartaoSku({ c, foto, aberto, onAbrir, cfg, pronto, cenario, prod, preco
       <PrecosMarketplace c={c} precos={precos} mcs={mcs} carregando={precosCarregando} cenario={cenario} />
 
       <div><Botao onClick={onAbrir}>{aberto ? "Fechar" : "Ajustar tudo no cenário"}</Botao></div>
-      {aberto && (pronto ? <EditorSku c={c} cfg={cfg} cenario={cenario} /> : <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>Carregando…</span>)}
+      {aberto && (pronto ? <><EditorSku c={c} cfg={cfg} cenario={cenario} /><EditorEnvase c={c} /></> : <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>Carregando…</span>)}
     </section>
   );
 }
