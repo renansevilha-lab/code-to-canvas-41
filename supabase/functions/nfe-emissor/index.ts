@@ -131,6 +131,46 @@ async function consultarChave(em: Emitente, chave: string, amb: "1" | "2") {
   const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(r.texto)?.[0] ?? "";
   return { http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), prot_cStat: tag(prot, "cStat"), nProt: tag(prot, "nProt"), prot };
 }
+// ---------- Shopee (mandar a nota emitida pelo app e confirmar o envio) — mesmas chamadas da shopee-destravar ----------
+type ShopeeCtx = { shopId: number; partnerId: number; partnerKey: string; token: string };
+async function hmacHexShopee(key: string, msg: string) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(msg)))).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function shopeeCtx(shopId: number): Promise<ShopeeCtx> {
+  const { data } = await admin().from("oauth_tokens_shopee").select("shop_id, partner_id, access_token").eq("shop_id", shopId).single();
+  if (!data) throw new Error(`token da Shopee não encontrado para a loja ${shopId}`);
+  const pid = String(data.partner_id);
+  const key = pid === "2034179" ? Deno.env.get("SHOPEE_PARTNER_KEY") : pid === "2037384" ? Deno.env.get("SHOPEE_PARTNER_KEY_SVL") : null;
+  if (!key) throw new Error(`sem credencial da Shopee para o partner ${pid}`);
+  return { shopId: Number(data.shop_id), partnerId: Number(pid), partnerKey: key.trim(), token: String(data.access_token) };
+}
+async function shopeeUrl(c: ShopeeCtx, path: string) {
+  const ts = Math.floor(Date.now() / 1000);
+  const url = new URL((Deno.env.get("SHOPEE_HOST") || "https://partner.shopeemobile.com") + path);
+  url.searchParams.set("partner_id", String(c.partnerId)); url.searchParams.set("timestamp", String(ts));
+  url.searchParams.set("access_token", c.token); url.searchParams.set("shop_id", String(c.shopId));
+  url.searchParams.set("sign", await hmacHexShopee(c.partnerKey, `${c.partnerId}${path}${ts}${c.token}${c.shopId}`));
+  return url;
+}
+async function shopeeJson(r: Response) { const t = await r.text(); try { return JSON.parse(t); } catch { return { error: "resposta_nao_json", message: t.slice(0, 300) }; } }
+async function shopeeGet(c: ShopeeCtx, path: string, params: Record<string, string>) {
+  const url = await shopeeUrl(c, path); for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  return shopeeJson(await fetch(url.toString()));
+}
+async function shopeePost(c: ShopeeCtx, path: string, body: unknown) {
+  return shopeeJson(await fetch((await shopeeUrl(c, path)).toString(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+}
+/** endereço padrão e horário recomendado (igual à shopee-destravar). null = não há coleta. */
+function escolherColetaShopee(resp: any): { address_id: number; pickup_time_id: string } | null {
+  const lista = (resp?.response?.pickup?.address_list ?? []) as any[];
+  if (!resp?.response?.info_needed?.pickup || !lista.length) return null;
+  const end = lista.find((a) => (a.address_flag ?? []).includes("default_address")) ?? lista.find((a) => (a.address_flag ?? []).includes("pickup_address")) ?? lista[0];
+  const slots = (end.time_slot_list ?? []) as any[];
+  const slot = slots.find((s) => (s.flags ?? []).includes("recommended")) ?? slots[0];
+  return slot ? { address_id: Number(end.address_id), pickup_time_id: String(slot.pickup_time_id) } : null;
+}
 // ---------- Tiny (só leitura) ----------
 const TINY = "https://api.tiny.com.br/public-api/v3";
 async function tinyGet(conta: string, caminho: string) {
@@ -486,6 +526,45 @@ Deno.serve(async (req) => {
       // rejeição: o número não foi usado; a linha fica "rejeitada" e o próximo envio do pedido reaproveita o número
       await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
       return json({ ok: false, cStat, xMotivo, http: e.http, ...resumo });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "shopee-nota") {
+    // nota emitida pelo APP (nfe_emissao autorizada do pedido) → sobe o XML à Shopee e confirma o envio UMA vez.
+    // Sem confirmar=1 = só mostra (nota, situação da nota na Shopee e coleta oferecida).
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    const db = admin();
+    try {
+      const pedido = (u.searchParams.get("pedido") ?? "").trim().toUpperCase();
+      if (!/^[0-9A-Z]{10,20}$/.test(pedido)) return json({ erro: "informe pedido" }, 400);
+      const { data: ped } = await db.from("pedidos").select("id, shop_id, status_pedido").eq("id", pedido).maybeSingle();
+      if (!ped || ![522186766, 759046323].includes(Number(ped.shop_id))) return json({ ok: false, erro: "pedido Shopee não encontrado no espelho" }, 404);
+      const { data: nf } = await db.from("nfe_emissao").select("chave, numero, serie, estado, xml_path, emitente_id").eq("pedido_ref", pedido).eq("ambiente", 1).eq("estado", "autorizada").maybeSingle();
+      if (!nf?.xml_path) return json({ ok: false, erro: "não há nota autorizada pelo app para este pedido" }, 404);
+      const c = await shopeeCtx(Number(ped.shop_id));
+      const par = await shopeeGet(c, "/api/v2/logistics/get_shipping_parameter", { order_sn: pedido });
+      const coleta = par?.error ? null : escolherColetaShopee(par);
+      if (u.searchParams.get("confirmar") !== "1") return json({ ok: true, previa: true, pedido, status: ped.status_pedido, nota: nf, parametros: par?.error ? `${par.error} ${par.message ?? ""}` : par?.response?.info_needed, coleta });
+      const { data: arq, error } = await db.storage.from("fiscal-xml").download(nf.xml_path);
+      if (error || !arq) return json({ ok: false, erro: "não li o XML da nota: " + (error?.message ?? "") }, 500);
+      const fd = new FormData();
+      fd.append("order_sn", pedido); fd.append("file_type", "4");
+      fd.append("file", new Blob([await arq.text()], { type: "text/xml" }), `NFe-${pedido}.xml`);
+      const up = await shopeeJson(await fetch((await shopeeUrl(c, "/api/v2/order/upload_invoice_doc")).toString(), { method: "POST", body: fd }));
+      const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: pedido, response_optional_fields: "invoice_data" });
+      const notaShopee = det?.response?.order_list?.[0]?.invoice_data ?? null;
+      const r: Record<string, unknown> = { pedido, upload: up?.error ? `${up.error} ${up.message ?? ""}`.trim() : "ok", nota_na_shopee: notaShopee };
+      if (up?.error || notaShopee?.status !== "valid") {
+        await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: pedido, status_http: 409, resultado: r });
+        return json({ ok: false, erro: "a Shopee não validou a nota; o envio não foi confirmado", ...r });
+      }
+      if (!coleta) r.envio = { ok: false, detalhe: par?.error ? `${par.error} ${par.message ?? ""}`.trim() : "a Shopee não ofereceu coleta" };
+      else {
+        await new Promise((ok) => setTimeout(ok, 1500));
+        const so = await shopeePost(c, "/api/v2/logistics/ship_order", { order_sn: pedido, pickup: coleta });
+        r.envio = so?.error ? { ok: false, detalhe: `${so.error} ${so.message ?? ""}`.trim() } : { ok: true, detalhe: "envio confirmado", coleta };
+      }
+      await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: pedido, status_http: (r.envio as any)?.ok ? 200 : 409, resultado: r });
+      return json({ ok: !!(r.envio as any)?.ok, ...r });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "teste-xml") {
