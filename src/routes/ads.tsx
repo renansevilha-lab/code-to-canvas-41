@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL, formatNumber } from "@/lib/format";
+import { lerDecimalBR, lerReaisBR, ORCAMENTO_MINIMO_SHOPEE } from "@/lib/numeroBR";
 import { DashboardPeriodFilter } from "@/components/DashboardPeriodFilter";
 import { resolveRange, type PeriodPreset, type PeriodRange } from "@/lib/dashboard/period";
 import { AnaliseAnuncioAds } from "@/components/ads/AnaliseAnuncioAds";
@@ -522,11 +523,14 @@ function Lateral({ l, foto, onFechar, onAplicar, onChave, onAnalise }: {
   const [meta, setMeta] = useState(""); const [orc, setOrc] = useState("");
   useEffect(() => { setMeta(l.meta != null ? String(l.meta).replace(".", ",") : ""); setOrc(l.orc != null ? String(l.orc).replace(".", ",") : ""); }, [l.chave, l.meta, l.orc]);
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === "Escape") onFechar(); }; window.addEventListener("keydown", f); return () => window.removeEventListener("keydown", f); }, [onFechar]);
-  const num = (s: string) => { const v = Number(s.replace(/\./g, "").replace(",", ".")); return Number.isFinite(v) ? v : null; };
+  // 01/dez: leitura pt-BR estrita (antes "60.50" virava 6050 e a meta "9.5" virava 95)
   const mud: Mudanca = {};
-  const m = num(meta), o = num(orc);
-  if (l.mkt === "shopee" && l.aceitaMeta !== false && m != null && m > 0 && m !== l.meta) mud.meta = m;
-  if (o != null && o > 0 && o !== l.orc) mud.orc = o;
+  const m = meta.trim() ? lerDecimalBR(meta, 2) : null, o = orc.trim() ? lerReaisBR(orc) : null;
+  const minOrc = l.mkt === "shopee" ? ORCAMENTO_MINIMO_SHOPEE : 0.01;
+  const erroMeta = l.mkt === "shopee" && l.aceitaMeta !== false && m != null && !(m > 0) ? "Meta inválida: use um número como 9,5." : "";
+  const erroOrc = o == null || o === l.orc ? "" : Number.isNaN(o) ? "Valor inválido: use 60,00 ou 1.500,00." : o < minOrc ? `O mínimo é ${formatBRL(minOrc)} por dia.` : "";
+  if (l.mkt === "shopee" && l.aceitaMeta !== false && m != null && !erroMeta && m !== l.meta) mud.meta = m;
+  if (o != null && !erroOrc && o !== l.orc) mud.orc = o;
   const campo = { width: 100, height: 36, border: "1px solid var(--pm-bc)", borderRadius: 8, background: "var(--pm-s)", color: "var(--pm-t)", padding: "0 8px", textAlign: "right" } as const;
   const linhaCampo = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "8px 0", borderTop: "1px solid var(--pm-b)" } as const;
   const dado = (rot: string, v: string) => <div style={{ background: "var(--pm-s2)", borderRadius: 10, padding: "8px 10px" }}><span className="gz-nota" style={{ display: "block" }}>{rot}</span><b>{v}</b></div>;
@@ -554,7 +558,8 @@ function Lateral({ l, foto, onFechar, onAplicar, onChave, onAnalise }: {
           <div style={linhaCampo}><label htmlFor="ads-orc">Orçamento por dia (R$)</label><input id="ads-orc" inputMode="decimal" value={orc} onChange={(e) => setOrc(e.target.value)} style={campo} /></div>
           <div style={linhaCampo}><span>Situação: <b>{l.situacao === "ativa" ? "ligada" : l.situacao ?? "—"}</b></span>
             <Chave ligada={l.situacao === "ativa"} bloqueada={l.situacao === "encerrada" || l.situacao == null} dica={l.situacao === "ativa" ? "Pausar a campanha" : "Ligar a campanha"} onClick={onChave} /></div>
-          <div style={{ marginTop: 10 }}><button type="button" className="gz-btn gz-btn--primary" disabled={!Object.keys(mud).length} onClick={() => onAplicar(mud)}>Conferir e aplicar</button></div>
+          {(erroMeta || erroOrc) && <p role="alert" style={{ margin: "6px 0 0", color: "var(--pm-r)", fontSize: 13 }}>{erroMeta || erroOrc}</p>}
+          <div style={{ marginTop: 10 }}><button type="button" className="gz-btn gz-btn--primary" disabled={!Object.keys(mud).length || !!erroMeta || !!erroOrc} onClick={() => onAplicar(mud)}>Conferir e aplicar</button></div>
         </>) : (<>
           <p className="gz-nota" style={{ margin: "6px 0" }}>O Mercado Livre não aceita alteração pelo sistema. Meta de hoje: <b>{fx(l.meta)}</b>{l.eq != null && <>; para empatar precisa de <b>{fx(l.eq)}</b></>}.</p>
           <a className="gz-btn gz-btn--primary" href={urlCampanhaML(l.campaignId)} target="_blank" rel="noreferrer">Abrir no Mercado Ads <ExternalLink className="h-3.5 w-3.5" /></a>

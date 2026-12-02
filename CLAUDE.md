@@ -2548,6 +2548,30 @@ Proposta em https://claude.ai/artifact/FWqx3wBkYHc9isWPBqN7py (queixas do dono: 
 - **Dashboard:** investimento e ROAS por dia (`shopee_ads_diario`, `ml_ads_diario`, dias do painel da Amazon) e "para onde vai o investimento" (Shopee: faixas de ROAS + bolhas, clique filtra a tabela por `?cl=`; ML/Amazon: lucro × prejuízo × sem margem; Todos: por marketplace).
 - **"Impulsionando" da campanha de ADS** (impulso de produto novo) segue sem vir pela API; o selo da tela é o Impulsionar de Meus Produtos. Não conferida com login (o servidor de teste local para na tela de entrada).
 
+## 5.9.4.6 Análise do anúncio da Shopee com ajuste de meta e orçamento (01/dez/2026, opção B do dono)
+
+Proposta aprovada em https://claude.ai/artifact/HcCB9eAo21dzrq6nNjCauK. A janela "Análise do anúncio" da Shopee (aberta em /ads,
+/ads-shopee, IA · Anúncios e Decisões do dia) é nova: `src/components/ads/analise/AnaliseAnuncioShopee.tsx`; o
+`AnaliseAnuncioAds` só escolhe (com `ml` = janela antiga do Mercado Livre, sem mudança). Tipos e formatação comuns em
+`analise/comum.ts`. Ordem: situação dos últimos 7 dias (ROAS × empate × meta mínima × meta, régua) e o diagnóstico do banco →
+números do período → dois gráficos com o mesmo eixo de dias (investimento/receita; ROAS com meta e empate; números marcam as
+mudanças) → o que mudou → tabela recolhida (agora com impressões e cliques). Painel **"Ajustar campanha"** ao lado (no celular,
+logo abaixo da situação): meta de ROAS e orçamento → Conferir (`shopee-ads-gestao` `editar` sem confirmar) → Confirmar na
+Shopee → resultado campo a campo (pode ser parcial) e relê tudo que começa com "ads". Manda só o campo que mudou.
+- **Orçamento: mínimo R$ 15** (a Shopee recusa menos; 0 = sem limite a Shopee aceita, mas o `planejar` da nossa função recusa).
+- **Leitor pt-BR único `src/lib/numeroBR.ts`** (`lerReaisBR`, `lerDecimalBR`): os editores antigos (lápis do /ads-shopee e
+  painel lateral da Central de ADS) tiravam todos os pontos — "60.50" virava R$ 6.050 e a meta "9.5" virava 95. Corrigidos.
+- **Margem depois do ADS corrigida no banco** (`ads_analise_anuncio`, SQL em `docs/ads-analise-margem-dias-sem-venda.sql`):
+  dia com gasto e sem venda tinha `margem_pos_ads` nula e o ADS desses dias sumia da soma (campanha 114016710, nov: −24,45 →
+  −93,70; outubro trocou de sinal: +21,03 → −60,62). Agora dia sem venda = −gasto do anúncio; venda sem custo continua
+  desconhecida (`sem_custo`, `dias_sem_custo` → "parcial" na tela). O período ganhou `venda_total`, `margem`, `gasto_item` e
+  `pedidos_direto` (os pedidos amplos incluem outros produtos da loja: 6 de 26 nesta campanha). Baseline de 16 campanhas
+  (`_bkp_ads_analise_01dez`): todo o resto idêntico; margem = margem − ADS nas 16.
+- **Mercado Livre tem o mesmo erro e NÃO foi corrigido** (`ads_analise_anuncio_ml`, `margem_pos_ads` nula quando o SKU não vendeu
+  no dia): nov/26, ex. AREIA OTTZ PET 4KG deixa de fora R$ 132,76 de ADS (12 dias), Kit com 2 Bumi Mandioca R$ 74,94, Bento Mix
+  R$ 68,80 (+164,07 mostrado → +95,27). Aguarda o dono.
+- Testado com a Shopee simulada (aceito e recusa parcial, limites, celular e escuro). **Nenhuma alteração real feita pela janela.**
+
 ## 5.9.5 Pesquisa de produtos — Mercado Livre (18/out/2026)
 
 Pedido do dono: DEFESA (categorias em que estamos no top 20, todo dia) e DESCOBERTA (varredura

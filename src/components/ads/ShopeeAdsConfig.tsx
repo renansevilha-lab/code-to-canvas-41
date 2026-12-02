@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL } from "@/lib/format";
+import { lerDecimalBR, lerReaisBR, ORCAMENTO_MINIMO_SHOPEE } from "@/lib/numeroBR";
 
 // ============================================================================
 // Meta de ROAS, orçamento e "impulsionado" das campanhas da Shopee (20/out/2026, pedido do dono).
@@ -122,10 +123,15 @@ function EditarCampanha({ cfg, nome, onFechar }: { cfg: CampanhaConfig & { loja:
   const [orc, setOrc] = useState(cfg.budget != null ? String(cfg.budget).replace(".", ",") : "");
   const [previa, setPrevia] = useState<Previa | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  // 01/dez: leitura pt-BR estrita (antes "60.50" virava 6050)
+  const metaNum = lerDecimalBR(roas, 2), orcNum = lerReaisBR(orc);
+  const erroMeta = cfg.bidding_method === "auto" && roas.trim() && !(metaNum > 0) ? "Meta inválida: use um número como 9,5." : "";
+  const orcMudou = !!orc.trim() && orcNum !== Number(cfg.budget ?? NaN);
+  const erroOrc = !orcMudou ? "" : Number.isNaN(orcNum) ? "Valor inválido: use 60,00 ou 1.500,00." : orcNum < ORCAMENTO_MINIMO_SHOPEE ? "A Shopee pede pelo menos R$ 15,00 por dia." : "";
   const corpo = () => ({
     modulo: "editar", loja: cfg.loja, campaign_id: cfg.campaign_id,
-    ...(cfg.bidding_method === "auto" && roas.trim() ? { roas_target: roas.trim().replace(",", ".") } : {}),
-    ...(orc.trim() ? { budget: orc.trim().replace(/\./g, "").replace(",", ".") } : {}),
+    ...(cfg.bidding_method === "auto" && roas.trim() ? { roas_target: metaNum } : {}),
+    ...(orcMudou ? { budget: orcNum } : {}),
   });
   const rotulo = (campo: string) => (campo === "budget" ? "Orçamento por dia" : "Meta de ROAS");
   const valor = (campo: string, v: number | null) => (campo === "budget" ? textoOrcamento(v) : v == null ? "—" : `${String(v).replace(".", ",")}x`);
@@ -176,9 +182,10 @@ function EditarCampanha({ cfg, nome, onFechar }: { cfg: CampanhaConfig & { loja:
             <p className="text-xs text-muted-foreground">Campanha com lance manual: não tem meta de ROAS.</p>
           )}
           <div>
-            <Label className="text-xs">Orçamento por dia, R$ (hoje {textoOrcamento(cfg.budget)}; 0 = sem limite)</Label>
+            <Label className="text-xs">Orçamento por dia, R$ (hoje {textoOrcamento(cfg.budget)}; mínimo R$ 15)</Label>
             <Input inputMode="decimal" value={orc} onChange={(e) => { setOrc(e.target.value); setPrevia(null); }} className="mt-1" />
           </div>
+          {(erroMeta || erroOrc) && <p role="alert" className="text-xs text-red-700">{erroMeta || erroOrc}</p>}
           {previa && (
             <div className={`rounded-md border p-2.5 text-xs space-y-1 ${previa.pendencias?.length ? "border-amber-500/40 bg-amber-500/5" : "border-emerald-500/40 bg-emerald-500/5"}`}>
               {(previa.trocas ?? []).map((t) => <div key={t.campo}><b>{rotulo(t.campo)}:</b> {valor(t.campo, t.de)} → {valor(t.campo, t.para)}</div>)}
@@ -194,7 +201,7 @@ function EditarCampanha({ cfg, nome, onFechar }: { cfg: CampanhaConfig & { loja:
           {previa?.ok && previa.trocas?.length ? (
             <Button onClick={() => void aplicar()} disabled={ocupado}>{ocupado && <Loader2 className="h-4 w-4 animate-spin mr-1" />}Aplicar na Shopee</Button>
           ) : (
-            <Button onClick={() => void conferir()} disabled={ocupado}>{ocupado && <Loader2 className="h-4 w-4 animate-spin mr-1" />}Conferir</Button>
+            <Button onClick={() => void conferir()} disabled={ocupado || !!erroMeta || !!erroOrc}>{ocupado && <Loader2 className="h-4 w-4 animate-spin mr-1" />}Conferir</Button>
           )}
         </DialogFooter>
       </DialogContent>
