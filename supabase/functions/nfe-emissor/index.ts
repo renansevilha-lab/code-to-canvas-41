@@ -613,7 +613,9 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       const o = aoVivo.get(pedido);
       if (!o) { res.push({ pedido, resultado: "erro_shopee", detalhe: "pedido não veio" }); continue; }
       if (!["READY_TO_SHIP", "PROCESSED"].includes(String(o.order_status))) { await pular(`status ${o.order_status} na Shopee`); continue; }
-      if (o.invoice_data?.status === "valid") { await pular(`a Shopee já tem a nota ${o.invoice_data.number}/${o.invoice_data.series_number}`); continue; }
+      // "valid" SEM número/chave = a Shopee não pede nota neste envio (Turbo): a nota sai do mesmo jeito, só não é enviada a ela
+      const shopeeNaoPede = o.invoice_data?.status === "valid" && !o.invoice_data?.access_key && !o.invoice_data?.number;
+      if (o.invoice_data?.status === "valid" && !shopeeNaoPede) { await pular(`a Shopee já tem a nota ${o.invoice_data.number}/${o.invoice_data.series_number}`); continue; }
       if (Number(o.pay_time ?? 0) > 0 && Number(o.pay_time) * 1000 > Date.now() - DEZ_MIN) { res.push({ pedido, resultado: "aguardando_10min" }); continue; }
       // dados do pedido: por enquanto do Tiny da Ottz (nome, endereço, itens)
       const t = tinyDe.get(pedido);
@@ -637,7 +639,11 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       if (b.autorizada) {
         emitidas.push(`${pedido} → NF ${b.numero}/${b.serie} R$ ${Number(b.v_nf).toFixed(2)}`);
         const { data: nf } = await db.from("nfe_emissao").select("id, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("pedido_ref", pedido).single();
-        const s = tempo() ? await notaParaShopee(pedido, BUMI_SHOP, nf as any) : null;
+        let s: Record<string, any> | null = null;
+        if (shopeeNaoPede) {
+          s = { ok: true, upload: "a Shopee não pede nota neste envio", status_nota: "valid", envio: "já agendado pela Shopee", tentativas: 1, em: new Date().toISOString() };
+          await db.from("nfe_emissao").update({ dados: { ...((nf as any)?.dados ?? {}), shopee: s } }).eq("id", (nf as any).id);
+        } else if (tempo()) s = await notaParaShopee(pedido, BUMI_SHOP, nf as any);
         res.push({ pedido, resultado: "emitida", numero: b.numero, shopee: s });
       } else if (b.incerto) { res.push({ pedido, resultado: "incerta", numero: b.numero }); }
       else { res.push({ pedido, resultado: "recusada", detalhe: `${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim() }); problemas.push(`${pedido}: ${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim()); }
