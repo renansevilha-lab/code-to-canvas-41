@@ -515,7 +515,7 @@ async function rotinaAutoBumi(executar: boolean, inicio: number) {
   try { return await corpoAutoBumi(executar, inicio, eSvl!, ligada); }
   finally { if (executar) await db.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe").eq("valor", token); }
 }
-async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: number }, ligada: boolean) {
+async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: number; config?: any }, ligada: boolean) {
   const db = admin(); const ORC = 40_000; const MAX = 6;
   const res: Record<string, unknown>[] = []; const problemas: string[] = []; const emitidas: string[] = [];
   const tempo = () => Date.now() - inicio < ORC;
@@ -553,47 +553,61 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       if (!s.ok && Number(n.dados?.shopee?.tentativas ?? 0) + 1 >= 4) problemas.push(`${n.pedido_ref}: a Shopee não aceitou a nota do app (${s.upload}, ${s.status_nota})`);
     } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_shopee", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
-  // 3) candidatos: pedido da Bumi dos últimos 5 dias (pago, ainda não enviado), aprovado no espelho do Tiny, sem nota do app
-  // (lista pequena primeiro: os aprovados da Bumi no espelho do Tiny; depois a situação deles no espelho da Shopee)
-  const { data: tiny, error: eTiny } = await db.from("pedidos_tiny").select("numero_ecommerce, tiny_pedido_id, situacao, marca_canal").ilike("marca_canal", "%bumi%")
-    .in("situacao", ["aprovada", "preparando_envio"]).gte("data_pedido", new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10)).limit(300);
-  if (eTiny) throw new Error("não li o espelho do Tiny: " + eTiny.message);
-  const idsTiny = ((tiny ?? []) as any[]).map((t) => String(t.numero_ecommerce)).filter(Boolean);
-  const { data: peds, error: ePeds } = idsTiny.length ? await db.from("pedidos").select("id, status_pedido, opcao_envio, data_pedido").eq("shop_id", BUMI_SHOP).in("id", idsTiny) : { data: [], error: null };
+  // 3) candidatos — "aprovado" é decidido pela SHOPEE, não pelo Tiny (decisão do dono, 02/dez/2026):
+  //    pedido PAGO (READY_TO_SHIP/PROCESSED), sem cancelamento em andamento e pago há 10 min ou mais, sem nota válida na Shopee.
+  //    O Tiny entra só como fonte de nome/endereço e itens (a Shopee não entrega o endereço em texto aos nossos apps) e
+  //    como trava contra nota em dobro (pedido já faturado ou com nota lá fica de fora). Sai quando a Shopee liberar os dados do comprador.
+  const DEZ_MIN = 10 * 60_000;
+  const desde = Math.max(Date.now() - 6 * 86400_000, Date.parse(String(eSvl.config?.auto_desde ?? "")) || 0);
+  const { data: peds, error: ePeds } = await db.from("pedidos").select("id, status_pedido, opcao_envio, data_pedido").eq("shop_id", BUMI_SHOP).in("status_pedido", ["READY_TO_SHIP", "PROCESSED"])
+    .gte("data_pedido", new Date(desde).toISOString()).lte("data_pedido", new Date(Date.now() - DEZ_MIN).toISOString()).order("data_pedido", { ascending: true }).limit(300);
   if (ePeds) throw new Error("não li o espelho da Shopee: " + ePeds.message);
-  const lista = ((peds ?? []) as any[]).filter((p) => ["READY_TO_SHIP", "PROCESSED"].includes(String(p.status_pedido)) && !/full/i.test(String(p.opcao_envio ?? ""))
-    && Date.parse(p.data_pedido) <= Date.now() - 3 * 60_000);
+  const lista = ((peds ?? []) as any[]).filter((p) => !/full/i.test(String(p.opcao_envio ?? "")));
   const ids = lista.map((p) => String(p.id));
-  const { data: feitas, error: eFeitas } = ids.length ? await db.from("nfe_emissao").select("pedido_ref, estado, tentativas").eq("emitente_id", eSvl!.id).eq("ambiente", 1).in("pedido_ref", ids) : { data: [], error: null };
+  const { data: feitas, error: eFeitas } = ids.length ? await db.from("nfe_emissao").select("pedido_ref, estado, tentativas").eq("emitente_id", eSvl.id).eq("ambiente", 1).in("pedido_ref", ids) : { data: [], error: null };
   if (eFeitas) throw new Error("não li as notas já emitidas: " + eFeitas.message); // sem saber o que já foi emitido, não emite nada
   const bloqueio = new Map(((feitas ?? []) as any[]).map((f) => [String(f.pedido_ref), f]));
-  // registro de quem já foi conferido ao vivo e pulado (faturado no Tiny, nota já na Shopee): não confere de novo por 6 h
+  // quem já foi conferido ao vivo e pulado (nota já na Shopee, faturado no Tiny…): não confere de novo por 6 h
   const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
   const pulou = new Set(((pulados ?? []) as any[]).map((x) => String(x.etapa)));
-  const naShopee = new Set(ids);
-  const cands = ((tiny ?? []) as any[]).filter((t) => naShopee.has(String(t.numero_ecommerce)) && !pulou.has(String(t.numero_ecommerce)))
-    .filter((t) => { const f = bloqueio.get(String(t.numero_ecommerce)); return !f || (f.estado === "rejeitada" && Number(f.tentativas ?? 0) < 3); });
+  const cands = lista.filter((p) => !pulou.has(String(p.id)))
+    .filter((p) => { const f = bloqueio.get(String(p.id)); return !f || (f.estado === "rejeitada" && Number(f.tentativas ?? 0) < 3); }).slice(0, 50);
+  const idsC = cands.map((p) => String(p.id));
+  const { data: tiny, error: eTiny } = idsC.length ? await db.from("pedidos_tiny").select("numero_ecommerce, tiny_pedido_id").in("numero_ecommerce", idsC) : { data: [], error: null };
+  if (eTiny) throw new Error("não li o espelho do Tiny: " + eTiny.message);
+  const tinyDe = new Map(((tiny ?? []) as any[]).map((t) => [String(t.numero_ecommerce), t]));
   const c = await shopeeCtx(BUMI_SHOP);
+  // situação AO VIVO de todos os candidatos numa chamada só (até 50)
+  const det = idsC.length ? await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: idsC.join(","), response_optional_fields: "invoice_data,order_status,pay_time" }) : { response: { order_list: [] } };
+  if (det?.error) throw new Error("a Shopee não devolveu os pedidos: " + det.error + " " + (det.message ?? ""));
+  const aoVivo = new Map(((det?.response?.order_list ?? []) as any[]).map((o) => [String(o.order_sn), o]));
   let feitos = 0;
-  for (const t of cands) {
+  for (const cand of cands) {
     if (!tempo() || feitos >= MAX) break;
-    const pedido = String(t.numero_ecommerce);
+    const pedido = String(cand.id);
     try {
-      // guarda 1: aprovado AO VIVO no Tiny da Ottz (3 = aprovada, 4 = preparando envio; 1 = faturada pelo Tiny), sem nota, canal Bumi
+      const pular = async (motivo: string) => { res.push({ pedido, resultado: "pulado", detalhe: motivo }); if (executar) await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 204, resultado: { motivo } }); };
+      // guarda 1 (Shopee, ao vivo): pago, sem cancelamento, pago há 10 min+, sem nota válida
+      const o = aoVivo.get(pedido);
+      if (!o) { res.push({ pedido, resultado: "erro_shopee", detalhe: "pedido não veio" }); continue; }
+      if (!["READY_TO_SHIP", "PROCESSED"].includes(String(o.order_status))) { await pular(`status ${o.order_status} na Shopee`); continue; }
+      if (o.invoice_data?.status === "valid") { await pular(`a Shopee já tem a nota ${o.invoice_data.number}/${o.invoice_data.series_number}`); continue; }
+      if (Number(o.pay_time ?? 0) > 0 && Number(o.pay_time) * 1000 > Date.now() - DEZ_MIN) { res.push({ pedido, resultado: "aguardando_10min" }); continue; }
+      // dados do pedido: por enquanto do Tiny da Ottz (nome, endereço, itens)
+      const t = tinyDe.get(pedido);
+      if (!t?.tiny_pedido_id) {
+        if (Date.parse(cand.data_pedido) < Date.now() - 2 * 3600_000) { await pular("pago há mais de 2 h e ainda sem pedido no Tiny (de onde vêm nome e endereço)"); problemas.push(`${pedido}: pago há mais de 2 h e sem pedido no Tiny — não dá para montar a nota`); }
+        else res.push({ pedido, resultado: "aguardando_dados" });
+        continue;
+      }
       const g = await tinyGet("ottz", `/pedidos/${t.tiny_pedido_id}`);
       const p = g.corpo;
       if (g.http !== 200 || !p) { res.push({ pedido, resultado: "erro_tiny", detalhe: `HTTP ${g.http}` }); continue; }
+      // trava contra nota em dobro: 1 = faturado pelo Tiny, 2 = cancelado; nota no pedido; canal/número diferentes
       const sit = String(p.situacao ?? "");
-      const pular = async (motivo: string) => { res.push({ pedido, resultado: "pulado", detalhe: motivo }); if (executar) await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 204, resultado: { motivo } }); };
-      if (!["3", "4"].includes(sit)) { await pular(`situação ${sit} no Tiny (só aprovada/preparando envio)`); continue; }
+      if (["1", "2"].includes(sit)) { await pular(sit === "1" ? "já faturado pelo Tiny" : "cancelado no Tiny"); continue; }
       if (p.notaFiscal?.id && String(p.notaFiscal?.situacao ?? "") !== "3") { await pular("o pedido já tem nota no Tiny"); continue; }
       if (!/bumi/i.test(String(p.ecommerce?.nome ?? "")) || String(p.ecommerce?.numeroPedidoEcommerce ?? "").toUpperCase() !== pedido) { await pular("canal ou número da Shopee não conferem"); continue; }
-      // guarda 2: a Shopee ainda não tem nota válida deste pedido
-      const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: pedido, response_optional_fields: "invoice_data,order_status" });
-      const o = det?.response?.order_list?.[0];
-      if (det?.error || !o) { res.push({ pedido, resultado: "erro_shopee", detalhe: det?.error ?? "pedido não veio" }); continue; }
-      if (!["READY_TO_SHIP", "PROCESSED"].includes(String(o.order_status))) { await pular(`status ${o.order_status} na Shopee`); continue; }
-      if (o.invoice_data?.status === "valid") { await pular(`a Shopee já tem a nota ${o.invoice_data.number}/${o.invoice_data.series_number}`); continue; }
       feitos++;
       const r = await emitirPedido("ottz", String(t.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: "automatico", canal: "shopee_bumi" });
       const b = r.body as any;
