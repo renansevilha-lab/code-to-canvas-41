@@ -857,6 +857,43 @@ Deno.serve(async (req) => {
       return json({ ok: true, feitos, sem_xml: semXml, faltam: count ?? null });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 300) }, 500); }
   }
+  if (modulo === "cadastro-tiny-lote") {
+    // Preenche do Tiny o cadastro fiscal dos produtos ATIVOS que ainda não têm (nunca saíram em nota). Só LÊ no Tiny e só
+    // CRIA linha que não existe (nunca passa por cima). Lote por tempo (~1 produto por segundo); roda por cron à noite.
+    // Produto que o Tiny não devolve entra com NCM vazio e situação "nao_achado" (aparece em "Com pendência") para não voltar à fila.
+    const db = admin(); const inicio = Date.now();
+    try {
+      const { data: fila, error } = await db.from("view_fiscal_produtos").select("sku").eq("ativo", true).eq("sem_cadastro", true).order("sku").limit(Math.min(Math.max(Number(u.searchParams.get("max") ?? 40) || 40, 1), 40));
+      if (error) return json({ ok: false, erro: error.message }, 500);
+      const skus = ((fila ?? []) as any[]).map((x) => String(x.sku));
+      const { data: ps } = skus.length ? await db.from("produtos").select("sku, id_tiny, nome").in("sku", skus) : { data: [] };
+      let feitos = 0, naoAchados = 0; let parou: string | null = null;
+      for (const p of (ps ?? []) as any[]) {
+        if (Date.now() - inicio > 22_000) break;
+        let linha: Record<string, unknown>;
+        const g = p.id_tiny ? await tinyGet("ottz", `/produtos/${p.id_tiny}`) : { http: 404, corpo: null };
+        if (g.http === 429 || g.http >= 500) { parou = `o Tiny respondeu ${g.http}`; break; } // limite do Tiny: para e continua na próxima rodada
+        if (g.http === 200 && g.corpo) {
+          const t = g.corpo;
+          linha = { sku: p.sku, id_tiny: p.id_tiny, conta: "ottz", nome: t.descricao ?? p.nome, ncm: String(t.ncm ?? ""), origem: String(t.origem ?? ""), gtin: String(t.gtin ?? ""),
+            gtin_embalagem: String(t.tributacao?.gtinEmbalagem ?? "") || null, unidade: String(t.unidade ?? ""), situacao: String(t.situacao ?? ""),
+            peso_liquido: Number(t.dimensoes?.pesoLiquido ?? 0) || null, peso_bruto: Number(t.dimensoes?.pesoBruto ?? 0) || null,
+            ipi_classe: String(t.tributacao?.classeIPI ?? "") || null, ipi_fixo: Number(t.tributacao?.valorIPIFixo ?? 0) || null,
+            fonte: "tiny", bruto: { lido_em: new Date().toISOString(), do_tiny: true, lote: true }, atualizado_em: new Date().toISOString() };
+        } else {
+          naoAchados++;
+          linha = { sku: p.sku, id_tiny: p.id_tiny ?? null, conta: "ottz", nome: p.nome, ncm: "", origem: "", situacao: "nao_achado", fonte: "tiny",
+            bruto: { lido_em: new Date().toISOString(), erro: `o Tiny respondeu ${g.http}` }, atualizado_em: new Date().toISOString() };
+        }
+        const { error: eUp } = await db.from("produtos_fiscal").upsert(linha, { onConflict: "sku", ignoreDuplicates: true });
+        if (eUp) { parou = eUp.message; break; }
+        feitos++;
+        await new Promise((ok) => setTimeout(ok, 350));
+      }
+      const { count } = await db.from("view_fiscal_produtos").select("sku", { count: "exact", head: true }).eq("ativo", true).eq("sem_cadastro", true);
+      return json({ ok: true, feitos, nao_achados: naoAchados, faltam: count ?? null, parou });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 300) }, 500); }
+  }
   if (modulo === "cadastro-tiny") {
     // Traz do Tiny o cadastro fiscal de UM produto (NCM, origem, códigos de barras, unidade, pesos). Só leitura no Tiny.
     // Para produto que nunca saiu em nota. Não passa por cima do que foi editado à mão no app, a menos que forcar=1.
