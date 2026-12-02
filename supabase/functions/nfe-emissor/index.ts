@@ -3,6 +3,7 @@
 import forge from "npm:node-forge@1.3.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { lerXml, lista } from "../_shared/nfe.ts";
+import { gerarDanfe } from "../_shared/danfe.ts";
 import { type DadosNfe, type ItemNfe, dhBrasilia, eventoAssinado, lote, nfeAssinada } from "../_shared/nfe-xml.ts";
 
 const CORS = {
@@ -399,6 +400,202 @@ async function xmlDoBucket(path: string) {
   return await new Response(data.stream().pipeThrough(new DecompressionStream("gzip"))).text();
 }
 
+// ---------- emissão real (ambiente 1) a partir do pedido do Tiny — usada pelo módulo "emitir" e pela rotina automática ----------
+// Uma nota por pedido (nfe_emissao único por emitente+ambiente+operação+pedido); resposta vazia = "incerto", nunca reenvia sozinho.
+async function emitirPedido(conta: string, id: string, apelido: string, o: { confirmar: boolean; criadoPor: string; canal?: string }): Promise<{ status: number; body: Record<string, unknown> }> {
+  const db = admin();
+  const em = await emitenteDe({ apelido });
+  const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
+  const previa = await dadosDePedido(conta, id, 1, { emitente: apelido, ambiente: 1 });
+  const ref = String(previa.dados.xPed ?? "") || `tiny:${conta}:${id}`;
+  const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", ref).maybeSingle();
+  if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
+    return { status: 409, body: { ok: false, erro: `este pedido já tem nota neste emissor (${ja.estado})`, nota: { numero: ja.numero, serie: ja.serie, chave: ja.chave, estado: ja.estado, protocolo: ja.protocolo } } };
+  const serie = Number(eFull.config?.serie_producao ?? em.serie);
+  let numero = ja?.numero as number | undefined;
+  if (!numero) {
+    const { data: ult } = await db.from("nfe_emissao").select("numero").eq("emitente_id", em.id).eq("ambiente", 1).eq("serie", serie).order("numero", { ascending: false }).limit(1).maybeSingle();
+    numero = ult?.numero ? Number(ult.numero) + 1 : Number(eFull.config?.proximo_numero_producao ?? 1);
+  }
+  previa.dados.numero = numero; previa.dados.serie = serie;
+  const r = await nfeAssinada(previa.dados, assinadorDe(em));
+  const resumo = { emitente: apelido, pedido: ref, serie, numero, chave: r.chave, v_nf: r.totais.vNF, destino_uf: previa.dados.dest.ender.UF,
+    itens: previa.dados.itens.map((i) => ({ sku: i.cProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP, cst: i.cstICMS, ncm: i.NCM })), pagamento: previa.dados.pag, avisos: previa.avisos };
+  if (!o.confirmar) return { status: 200, body: { ok: true, previa: true, ...resumo } };
+  const agora = () => new Date().toISOString();
+  const d = previa.dados.dest;
+  // o que a aba de notas mostra sem abrir o XML
+  const dadosLinha = { ...(ja?.dados ?? {}), tiny_pedido_id: id, conta, numero_tiny: previa.pedido?.numeroPedido ?? null, loja: previa.pedido?.ecommerce?.nome ?? null,
+    cliente: d.xNome, doc_tipo: String(d.doc).length === 14 ? "cnpj" : "cpf", uf: d.ender.UF, cidade: d.ender.xMun, natureza: previa.dados.natOp,
+    itens: previa.dados.itens.map((i) => ({ sku: i.cProd, nome: i.xProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP })) };
+  const linha = { emitente_id: em.id, operacao: "venda", canal: o.canal ?? conta, pedido_ref: ref, ambiente: 1, serie, numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
+    dados: dadosLinha, tentativas: (ja?.tentativas ?? 0) + 1, criado_por: o.criadoPor, atualizado_em: agora() };
+  const gravou = ja ? await db.from("nfe_emissao").update(linha).eq("id", ja.id).select("id").single() : await db.from("nfe_emissao").insert(linha).select("id").single();
+  if (gravou.error) return { status: 500, body: { ok: false, erro: "não gravei o registro antes do envio, nada foi enviado: " + gravou.error.message } };
+  const rowId = gravou.data.id;
+  const aamm = agora().slice(0, 7);
+  await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
+  let e;
+  try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
+  catch (err) {
+    await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+    return { status: 502, body: { ok: false, incerto: true, erro: "o envio não teve resposta: consulte a chave antes de qualquer reenvio", ...resumo } };
+  }
+  const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+  const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
+  if (cStat === "100" || cStat === "150") {
+    const path = await guardarProc(r.xml, prot, aamm, r.chave);
+    await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
+    return { status: 200, body: { ok: true, autorizada: true, cStat, xMotivo, protocolo: nProt, xml_path: path, ...resumo } };
+  }
+  // rejeição: o número não foi usado; a linha fica "rejeitada" e o próximo envio do pedido reaproveita o número
+  await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+  return { status: 200, body: { ok: false, cStat, xMotivo, http: e.http, ...resumo } };
+}
+/** junta a nota assinada e o protocolo (nfeProc) e guarda no bucket */
+async function guardarProc(xmlAssinado: string, prot: string, aamm: string, chave: string) {
+  const protNs = prot.startsWith("<protNFe xmlns") ? prot : prot.replace("<protNFe", `<protNFe xmlns="http://www.portalfiscal.inf.br/nfe"`);
+  const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">${xmlAssinado}${protNs}</nfeProc>`;
+  const path = `emitidas/${aamm}/${chave}.xml`;
+  await admin().storage.from("fiscal-xml").upload(path, new Blob([proc], { type: "application/xml" }), { upsert: true });
+  return path;
+}
+/** Manda o XML da nota do app à Shopee e, se a Shopee ainda oferecer coleta, confirma o envio UMA vez.
+ *  Pedido que a Shopee já agendou ("not eligible for rescheduling") só precisa da nota. Grava o resultado em nfe_emissao.dados.shopee. */
+async function notaParaShopee(pedido: string, shopId: number, nf: { id: number; xml_path: string; dados: any }) {
+  const db = admin();
+  const c = await shopeeCtx(shopId);
+  const { data: arq, error } = await db.storage.from("fiscal-xml").download(nf.xml_path);
+  if (error || !arq) throw new Error("não li o XML da nota: " + (error?.message ?? ""));
+  const fd = new FormData();
+  fd.append("order_sn", pedido); fd.append("file_type", "4");
+  fd.append("file", new Blob([await arq.text()], { type: "text/xml" }), `NFe-${pedido}.xml`);
+  const up = await shopeeJson(await fetch((await shopeeUrl(c, "/api/v2/order/upload_invoice_doc")).toString(), { method: "POST", body: fd }));
+  const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: pedido, response_optional_fields: "invoice_data" });
+  const notaShopee = det?.response?.order_list?.[0]?.invoice_data ?? null;
+  const r: Record<string, unknown> = { em: new Date().toISOString(), upload: up?.error ? `${up.error} ${up.message ?? ""}`.trim() : "ok", status_nota: notaShopee?.status ?? null };
+  if (!up?.error && notaShopee?.status === "valid") {
+    const par = await shopeeGet(c, "/api/v2/logistics/get_shipping_parameter", { order_sn: pedido });
+    const coleta = par?.error ? null : escolherColetaShopee(par);
+    if (!coleta) r.envio = par?.error && /not eligible|already|package/i.test(`${par.error} ${par.message ?? ""}`) ? "já agendado pela Shopee" : `sem coleta: ${par?.error ?? JSON.stringify(par?.response?.info_needed ?? {})}`;
+    else {
+      await new Promise((ok) => setTimeout(ok, 1500));
+      const so = await shopeePost(c, "/api/v2/logistics/ship_order", { order_sn: pedido, pickup: coleta });
+      r.envio = so?.error ? `confirmação recusada: ${so.error} ${so.message ?? ""}`.trim() : "envio confirmado";
+    }
+  }
+  const ok = r.status_nota === "valid";
+  const tentativas = Number(nf.dados?.shopee?.tentativas ?? 0) + 1;
+  await db.from("nfe_emissao").update({ dados: { ...(nf.dados ?? {}), shopee: { ...r, ok, tentativas } }, atualizado_em: new Date().toISOString() }).eq("id", nf.id);
+  await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: pedido, status_http: ok ? 200 : 409, resultado: r });
+  return { ok, ...r } as Record<string, any> & { ok: boolean };
+}
+const BUMI_SHOP = 759046323;
+async function avisarDiscordNfe(titulo: string, linhas: string[], nivel: "ok" | "aviso" | "erro") {
+  try {
+    await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/discord-notify`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+      body: JSON.stringify({ canal: "pedidos", nivel, titulo, descricao: linhas.join("\n").slice(0, 3900), rodape: "nfe-emissor · emissão automática" }),
+    });
+  } catch { /* melhor-esforço */ }
+}
+/** Rotina automática da Shopee Bumi: nota pelo app (SVL, série 26) só para pedido APROVADO no Tiny e sem nota; depois manda à Shopee. */
+async function rotinaAutoBumi(executar: boolean, inicio: number) {
+  const db = admin(); const ORC = 40_000; const MAX = 6;
+  const { data: eSvl } = await db.from("nfe_emitente").select("id, config").eq("apelido", "svl").single();
+  const ligada = eSvl?.config?.auto_ativo === true;
+  if (executar && !ligada) return { ok: true, ligada: false, detalhe: "emissão automática desligada (nfe_emitente.config.auto_ativo)" };
+  const res: Record<string, unknown>[] = []; const problemas: string[] = []; const emitidas: string[] = [];
+  const tempo = () => Date.now() - inicio < ORC;
+  // 1) nota "incerta" (envio sem resposta): consulta a chave. Autorizada = fecha; 217 (não chegou) = libera para reenviar com o mesmo número.
+  const { data: incertas } = await db.from("nfe_emissao").select("id, chave, pedido_ref, atualizado_em, criado_em").eq("emitente_id", eSvl!.id).eq("ambiente", 1).in("estado", ["incerto", "enviando"])
+    .lt("atualizado_em", new Date(Date.now() - 120_000).toISOString()).limit(5);
+  const em = await emitenteDe({ apelido: "svl" });
+  for (const n of (incertas ?? []) as any[]) {
+    if (!tempo() || !executar) break;
+    try {
+      const k = await consultarChave(em, n.chave, "1");
+      if (k.prot_cStat === "100" || k.prot_cStat === "150") {
+        const aamm = String(n.atualizado_em ?? n.criado_em).slice(0, 7);
+        const { data: arq } = await db.storage.from("fiscal-xml").download(`emitidas/${aamm}/${n.chave}-assinada.xml`);
+        if (arq) {
+          const path = await guardarProc(await arq.text(), k.prot, aamm, n.chave);
+          await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: k.prot_cStat, x_motivo: "autorizada (confirmada pela consulta)", protocolo: k.nProt, xml_path: path, autorizada_em: new Date().toISOString(), atualizado_em: new Date().toISOString() }).eq("id", n.id);
+          res.push({ pedido: n.pedido_ref, resultado: "incerta_autorizada" });
+        }
+      } else if (k.cStat === "217") {
+        await db.from("nfe_emissao").update({ estado: "rejeitada", c_stat: "217", x_motivo: "o envio não chegou à SEFAZ (217): pode reenviar com o mesmo número", atualizado_em: new Date().toISOString() }).eq("id", n.id);
+        res.push({ pedido: n.pedido_ref, resultado: "incerta_nao_chegou" });
+      } else res.push({ pedido: n.pedido_ref, resultado: "incerta_sem_resposta", detalhe: `${k.cStat} ${k.xMotivo ?? ""}` });
+    } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_consulta", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
+  }
+  // 2) nota autorizada que ainda não foi aceita pela Shopee (até 4 tentativas)
+  const { data: semShopee } = await db.from("nfe_emissao").select("id, pedido_ref, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("estado", "autorizada").eq("canal", "shopee_bumi")
+    .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).limit(50);
+  for (const n of ((semShopee ?? []) as any[]).filter((x) => x.dados?.shopee?.ok !== true && Number(x.dados?.shopee?.tentativas ?? 0) < 4)) {
+    if (!tempo()) break;
+    if (!executar) { res.push({ pedido: n.pedido_ref, resultado: "mandaria_shopee" }); continue; }
+    try {
+      const s = await notaParaShopee(n.pedido_ref, BUMI_SHOP, n);
+      res.push({ pedido: n.pedido_ref, resultado: s.ok ? "shopee_ok" : "shopee_recusou", detalhe: s });
+      if (!s.ok && Number(n.dados?.shopee?.tentativas ?? 0) + 1 >= 4) problemas.push(`${n.pedido_ref}: a Shopee não aceitou a nota do app (${s.upload}, ${s.status_nota})`);
+    } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_shopee", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
+  }
+  // 3) candidatos: pedido da Bumi dos últimos 5 dias (pago, ainda não enviado), aprovado no espelho do Tiny, sem nota do app
+  const { data: peds } = await db.from("pedidos").select("id, status_pedido, opcao_envio, data_pedido").eq("shop_id", BUMI_SHOP).in("status_pedido", ["READY_TO_SHIP", "PROCESSED"])
+    .gte("data_pedido", new Date(Date.now() - 5 * 86400_000).toISOString()).lte("data_pedido", new Date(Date.now() - 3 * 60_000).toISOString()).order("data_pedido", { ascending: true }).limit(500);
+  const lista = ((peds ?? []) as any[]).filter((p) => !/full/i.test(String(p.opcao_envio ?? "")));
+  const ids = lista.map((p) => String(p.id));
+  const { data: tiny } = ids.length ? await db.from("pedidos_tiny").select("numero_ecommerce, tiny_pedido_id, situacao, marca_canal").in("numero_ecommerce", ids) : { data: [] };
+  const { data: feitas } = ids.length ? await db.from("nfe_emissao").select("pedido_ref, estado, tentativas").eq("emitente_id", eSvl!.id).eq("ambiente", 1).in("pedido_ref", ids) : { data: [] };
+  const bloqueio = new Map(((feitas ?? []) as any[]).map((f) => [String(f.pedido_ref), f]));
+  // registro de quem já foi conferido ao vivo e pulado (faturado no Tiny, nota já na Shopee): não confere de novo por 6 h
+  const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
+  const pulou = new Set(((pulados ?? []) as any[]).map((x) => String(x.etapa)));
+  const cands = ((tiny ?? []) as any[]).filter((t) => ["aprovada", "preparando_envio"].includes(String(t.situacao)) && /bumi/i.test(String(t.marca_canal ?? "")) && !pulou.has(String(t.numero_ecommerce)))
+    .filter((t) => { const f = bloqueio.get(String(t.numero_ecommerce)); return !f || (f.estado === "rejeitada" && Number(f.tentativas ?? 0) < 3); });
+  const c = await shopeeCtx(BUMI_SHOP);
+  let feitos = 0;
+  for (const t of cands) {
+    if (!tempo() || feitos >= MAX) break;
+    const pedido = String(t.numero_ecommerce);
+    try {
+      // guarda 1: aprovado AO VIVO no Tiny da Ottz (3 = aprovada, 4 = preparando envio; 1 = faturada pelo Tiny), sem nota, canal Bumi
+      const g = await tinyGet("ottz", `/pedidos/${t.tiny_pedido_id}`);
+      const p = g.corpo;
+      if (g.http !== 200 || !p) { res.push({ pedido, resultado: "erro_tiny", detalhe: `HTTP ${g.http}` }); continue; }
+      const sit = String(p.situacao ?? "");
+      const pular = async (motivo: string) => { res.push({ pedido, resultado: "pulado", detalhe: motivo }); if (executar) await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 204, resultado: { motivo } }); };
+      if (!["3", "4"].includes(sit)) { await pular(`situação ${sit} no Tiny (só aprovada/preparando envio)`); continue; }
+      if (p.notaFiscal?.id && String(p.notaFiscal?.situacao ?? "") !== "3") { await pular("o pedido já tem nota no Tiny"); continue; }
+      if (!/bumi/i.test(String(p.ecommerce?.nome ?? "")) || String(p.ecommerce?.numeroPedidoEcommerce ?? "").toUpperCase() !== pedido) { await pular("canal ou número da Shopee não conferem"); continue; }
+      // guarda 2: a Shopee ainda não tem nota válida deste pedido
+      const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: pedido, response_optional_fields: "invoice_data,order_status" });
+      const o = det?.response?.order_list?.[0];
+      if (det?.error || !o) { res.push({ pedido, resultado: "erro_shopee", detalhe: det?.error ?? "pedido não veio" }); continue; }
+      if (!["READY_TO_SHIP", "PROCESSED"].includes(String(o.order_status))) { await pular(`status ${o.order_status} na Shopee`); continue; }
+      if (o.invoice_data?.status === "valid") { await pular(`a Shopee já tem a nota ${o.invoice_data.number}/${o.invoice_data.series_number}`); continue; }
+      feitos++;
+      const r = await emitirPedido("ottz", String(t.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: "automatico", canal: "shopee_bumi" });
+      const b = r.body as any;
+      if (!executar) { res.push({ pedido, resultado: "emitiria", detalhe: { numero: b.numero, v_nf: b.v_nf, itens: b.itens, avisos: b.avisos, erro: b.erro } }); continue; }
+      if (b.autorizada) {
+        emitidas.push(`${pedido} → NF ${b.numero}/${b.serie} R$ ${Number(b.v_nf).toFixed(2)}`);
+        const { data: nf } = await db.from("nfe_emissao").select("id, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("pedido_ref", pedido).single();
+        const s = tempo() ? await notaParaShopee(pedido, BUMI_SHOP, nf as any) : null;
+        res.push({ pedido, resultado: "emitida", numero: b.numero, shopee: s });
+      } else if (b.incerto) { res.push({ pedido, resultado: "incerta", numero: b.numero }); }
+      else { res.push({ pedido, resultado: "recusada", detalhe: `${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim() }); problemas.push(`${pedido}: ${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim()); }
+    } catch (e) {
+      const msg = String((e as Error).message ?? e).slice(0, 300);
+      res.push({ pedido, resultado: "erro", detalhe: msg }); problemas.push(`${pedido}: ${msg}`);
+      if (executar) await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 500, resultado: { erro: msg } });
+    }
+  }
+  if (executar && problemas.length) await avisarDiscordNfe("NF automática da Bumi: precisa de gente", problemas.map((x) => "• " + x), "aviso");
+  return { ok: true, ligada, candidatos: cands.length, emitidas: emitidas.length, resultados: res };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const u = new URL(req.url);
@@ -474,58 +671,12 @@ Deno.serve(async (req) => {
     // EMISSÃO REAL (ambiente 1) a partir do pedido do Tiny. Sem confirmar=1 = só monta e mostra.
     // Uma nota por pedido (nfe_emissao único por emitente+ambiente+operação+pedido); resposta vazia = "incerto", nunca reenvia sozinho.
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
-    const db = admin();
     try {
       const conta = u.searchParams.get("conta") === "svl" ? "svl" : "ottz";
       const id = (u.searchParams.get("tiny_pedido_id") ?? "").replace(/\D/g, "");
-      const apelido = u.searchParams.get("emitente") ?? (conta === "svl" ? "svl" : "acz");
-      const confirmar = u.searchParams.get("confirmar") === "1";
       if (!id) return json({ erro: "informe tiny_pedido_id" }, 400);
-      const em = await emitenteDe({ apelido });
-      const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
-      const previa = await dadosDePedido(conta, id, 1, { emitente: apelido, ambiente: 1 });
-      const ref = String(previa.dados.xPed ?? "") || `tiny:${conta}:${id}`;
-      const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", ref).maybeSingle();
-      if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
-        return json({ ok: false, erro: `este pedido já tem nota neste emissor (${ja.estado})`, nota: { numero: ja.numero, serie: ja.serie, chave: ja.chave, estado: ja.estado, protocolo: ja.protocolo } }, 409);
-      const serie = Number(eFull.config?.serie_producao ?? em.serie);
-      let numero = ja?.numero as number | undefined;
-      if (!numero) {
-        const { data: ult } = await db.from("nfe_emissao").select("numero").eq("emitente_id", em.id).eq("ambiente", 1).eq("serie", serie).order("numero", { ascending: false }).limit(1).maybeSingle();
-        numero = ult?.numero ? Number(ult.numero) + 1 : Number(eFull.config?.proximo_numero_producao ?? 1);
-      }
-      previa.dados.numero = numero; previa.dados.serie = serie;
-      const r = await nfeAssinada(previa.dados, assinadorDe(em));
-      const resumo = { emitente: apelido, pedido: ref, serie, numero, chave: r.chave, v_nf: r.totais.vNF, destino_uf: previa.dados.dest.ender.UF,
-        itens: previa.dados.itens.map((i) => ({ sku: i.cProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP, cst: i.cstICMS, ncm: i.NCM })), pagamento: previa.dados.pag, avisos: previa.avisos };
-      if (!confirmar) return json({ ok: true, previa: true, ...resumo });
-      const agora = () => new Date().toISOString();
-      const linha = { emitente_id: em.id, operacao: "venda", canal: conta, pedido_ref: ref, ambiente: 1, serie, numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
-        dados: { tiny_pedido_id: id, conta }, tentativas: (ja?.tentativas ?? 0) + 1, criado_por: "ensaio", atualizado_em: agora() };
-      const gravou = ja ? await db.from("nfe_emissao").update(linha).eq("id", ja.id).select("id").single() : await db.from("nfe_emissao").insert(linha).select("id").single();
-      if (gravou.error) return json({ ok: false, erro: "não gravei o registro antes do envio, nada foi enviado: " + gravou.error.message }, 500);
-      const rowId = gravou.data.id;
-      const aamm = agora().slice(0, 7);
-      await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
-      let e;
-      try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
-      catch (err) {
-        await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
-        return json({ ok: false, incerto: true, erro: "o envio não teve resposta: consulte a chave antes de qualquer reenvio", ...resumo }, 502);
-      }
-      const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
-      const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
-      if (cStat === "100" || cStat === "150") {
-        const protNs = prot.startsWith("<protNFe xmlns") ? prot : prot.replace("<protNFe", `<protNFe xmlns="http://www.portalfiscal.inf.br/nfe"`);
-        const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">${r.xml}${protNs}</nfeProc>`;
-        const path = `emitidas/${aamm}/${r.chave}.xml`;
-        await db.storage.from("fiscal-xml").upload(path, new Blob([proc], { type: "application/xml" }), { upsert: true });
-        await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
-        return json({ ok: true, autorizada: true, cStat, xMotivo, protocolo: nProt, xml_path: path, ...resumo });
-      }
-      // rejeição: o número não foi usado; a linha fica "rejeitada" e o próximo envio do pedido reaproveita o número
-      await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
-      return json({ ok: false, cStat, xMotivo, http: e.http, ...resumo });
+      const r = await emitirPedido(conta, id, u.searchParams.get("emitente") ?? (conta === "svl" ? "svl" : "acz"), { confirmar: u.searchParams.get("confirmar") === "1", criadoPor: "ensaio" });
+      return json(r.body, r.status);
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "shopee-nota") {
@@ -566,6 +717,32 @@ Deno.serve(async (req) => {
       await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: pedido, status_http: (r.envio as any)?.ok ? 200 : 409, resultado: r });
       return json({ ok: !!(r.envio as any)?.ok, ...r });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
+  if (modulo === "auto") {
+    // Rotina automática (cron): nota pelo app para pedido APROVADO da Shopee Bumi. Só executa a regra fixa;
+    // desligada por nfe_emitente.config.auto_ativo. &dry=1 = só mostra o que faria (não emite, não grava).
+    try { return json(await rotinaAutoBumi(u.searchParams.get("dry") !== "1", Date.now())); }
+    catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
+  }
+  if (modulo === "arquivo") {
+    // XML ou DANFE (PDF) de uma nota emitida pelo app — para a aba Notas fiscais. Exige login com o módulo financeiro.
+    const auth = req.headers.get("Authorization") ?? "";
+    const usuario = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
+    const { data: quem } = await usuario.auth.getUser();
+    if (!quem?.user) return json({ erro: "faça login" }, 401);
+    const { data: pode } = await usuario.rpc("tem_modulo", { p_modulo: "financeiro" });
+    if (pode !== true) return json({ erro: "sem permissão (módulo financeiro)" }, 403);
+    const id = Number(u.searchParams.get("id") ?? 0);
+    const { data: nf } = await admin().from("nfe_emissao").select("chave, xml_path, numero, serie").eq("id", id).maybeSingle();
+    if (!nf?.xml_path) return json({ erro: "nota sem XML autorizado" }, 404);
+    const { data: arq, error } = await admin().storage.from("fiscal-xml").download(nf.xml_path);
+    if (error || !arq) return json({ erro: "não li o XML" }, 500);
+    const xml = await arq.text();
+    if (u.searchParams.get("tipo") === "danfe") {
+      const pdf = await gerarDanfe(xml);
+      return new Response(pdf as unknown as BodyInit, { headers: { ...CORS, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="DANFE-${nf.serie}-${nf.numero}.pdf"` } });
+    }
+    return new Response(xml, { headers: { ...CORS, "Content-Type": "application/xml", "Content-Disposition": `attachment; filename="${nf.chave}.xml"` } });
   }
   if (modulo === "teste-xml") {
     // leitura de uma nota do espelho fiscal (para copiar a estrutura): destinatário e entrega mascarados
