@@ -763,6 +763,24 @@ Deno.serve(async (req) => {
     }
     return new Response(xml, { headers: { ...CORS, "Content-Type": "application/xml", "Content-Disposition": `attachment; filename="${nf.chave}.xml"` } });
   }
+  if (modulo === "teste-shopee") {
+    // sonda só de leitura: o que a Shopee devolve de um pedido (para montar a nota sem o Tiny). Dados pessoais mascarados.
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    try {
+      const pedido = (u.searchParams.get("pedido") ?? "").trim().toUpperCase();
+      const c = await shopeeCtx(u.searchParams.get("loja") === "ottz" ? 522186766 : BUMI_SHOP);
+      const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: pedido,
+        response_optional_fields: "buyer_user_id,buyer_username,estimated_shipping_fee,recipient_address,actual_shipping_fee,goods_to_declare,note,note_update_time,item_list,pay_time,dropshipper,dropshipper_phone,split_up,buyer_cancel_reason,cancel_by,cancel_reason,actual_shipping_fee_confirmed,buyer_cpf_id,fulfillment_flag,pickup_done_time,package_list,shipping_carrier,payment_method,total_amount,invoice_data,order_chargeable_weight_gram,return_request_due_date,edt" });
+      const esc = await shopeeGet(c, "/api/v2/payment/get_escrow_detail", { order_sn: pedido });
+      const tapa = (v: any, k = ""): any => {
+        if (Array.isArray(v)) return v.map((x) => tapa(x, k));
+        if (v && typeof v === "object") { const o: any = {}; for (const kk of Object.keys(v)) o[kk] = tapa(v[kk], kk); return o; }
+        if (/^(name|phone|full_address|buyer_cpf_id|buyer_username|town|district|zipcode|buyer_user_id|dropshipper|dropshipper_phone|tax_id|address)$/i.test(k) && v !== null && v !== "") return `***(${String(v).length}${/cpf|zipcode/i.test(k) ? `, só dígitos: ${/^\d+$/.test(String(v))}` : ""})`;
+        return v;
+      };
+      return json({ pedido: tapa(det?.response?.order_list?.[0] ?? det), erro: det?.error ?? null, escrow: tapa(esc?.response ?? esc) });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
   if (modulo === "teste-xml") {
     // leitura de uma nota do espelho fiscal (para copiar a estrutura): destinatário e entrega mascarados
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
