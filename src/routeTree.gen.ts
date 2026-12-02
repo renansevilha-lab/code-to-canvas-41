@@ -27,6 +27,9 @@ import { Route as ContasPagarRouteImport } from './routes/contas-pagar'
 import { Route as DevolucoesRouteImport } from './routes/devolucoes'
 import { Route as DreRouteImport } from './routes/dre'
 import { Route as FinanceiroRouteImport } from './routes/financeiro'
+import { Route as FiscalConfigRouteImport } from './routes/fiscal-config'
+import { Route as FiscalImpostosRouteImport } from './routes/fiscal-impostos'
+import { Route as FiscalProdutosRouteImport } from './routes/fiscal-produtos'
 import { Route as FlashSaleRouteImport } from './routes/flash-sale'
 import { Route as FluxoCaixaRouteImport } from './routes/fluxo-caixa'
 import { Route as FulfillmentRouteImport } from './routes/fulfillment'
@@ -149,6 +152,21 @@ const DreRoute = DreRouteImport.update({
 const FinanceiroRoute = FinanceiroRouteImport.update({
   id: '/financeiro',
   path: '/financeiro',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FiscalConfigRoute = FiscalConfigRouteImport.update({
+  id: '/fiscal-config',
+  path: '/fiscal-config',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FiscalImpostosRoute = FiscalImpostosRouteImport.update({
+  id: '/fiscal-impostos',
+  path: '/fiscal-impostos',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FiscalProdutosRoute = FiscalProdutosRouteImport.update({
+  id: '/fiscal-produtos',
+  path: '/fiscal-produtos',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FlashSaleRoute = FlashSaleRouteImport.update({
@@ -336,6 +354,9 @@ export interface FileRoutesByFullPath {
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
   '/financeiro': typeof FinanceiroRoute
+  '/fiscal-config': typeof FiscalConfigRoute
+  '/fiscal-impostos': typeof FiscalImpostosRoute
+  '/fiscal-produtos': typeof FiscalProdutosRoute
   '/flash-sale': typeof FlashSaleRoute
   '/fluxo-caixa': typeof FluxoCaixaRoute
   '/fulfillment': typeof FulfillmentRoute
@@ -389,6 +410,9 @@ export interface FileRoutesByTo {
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
   '/financeiro': typeof FinanceiroRoute
+  '/fiscal-config': typeof FiscalConfigRoute
+  '/fiscal-impostos': typeof FiscalImpostosRoute
+  '/fiscal-produtos': typeof FiscalProdutosRoute
   '/flash-sale': typeof FlashSaleRoute
   '/fluxo-caixa': typeof FluxoCaixaRoute
   '/fulfillment': typeof FulfillmentRoute
@@ -443,6 +467,9 @@ export interface FileRoutesById {
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
   '/financeiro': typeof FinanceiroRoute
+  '/fiscal-config': typeof FiscalConfigRoute
+  '/fiscal-impostos': typeof FiscalImpostosRoute
+  '/fiscal-produtos': typeof FiscalProdutosRoute
   '/flash-sale': typeof FlashSaleRoute
   '/fluxo-caixa': typeof FluxoCaixaRoute
   '/fulfillment': typeof FulfillmentRoute
@@ -498,6 +525,9 @@ export interface FileRouteTypes {
     | '/devolucoes'
     | '/dre'
     | '/financeiro'
+    | '/fiscal-config'
+    | '/fiscal-impostos'
+    | '/fiscal-produtos'
     | '/flash-sale'
     | '/fluxo-caixa'
     | '/fulfillment'
@@ -551,6 +581,9 @@ export interface FileRouteTypes {
     | '/devolucoes'
     | '/dre'
     | '/financeiro'
+    | '/fiscal-config'
+    | '/fiscal-impostos'
+    | '/fiscal-produtos'
     | '/flash-sale'
     | '/fluxo-caixa'
     | '/fulfillment'
@@ -604,6 +637,9 @@ export interface FileRouteTypes {
     | '/devolucoes'
     | '/dre'
     | '/financeiro'
+    | '/fiscal-config'
+    | '/fiscal-impostos'
+    | '/fiscal-produtos'
     | '/flash-sale'
     | '/fluxo-caixa'
     | '/fulfillment'
@@ -658,6 +694,9 @@ export interface RootRouteChildren {
   DevolucoesRoute: typeof DevolucoesRoute
   DreRoute: typeof DreRoute
   FinanceiroRoute: typeof FinanceiroRoute
+  FiscalConfigRoute: typeof FiscalConfigRoute
+  FiscalImpostosRoute: typeof FiscalImpostosRoute
+  FiscalProdutosRoute: typeof FiscalProdutosRoute
   FlashSaleRoute: typeof FlashSaleRoute
   FluxoCaixaRoute: typeof FluxoCaixaRoute
   FulfillmentRoute: typeof FulfillmentRoute
@@ -819,6 +858,27 @@ declare module '@tanstack/react-router' {
       path: '/financeiro'
       fullPath: '/financeiro'
       preLoaderRoute: typeof FinanceiroRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/fiscal-config': {
+      id: '/fiscal-config'
+      path: '/fiscal-config'
+      fullPath: '/fiscal-config'
+      preLoaderRoute: typeof FiscalConfigRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/fiscal-impostos': {
+      id: '/fiscal-impostos'
+      path: '/fiscal-impostos'
+      fullPath: '/fiscal-impostos'
+      preLoaderRoute: typeof FiscalImpostosRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/fiscal-produtos': {
+      id: '/fiscal-produtos'
+      path: '/fiscal-produtos'
+      fullPath: '/fiscal-produtos'
+      preLoaderRoute: typeof FiscalProdutosRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/flash-sale': {
@@ -1074,6 +1134,9 @@ const rootRouteChildren: RootRouteChildren = {
   DevolucoesRoute: DevolucoesRoute,
   DreRoute: DreRoute,
   FinanceiroRoute: FinanceiroRoute,
+  FiscalConfigRoute: FiscalConfigRoute,
+  FiscalImpostosRoute: FiscalImpostosRoute,
+  FiscalProdutosRoute: FiscalProdutosRoute,
   FlashSaleRoute: FlashSaleRoute,
   FluxoCaixaRoute: FluxoCaixaRoute,
   FulfillmentRoute: FulfillmentRoute,

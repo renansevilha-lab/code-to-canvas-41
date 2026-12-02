@@ -137,7 +137,15 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "DRE", url: "/dre", icon: FileBarChart, modulo: "financeiro" },
       { title: "Fluxo de Caixa", url: "/fluxo-caixa", icon: Wallet, modulo: "financeiro" },
       { title: "Contas a Pagar", url: "/contas-pagar", icon: Receipt, modulo: "financeiro" },
-      { title: "Notas fiscais", url: "/notas-fiscais", icon: FileText, modulo: "financeiro" },
+      {
+        title: "Fiscal", url: "/notas-fiscais", icon: FileText, modulo: "financeiro",
+        abas: [
+          { nome: "Notas fiscais", url: "/notas-fiscais" },
+          { nome: "Impostos", url: "/fiscal-impostos" },
+          { nome: "Produtos", url: "/fiscal-produtos" },
+          { nome: "Configuração", url: "/fiscal-config" },
+        ],
+      },
       { title: "Reprocessar CMV", url: "/reprocessar-cmv", icon: Calculator, modulo: "financeiro" },
     ],
   },
