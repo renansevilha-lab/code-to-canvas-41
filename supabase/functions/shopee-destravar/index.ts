@@ -1,5 +1,7 @@
 // ============================================================================
-// Edge Function: shopee-destravar v2 (12/nov/2026) — rotina diária, pedido do dono (v2: nota da Bumi pelo Tiny da SVL)
+// Edge Function: shopee-destravar v4 (02/dez/2026) — rotina diária, pedido do dono (v2: nota da Bumi pelo Tiny da SVL;
+// v3: EMITE a NF do pedido aprovado e sem nota há 4 h+ — Ottz no Tiny Ottz, Bumi na cópia do Tiny SVL; cron às 07h;
+// v4: NÃO emite pelo Tiny o pedido que já tem nota emitida pelo app (nfe_emissao) — a nota da Bumi passou a sair do app)
 // ----------------------------------------------------------------------------
 // Pedido Shopee FATURADO no Tiny que segue "aguardando confirmar o envio" na Shopee não tem
 // rastreio nem etiqueta (o Tiny emitiu a NF e não chamou o ship_order). Em 12/nov eram 23 na
@@ -12,12 +14,21 @@
 //      manda o XML da NF (Tiny Ottz, upload_invoice_doc) e tenta confirmar UMA vez de novo.
 //      Bumi (v2): a NF fica no Tiny da SVL — acha a nota pelos itens + "Ref. ao pedido" e manda o XML.
 //      Nota que a Shopee recebeu e recusa → só avisa;
+//   3b. (v3) pedido READY_TO_SHIP há 4 h+ com o pedido "aprovada" no Tiny e SEM nota (o faturamento
+//      automático do Tiny não pegou — em 19–23/nov foram 18 da Bumi): gera a NF a partir do pedido
+//      (POST /pedidos/{id}/gerar-nota-fiscal, modelo 55) e autoriza (POST /notas/{id}/emitir).
+//      Ottz → no próprio pedido do Tiny Ottz (nunca se o canal for Bumi). Bumi → na CÓPIA do Tiny SVL,
+//      achada pelo número da Shopee EXATO (numeroOrdemCompra) e só se a cópia não tem nota, não está
+//      cancelada e tem o MESMO valor do pedido. Autorizada → segue o passo 2/3 (confirma o envio; XML
+//      se a Shopee pedir). Rejeitada/divergente → não insiste, avisa. Teto de 60 emissões por dia.
+//      (v4) pedido com nota do app em nfe_emissao (autorizada, enviando ou incerta) fica de fora.
 //   4. registra cada pedido em debug_fulfillment (modulo shopee-destravar) e avisa no Discord
 //      (canal pedidos) o que destravou e o que precisa de gente. Silêncio sem nada a fazer.
 // A etiqueta sai sozinha depois: o pregerar (3 em 3 min) gera a de quem ganhou rastreio.
 //   ?modulo=previa  → só lê (candidatos + o que faria)        ?modulo=rotina → executa
+//   ?modulo=previa&testar=SN1,SN2 → só lê: o caminho do "sem nota" nesses pedidos (acha a cópia SVL etc.)
 // Chave publicável aceita (cron 1×/dia): só executa a regra fixa acima. Orçamento 22 s/chamada;
-// o cron chama 3 vezes seguidas e cada chamada continua de onde a outra parou.
+// o cron (174, 07h02–07h22 BRT) chama 5 vezes seguidas e cada chamada continua de onde a outra parou.
 // ============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
@@ -223,6 +234,165 @@ async function subirXml(c: Ctx, orderSn: string, xml: string, rotulo: string): P
   return { ok: st === "valid", detalhe: `XML da ${rotulo} enviado; nota na Shopee: ${st}` };
 }
 
+// ---------------------------------------------------------------- v3: pedido SEM nota → emite a NF
+const HORAS_SEM_NOTA = 4;
+const LIMITE_EMISSOES_DIA = 60;
+const LOG_NF = "shopee-destravar-nf";
+
+async function tinyPost(token: string, path: string, body: unknown): Promise<{ status: number; j: any }> {
+  for (let t = 0; t < 3; t++) {
+    const r = await fetch(`${TINY_HOST}${path}`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (r.status === 429) { await pausa(2500 * (t + 1)); continue; }
+    return { status: r.status, j: await r.json().catch(() => null) };
+  }
+  return { status: 429, j: null };
+}
+const ordemDe = (p: any) => String(p?.numeroOrdemCompra || p?.ecommerce?.numeroPedidoEcommerce || "").trim().toUpperCase();
+const temNota = (p: any) => !!(p?.idNotaFiscal || p?.notaFiscal?.id);
+const cancelado = (p: any) => String(p?.situacao ?? "") === "2" || /cancel/i.test(String(p?.situacao ?? ""));
+const valorDe = (p: any) => Number(p?.valorTotalPedido ?? p?.valor ?? 0);
+const msgTiny = (j: any) => String(j?.mensagem ?? j?.message ?? (Array.isArray(j?.detalhes) ? j.detalhes.map((d: any) => d?.mensagem ?? d).join("; ") : "") ?? "").slice(0, 200) || JSON.stringify(j ?? {}).slice(0, 200);
+
+/** Cópia do pedido Bumi no Tiny da SVL: só vale com o número da Shopee EXATO (numeroOrdemCompra). */
+async function acharCopiaSvl(tk: string, orderSn: string, pedOttz: any): Promise<{ pedido: any | null; detalhe: string }> {
+  // 1) filtro direto (se a cópia trouxer o número do e-commerce)
+  const f = await tinyFetch(tk, `/pedidos?numeroPedidoEcommerce=${encodeURIComponent(orderSn)}&limit=5`);
+  for (const p of ((f?.itens ?? []) as any[])) {
+    const det = await tinyFetch(tk, `/pedidos/${p.id}`);
+    if (ordemDe(det) === orderSn) return { pedido: det, detalhe: "achada pelo filtro" };
+  }
+  // 2) varre a lista do dia do pedido (order_sn começa com AAMMDD), pré-filtra por valor/CEP e confirma no detalhe
+  const m = orderSn.match(/^(\d{2})(\d{2})(\d{2})/);
+  const base = m ? Date.parse(`20${m[1]}-${m[2]}-${m[3]}T12:00:00Z`) : Date.parse(String(pedOttz?.data ?? "").slice(0, 10) + "T12:00:00Z");
+  if (!Number.isFinite(base)) return { pedido: null, detalhe: "não consegui ler a data do pedido" };
+  const d = (n: number) => new Date(Math.min(base + n * 86400_000, Date.now())).toISOString().slice(0, 10);
+  const alvoC = Math.round(valorDe(pedOttz) * 100);
+  const alvoCep = String(pedOttz?.cliente?.endereco?.cep ?? "").replace(/\D/g, "");
+  const alvoDoc = String(pedOttz?.cliente?.cpfCnpj ?? "").replace(/\D/g, "");
+  const cands: any[] = []; const vistos = new Set<string>();
+  for (let off = 0, pag = 0; pag < 15; off += 100, pag++) {
+    const j = await tinyFetch(tk, `/pedidos?dataInicial=${d(-1)}&dataFinal=${d(3)}&limit=100&offset=${off}`);
+    const itens = (j?.itens ?? []) as any[];
+    for (const p of itens) {
+      if (vistos.has(String(p.id))) continue; vistos.add(String(p.id));
+      const cep = String(p?.cliente?.endereco?.cep ?? "").replace(/\D/g, "");
+      const doc = String(p?.cliente?.cpfCnpj ?? "").replace(/\D/g, "");
+      const okDoc = !!alvoDoc && doc === alvoDoc;
+      const okCep = !!alvoCep && cep === alvoCep, okValor = Math.round(Number(p.valor ?? 0) * 100) === alvoC;
+      if (okDoc || okCep || okValor) cands.push({ ...p, _peso: (okDoc ? 0 : 4) + (okValor ? 0 : 2) + (okCep ? 0 : 1) });
+    }
+    if (itens.length < 100) break;
+    await pausa(250);
+  }
+  cands.sort((a, b) => a._peso - b._peso);
+  const ate = Date.now() + 14_000;
+  for (const c of cands.slice(0, 30)) {
+    if (Date.now() > ate) break;
+    const det = await tinyFetch(tk, `/pedidos/${c.id}`);
+    if (ordemDe(det) === orderSn) return { pedido: det, detalhe: `achada na lista (${cands.length} candidatas)` };
+    await pausa(200);
+  }
+  return { pedido: null, detalhe: `nenhuma cópia no Tiny da SVL com o número ${orderSn} (${cands.length} candidatas por valor/CEP)` };
+}
+
+/** Gera a NF a partir do pedido e autoriza. Devolve o id da nota e a situação final. */
+async function gerarEEmitir(tk: string, idPedido: number | string): Promise<{ ok: boolean; idNota: number | null; numero: string | null; detalhe: string }> {
+  const g = await tinyPost(tk, `/pedidos/${idPedido}/gerar-nota-fiscal`, { modelo: 55 });
+  const idNota = Number(g.j?.id ?? 0) || null;
+  if (g.status >= 300 || !idNota) return { ok: false, idNota: null, numero: null, detalhe: `o Tiny não gerou a nota (HTTP ${g.status}): ${msgTiny(g.j)}` };
+  const numero = g.j?.numero != null ? `${g.j.numero}/${g.j.serie ?? ""}` : null;
+  await pausa(1500);
+  const e = await tinyPost(tk, `/notas/${idNota}/emitir`, { enviarEmail: false });
+  let sit = e.j?.situacao != null ? String(e.j.situacao) : null;
+  if (!["2", "6", "7"].includes(sit ?? "")) {
+    await pausa(3500);
+    const rec = await tinyFetch(tk, `/notas/${idNota}`);
+    if (rec?.situacao != null) sit = String(rec.situacao);
+  }
+  if (["2", "6", "7"].includes(sit ?? "")) return { ok: true, idNota, numero, detalhe: `NF ${numero ?? idNota} autorizada` };
+  return { ok: false, idNota, numero, detalhe: `NF ${numero ?? idNota} gerada mas não autorizada (situação ${sit ?? "?"}): ${msgTiny(e.j)}` };
+}
+
+type SemNota = { order_sn: string; shop_id: number; envio: string };
+/** v4: pedidos que já têm nota do app (nfe_emissao) — nunca emitir de novo pelo Tiny. Leitura falhou = null (não emite nada). */
+async function comNotaDoApp(ids: string[]): Promise<Set<string> | null> {
+  if (!ids.length) return new Set();
+  const { data, error } = await db.from("nfe_emissao").select("pedido_ref").eq("ambiente", 1).in("estado", ["autorizada", "enviando", "incerto"]).in("pedido_ref", ids);
+  if (error) return null;
+  return new Set(((data ?? []) as any[]).map((x) => String(x.pedido_ref)));
+}
+async function candidatosSemNota(): Promise<SemNota[]> {
+  const agora = Date.now();
+  const { data: peds } = await db.from("pedidos").select("id, shop_id, opcao_envio, ship_by_date")
+    .in("shop_id", Object.keys(LOJAS).map(Number)).eq("status_pedido", "READY_TO_SHIP")
+    .gte("data_pedido", new Date(agora - 10 * 86400_000).toISOString()).lte("data_pedido", new Date(agora - HORAS_SEM_NOTA * 3600_000).toISOString())
+    .order("ship_by_date", { ascending: true }).limit(500);
+  const lista = ((peds ?? []) as any[]).filter((p) => !/full|retirada|turbo/i.test(String(p.opcao_envio ?? "")));
+  if (!lista.length) return [];
+  const { data: tiny } = await db.from("pedidos_tiny").select("numero_ecommerce, situacao, numero_nota_fiscal").in("numero_ecommerce", lista.map((p) => String(p.id)));
+  const semNota = new Set(((tiny ?? []) as any[]).filter((t) => t.situacao === "aprovada" && !t.numero_nota_fiscal).map((t) => String(t.numero_ecommerce)));
+  const doApp = await comNotaDoApp([...semNota]);
+  if (!doApp) return [];
+  const hoje = new Date(agora - 3 * 3600_000).toISOString().slice(0, 10);
+  const { data: feitos } = await db.from("debug_fulfillment").select("etapa").in("modulo", ["shopee-destravar", LOG_NF]).gte("criado_em", `${hoje}T03:00:00Z`);
+  const ja = new Set(((feitos ?? []) as any[]).map((x) => String(x.etapa)));
+  return lista.filter((p) => semNota.has(String(p.id)) && !doApp.has(String(p.id)) && !ja.has(String(p.id)))
+    .map((p) => ({ order_sn: String(p.id), shop_id: Number(p.shop_id), envio: String(p.opcao_envio ?? "") }));
+}
+async function emitidasHoje(): Promise<number> {
+  const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+  const { count } = await db.from("debug_fulfillment").select("id", { count: "exact", head: true }).eq("modulo", LOG_NF).eq("status_http", 200).gte("criado_em", `${hoje}T03:00:00Z`);
+  return count ?? 0;
+}
+
+/** v3: emite a NF do pedido sem nota e, autorizada, segue para confirmar o envio. */
+async function tratarSemNota(p: SemNota, executar: boolean): Promise<Resultado & { nota?: any }> {
+  const loja = LOJAS[p.shop_id] ?? String(p.shop_id);
+  // v4: confere de novo na hora (a nota do app pode ter saído depois da lista)
+  const doApp = await comNotaDoApp([p.order_sn]);
+  if (!doApp || doApp.has(p.order_sn)) return { order_sn: p.order_sn, loja, resultado: "ja_tem_nota", detalhe: "o pedido já tem nota emitida pelo app" };
+  const { data: pt } = await db.from("pedidos_tiny").select("tiny_pedido_id, marca_canal").eq("numero_ecommerce", p.order_sn).maybeSingle();
+  if (!pt?.tiny_pedido_id) return { order_sn: p.order_sn, loja, resultado: "sem_nota_gente", detalhe: "pedido fora do espelho do Tiny" };
+  const tkOttz = await tokenTiny("ottz");
+  const pedOttz = await tinyFetch(tkOttz, `/pedidos/${pt.tiny_pedido_id}`);
+  if (!pedOttz?.id) return { order_sn: p.order_sn, loja, resultado: "erro_leitura", detalhe: "não consegui ler o pedido no Tiny Ottz" };
+  if (cancelado(pedOttz)) return { order_sn: p.order_sn, loja, resultado: "sem_nota_gente", detalhe: "o pedido está cancelado no Tiny" };
+  const ehBumiCanal = /bumi/i.test(String(pt.marca_canal ?? "")) || /bumi/i.test(String(pedOttz?.ecommerce?.nome ?? ""));
+  let tk: string; let alvo: any; let onde: string;
+  if (p.shop_id === OTTZ) {
+    if (ehBumiCanal) return { order_sn: p.order_sn, loja, resultado: "sem_nota_gente", detalhe: "loja Ottz mas canal Bumi no Tiny — não emito, conferir" };
+    if (temNota(pedOttz)) return { order_sn: p.order_sn, loja, resultado: "ja_tem_nota", detalhe: "o pedido já tem nota no Tiny Ottz (o espelho ainda não viu)" };
+    tk = tkOttz; alvo = pedOttz; onde = "Tiny Ottz";
+  } else {
+    tk = await tokenTiny("svl");
+    const c = await acharCopiaSvl(tk, p.order_sn, pedOttz);
+    if (!c.pedido) return { order_sn: p.order_sn, loja, resultado: "sem_nota_gente", detalhe: c.detalhe };
+    if (cancelado(c.pedido)) return { order_sn: p.order_sn, loja, resultado: "sem_nota_gente", detalhe: `a cópia ${c.pedido.numeroPedido ?? c.pedido.id} está cancelada no Tiny SVL` };
+    if (temNota(c.pedido)) return { order_sn: p.order_sn, loja, resultado: "ja_tem_nota", detalhe: `a cópia ${c.pedido.numeroPedido ?? c.pedido.id} já tem nota no Tiny SVL` };
+    const vO = valorDe(pedOttz), vS = valorDe(c.pedido);
+    if (!(vO > 0) || Math.abs(vO - vS) > 0.05) return { order_sn: p.order_sn, loja, resultado: "sem_nota_gente", detalhe: `valor diferente: pedido R$ ${vO.toFixed(2)} × cópia SVL R$ ${vS.toFixed(2)} — não emito` };
+    alvo = c.pedido; onde = `Tiny SVL (cópia ${c.pedido.numeroPedido ?? c.pedido.id})`;
+  }
+  if (!executar) return { order_sn: p.order_sn, loja, resultado: "emitiria", detalhe: `emitiria a NF no ${onde}, R$ ${valorDe(alvo).toFixed(2)}` };
+  const ge = await gerarEEmitir(tk, alvo.id);
+  const nota = { onde, id_pedido: alvo.id, id_nota: ge.idNota, numero: ge.numero };
+  await db.from("debug_fulfillment").insert({ modulo: LOG_NF, etapa: p.order_sn, status_http: ge.ok ? 200 : 409, resultado: { loja, ...nota, detalhe: ge.detalhe } });
+  if (!ge.ok) return { order_sn: p.order_sn, loja, resultado: "nota_recusada", detalhe: `${onde}: ${ge.detalhe}`, nota };
+  // autorizada: confirma o envio já (o XML vem desta nota se a Shopee pedir)
+  await pausa(2000);
+  let xmlPronto: { xml: string; rotulo: string } | undefined;
+  try {
+    const xj = await tinyFetch(tk, `/notas/${ge.idNota}/xml`);
+    const xml = String(xj?.xmlNfe ?? "");
+    if (xml.includes("<nfeProc")) xmlPronto = { xml, rotulo: `NF ${ge.numero ?? ge.idNota} (${onde})` };
+  } catch { /* segue sem XML; a Shopee pode receber a nota pelo Tiny */ }
+  const r = await tratar(p, true, xmlPronto);
+  return { ...r, resultado: r.resultado === "confirmado" ? "nota_emitida_confirmado" : r.resultado === "ja_confirmado" ? "nota_emitida" : r.resultado,
+    detalhe: `${ge.detalhe} no ${onde}; ${r.detalhe}`, nota };
+}
+
 type Resultado = { order_sn: string; loja: string; resultado: string; detalhe: string };
 
 async function candidatos(): Promise<{ order_sn: string; shop_id: number; envio: string }[]> {
@@ -243,7 +413,7 @@ async function candidatos(): Promise<{ order_sn: string; shop_id: number; envio:
     .map((p) => ({ order_sn: String(p.id), shop_id: Number(p.shop_id), envio: String(p.opcao_envio ?? "") }));
 }
 
-async function tratar(p: { order_sn: string; shop_id: number }, executar: boolean): Promise<Resultado> {
+async function tratar(p: { order_sn: string; shop_id: number }, executar: boolean, xmlPronto?: { xml: string; rotulo: string }): Promise<Resultado> {
   const loja = LOJAS[p.shop_id] ?? String(p.shop_id);
   const c = await ctxShopee(p.shop_id);
   const par = await sGet(c, "/api/v2/logistics/get_shipping_parameter", { order_sn: p.order_sn });
@@ -265,7 +435,8 @@ async function tratar(p: { order_sn: string; shop_id: number }, executar: boolea
   if (stNota !== "pending") {
     return { order_sn: p.order_sn, loja, resultado: "nota_invalida", detalhe: `a Shopee não aceita a nota que recebeu (status ${stNota}): conferir a NF no Tiny${p.shop_id !== OTTZ ? " da SVL" : ""}. ${msg}` };
   }
-  const x = p.shop_id === OTTZ ? await mandarXml(c, p.order_sn) : await mandarXmlBumi(c, p.order_sn);
+  const x = xmlPronto ? await subirXml(c, p.order_sn, xmlPronto.xml, xmlPronto.rotulo)
+    : p.shop_id === OTTZ ? await mandarXml(c, p.order_sn) : await mandarXmlBumi(c, p.order_sn);
   if (!x.ok) return { order_sn: p.order_sn, loja, resultado: "nota_invalida", detalhe: x.detalhe };
   await pausa(1500);
   so = await sPost(c, "/api/v2/logistics/ship_order", { order_sn: p.order_sn, pickup: coleta });
@@ -275,16 +446,18 @@ async function tratar(p: { order_sn: string; shop_id: number }, executar: boolea
 
 async function avisar(res: Resultado[]) {
   const ok = res.filter((r) => r.resultado === "confirmado");
-  const gente = res.filter((r) => ["nota_invalida", "recusado", "sem_coleta", "erro_leitura"].includes(r.resultado));
-  if (!ok.length && !gente.length) return;
+  const emit = res.filter((r) => r.resultado.startsWith("nota_emitida"));
+  const gente = res.filter((r) => ["nota_invalida", "recusado", "sem_coleta", "erro_leitura", "sem_nota_gente", "nota_recusada"].includes(r.resultado));
+  if (!ok.length && !emit.length && !gente.length) return;
   const linhas: string[] = [];
+  if (emit.length) linhas.push(`**${emit.length} nota(s) emitida(s) automaticamente** — pedido aprovado e sem nota há ${HORAS_SEM_NOTA} h+:\n${emit.map((r) => `• ${r.loja} ${r.order_sn} — ${r.detalhe.slice(0, 140)}`).join("\n")}`);
   if (ok.length) linhas.push(`**${ok.length} destravado(s)** — envio confirmado na Shopee; a etiqueta sai em minutos pela Separação:\n${ok.map((r) => `• ${r.loja} ${r.order_sn}`).join("\n")}`);
   if (gente.length) linhas.push(`**${gente.length} precisa(m) de gente:**\n${gente.map((r) => `• ${r.loja} ${r.order_sn} — ${r.detalhe.slice(0, 160)}`).join("\n")}`);
   try {
     await fetch(`${SB_URL}/functions/v1/discord-notify`, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SRK}` },
       body: JSON.stringify({ canal: "pedidos", nivel: gente.length ? "aviso" : "ok", rodape: "shopee-destravar · rotina diária",
-        titulo: "Shopee: pedidos faturados no Tiny e sem envio confirmado", descricao: linhas.join("\n\n").slice(0, 3900) }),
+        titulo: "Shopee: pedidos travados (sem nota / sem envio confirmado)", descricao: linhas.join("\n\n").slice(0, 3900) }),
     });
   } catch { /* melhor-esforço */ }
 }
@@ -317,9 +490,36 @@ Deno.serve(async (req) => {
         await db.from("debug_fulfillment").insert({ modulo: "shopee-destravar", etapa: p.order_sn, status_http: r.resultado === "confirmado" ? 200 : r.resultado === "ja_confirmado" ? 204 : 409, resultado: r });
       }
     }
+    // v3: pedido aprovado e sem nota há 4 h+ → emite a NF (só começa um pedido novo com folga de tempo)
+    // ?modulo=previa&testar=SN1,SN2 → roda o caminho do "sem nota" SÓ LEITURA nesses pedidos (diagnóstico)
+    const testar = modulo === "previa" ? (url.searchParams.get("testar") || "").split(",").map((s) => s.trim().toUpperCase()).filter((s) => /^[0-9A-Z]{10,20}$/.test(s)).slice(0, 20) : [];
+    let semNota: SemNota[];
+    if (testar.length) {
+      const { data: ps } = await db.from("pedidos").select("id, shop_id, opcao_envio").in("id", testar);
+      semNota = ((ps ?? []) as any[]).map((p) => ({ order_sn: String(p.id), shop_id: Number(p.shop_id), envio: String(p.opcao_envio ?? "") }));
+    } else semNota = await candidatosSemNota();
+    let emitidas = await emitidasHoje();
+    let tratadosSemNota = 0;
+    for (const p of semNota) {
+      if (Date.now() - inicio > (testar.length ? 50_000 : ORCAMENTO_MS - 12_000)) break;
+      if (modulo === "rotina" && emitidas >= LIMITE_EMISSOES_DIA) {
+        res.push({ order_sn: p.order_sn, loja: LOJAS[p.shop_id] ?? "", resultado: "sem_nota_gente", detalhe: `teto de ${LIMITE_EMISSOES_DIA} notas automáticas por dia atingido — faturar no Tiny` });
+        tratadosSemNota++; continue;
+      }
+      let r: Resultado;
+      try { r = await tratarSemNota(p, modulo === "rotina"); }
+      catch (e) { r = { order_sn: p.order_sn, loja: LOJAS[p.shop_id] ?? "", resultado: "erro", detalhe: String(e instanceof Error ? e.message : e) }; }
+      res.push(r); tratadosSemNota++;
+      const tentouNota = !!(r as { nota?: { id_nota?: number | null } }).nota;
+      if (tentouNota) emitidas++;
+      // quem não chegou a gerar nota também conta como "tentado hoje" (quem gerou já gravou em LOG_NF)
+      if (modulo === "rotina" && !tentouNota && !["erro_leitura", "erro", "emitiria"].includes(r.resultado)) {
+        await db.from("debug_fulfillment").insert({ modulo: "shopee-destravar", etapa: p.order_sn, status_http: 409, resultado: r });
+      }
+    }
     if (modulo === "rotina") await avisar(res);
-    const faltam = lista.length - res.length;
-    return json({ ok: true, modulo, candidatos: lista.length, tratados: res.length, faltam, resultados: res });
+    const faltam = (lista.length + semNota.length) - res.length;
+    return json({ ok: true, modulo, candidatos: lista.length, sem_nota: semNota.length, tratados: res.length, tratados_sem_nota: tratadosSemNota, faltam, resultados: res });
   } catch (e) {
     return json({ ok: false, erro: String(e instanceof Error ? e.message : e) }, 500);
   }
