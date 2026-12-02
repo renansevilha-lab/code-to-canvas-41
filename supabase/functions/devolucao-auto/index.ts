@@ -1,5 +1,11 @@
 // ============================================================================
-// devolucao-auto v12 (02/dez/2026) — motor de NF de DEVOLUCAO automatica.
+// devolucao-auto v13 (02/dez/2026) — motor de NF de DEVOLUCAO automatica.
+// v13 (pedido do dono): ?modulo=sistema[&max=2][&dry=1] EMITE a devolucao das vendas com nota do sistema (linhas
+//   `nota_do_sistema`) pelo emissor do sistema (nfe-emissor?modulo=devolucao: espelha a nota de venda, confere ao vivo
+//   que o pedido esta cancelado na Shopee ou tem reembolso aceito do pedido inteiro, numera e transmite). Autorizada ->
+//   `emitida`; sem resposta da SEFAZ -> fica na fila (o emissor consulta a chave antes de reenviar); recusa -> 3 tentativas
+//   e depois `revisar`; pedido que voltou a ativo -> `nao_cancelado`; reembolso parcial -> `revisar`. Liga/desliga em
+//   nfe_emitente.config.devolucao_auto_ativo (svl). Nada passa pelo Tiny.
 // v12 (pedido do dono): venda da Bumi com nota emitida pelo SISTEMA (nfe-emissor, tabela nfe_emissao) nao tem NF no Tiny
 //   da SVL — a nf-devolucao respondia sem_pedido_svl/sem_nf_venda e a devolucao NUNCA era gerada. Agora o `processar`
 //   reconhece essas vendas ANTES de ir ao Tiny e as guarda em `nota_do_sistema` (com a chave da venda): ficam na fila da
@@ -439,6 +445,61 @@ serve(async (req: Request) => {
   const modulo = url.searchParams.get("modulo") || "status";
   const conta = "svl";
 
+  if (modulo === "sistema") {
+    try {
+      const inicio = Date.now();
+      const dry = url.searchParams.get("dry") === "1";
+      const max = Math.min(Math.max(parseInt(url.searchParams.get("max") || "2", 10), 1), 4);
+      const { data: eSis } = await supabase.from("nfe_emitente").select("config").eq("apelido", "svl").maybeSingle();
+      const ligada = (eSis as any)?.config?.devolucao_auto_ativo === true;
+      if (!dry && !ligada) return json({ modulo, conta, ligada: false, aviso: "devolucao pelo sistema desligada (nfe_emitente.config.devolucao_auto_ativo)" });
+      const { data: fila, error: eFila } = await supabase.from("devolucao_auto").select("order_sn, caso, tentativas")
+        .eq("conta", conta).eq("estado", "nota_do_sistema").or(`proxima_em.is.null,proxima_em.lte.${new Date().toISOString()}`)
+        .order("atualizado_em", { ascending: true }).limit(max);
+      if (eFila) return json({ erro: `fila: ${eFila.message}` }, 500);
+      const resultados: any[] = [];
+      for (const f of (fila || []) as any[]) {
+        if (Date.now() - inicio > 40000) break;
+        let r: any = null;
+        try {
+          const resp = await fetch(`${SUPABASE_URL}/functions/v1/nfe-emissor?modulo=devolucao`, {
+            method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SRK}`, apikey: SRK },
+            body: JSON.stringify({ pedido: f.order_sn, motivo: f.caso, confirmar: !dry, por: "automatico" }), signal: AbortSignal.timeout(55000),
+          });
+          const txt = await resp.text();
+          try { r = JSON.parse(txt); } catch { r = { codigo: "erro_http", erro: `${resp.status}: ${txt.substring(0, 200)}` }; }
+        } catch (e) { r = { codigo: "erro_http", erro: (e as Error).message }; }
+        const cod = String(r?.codigo ?? (r?.previa ? "previa" : "erro"));
+        resultados.push({ order_sn: f.order_sn, caso: f.caso, codigo: cod, numero: r?.numero ?? r?.nota?.numero ?? null, serie: r?.serie ?? r?.nota?.serie ?? null, v_nf: r?.v_nf ?? null, guard: r?.guard ?? null, erro: r?.erro ?? r?.xMotivo ?? null });
+        if (dry) continue;
+        const agora = new Date().toISOString(); const em = (min: number) => new Date(Date.now() + min * 60000).toISOString();
+        const tent = Number(f.tentativas || 0) + 1;
+        let upd: Record<string, unknown>;
+        if (cod === "autorizada") {
+          upd = { estado: "emitida", numero_nota: String(r.numero), proxima_em: null, detalhe: `autorizada ${r.chave} (emissor do sistema, NF ${r.numero}/${r.serie}, ${r.guard ?? ""})` };
+        } else if (cod === "ja_existe" && r?.nota?.estado === "autorizada") {
+          upd = { estado: "emitida", numero_nota: String(r.nota.numero), proxima_em: null, detalhe: `autorizada ${r.nota.chave} (emissor do sistema, NF ${r.nota.numero}/${r.nota.serie})` };
+        } else if (cod === "ja_existe" && r?.no_tiny) {
+          upd = { estado: "ja_existe", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
+        } else if (cod === "nao_cancelado") {
+          upd = { estado: "nao_cancelado", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
+        } else if (cod === "reembolso_parcial" || cod === "regime_nao_suportado" || cod === "canal_nao_suportado" || cod === "sem_nota_do_sistema") {
+          upd = { estado: "revisar", proxima_em: null, detalhe: String(r.erro ?? cod).slice(0, 300) };
+        } else if (cod === "rejeitada") {
+          const msg = `a SEFAZ recusou a devolucao pelo sistema: ${r.cStat ?? ""} ${r.xMotivo ?? ""}`.slice(0, 300);
+          upd = tent >= 3 ? { estado: "revisar", proxima_em: null, tentativas: tent, detalhe: msg } : { proxima_em: em(30), tentativas: tent, detalhe: msg + " — tenta de novo em 30 min" };
+          if (tent === 1 || tent >= 3) await avisarDiscord({ nivel: "aviso", rodape: "devolucao-auto · sistema", titulo: `Devolução pelo sistema recusada (pedido ${f.order_sn})`, descricao: `${msg}\n${tent >= 3 ? "Parou de tentar: conferir em Devoluções › automação." : "Nova tentativa em 30 min."}` });
+        } else {
+          // sem resposta da SEFAZ, emissor ocupado, devolucao ainda em envio, erro passageiro: fica na fila
+          const msg = String(r?.erro ?? cod).slice(0, 300);
+          upd = tent >= 12 ? { estado: "revisar", proxima_em: null, tentativas: tent, detalhe: `sem conseguir emitir pelo sistema: ${msg}` } : { proxima_em: em(10), tentativas: tent, detalhe: `aguardando: ${msg}` };
+        }
+        await supabase.from("devolucao_auto").update({ ...upd, atualizado_em: agora }).eq("conta", conta).eq("order_sn", f.order_sn);
+      }
+      return json({ modulo, conta, dry, ligada, processados: resultados.length, resultados, tempo_ms: Date.now() - inicio });
+    } catch (e) { return json({ erro: (e as Error).message }, 500); }
+  }
+
   if (modulo === "status") {
     const { data, error } = await supabase.from("devolucao_auto").select("estado, caso").eq("conta", conta);
     if (error) return json({ erro: error.message }, 500);
@@ -820,7 +881,7 @@ serve(async (req: Request) => {
       return json({ modulo, conta, dry, espelho: esp, processados: resultados.length, resultados, tempo_ms: Date.now() - inicio });
     }
 
-    return json({ erro: `modulo ${modulo} desconhecido`, modulos: ["status", "espelhar", "processar", "processar-historico", "emitir", "varrer-historico", "recriar-kit"] }, 400);
+    return json({ erro: `modulo ${modulo} desconhecido`, modulos: ["status", "espelhar", "processar", "sistema", "processar-historico", "emitir", "varrer-historico", "recriar-kit"] }, 400);
   } catch (e) {
     return json({ erro: (e as Error).message }, 500);
   }
