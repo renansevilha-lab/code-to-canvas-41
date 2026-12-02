@@ -39,8 +39,8 @@ type Emp = "ottz" | "svl";
 const EMPRESAS: { k: Emp | undefined; nome: string }[] = [{ k: undefined, nome: "Todas" }, { k: "ottz", nome: "Ottz" }, { k: "svl", nome: "SVL / Bumi" }];
 const EMPRESA_SHOPEE: Record<Emp, { nome: string; shop: number }> = { ottz: { nome: "Ottz Pet", shop: 522186766 }, svl: { nome: "SVL Store", shop: 759046323 } };
 const empresaDe = (l: Linha): Emp => l.lojaCod ?? "ottz";
-type Ord = "inv" | "roas" | "sobra" | "orc";
-const ORD_SHOPEE: Record<Ord, string> = { inv: "investimento", roas: "roas", sobra: "mc", orc: "orcamento_diario" };
+type Ord = "inv" | "vd" | "roas" | "sobra" | "orc";
+const ORD_SHOPEE: Record<Ord, string> = { inv: "investimento", vd: "vendas", roas: "roas", sobra: "mc", orc: "orcamento_diario" };
 
 type Sp = {
   mk: Aba; ver: "campanhas" | "dashboard"; period: PeriodPreset; from?: string; to?: string;
@@ -57,7 +57,7 @@ export const Route = createFileRoute("/ads")({
     f: FILTROS.some((x) => x.k === s.f) ? (s.f as string) : "",
     q: typeof s.q === "string" ? s.q : "",
     pagina: Math.max(1, Math.floor(Number(s.pagina) || 1)),
-    ord: ["inv", "roas", "sobra", "orc"].includes(s.ord as string) ? (s.ord as Ord) : "inv",
+    ord: ["inv", "vd", "roas", "sobra", "orc"].includes(s.ord as string) ? (s.ord as Ord) : "inv",
     dir: s.dir === "asc" ? "asc" : "desc",
     sg: s.sg === true || s.sg === "true",
     c: typeof s.c === "string" && s.c ? s.c : undefined,
@@ -251,7 +251,7 @@ function AdsPage() {
   const linhas = useMemo(() => {
     const juntas = [...(quer("shopee") ? linhasSh : []), ...(quer("ml") ? linhasMl : []), ...(quer("amazon") ? linhasAmz : [])];
     if (sp.mk === "shopee") return juntas; // a Shopee já vem ordenada e paginada do banco
-    const v = (l: Linha) => (sp.ord === "inv" ? l.inv : sp.ord === "roas" ? l.roas : sp.ord === "sobra" ? l.sobra : l.orc);
+    const v = (l: Linha) => (sp.ord === "inv" ? l.inv : sp.ord === "vd" ? l.vendas : sp.ord === "roas" ? l.roas : sp.ord === "sobra" ? l.sobra : l.orc);
     return [...juntas].sort((a, b) => {
       const x = v(a), y = v(b);
       if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
@@ -459,7 +459,7 @@ function AdsPage() {
           </div>
           <div style={{ overflowX: "auto", opacity: trocando ? 0.55 : 1 }} aria-busy={trocando}>
             <table className="gz-table" style={{ minWidth: 820 }}>
-              <thead><tr><th>Campanha</th><Th k="inv">Investido</Th><Th k="roas">ROAS</Th>{sp.mk === "shopee" ? <th className="r" title="Margem das vendas que o ADS trouxe menos o gasto">Sobrou depois do ADS</th> : <Th k="sobra">Sobrou depois do ADS</Th>}<Th k="orc">Orçamento/dia</Th><th className="r">Ligado</th></tr></thead>
+              <thead><tr><th>Campanha</th><Th k="inv">Investido</Th><Th k="vd">Receita</Th><Th k="roas">ROAS</Th>{sp.mk === "shopee" ? <th className="r" title="Margem das vendas que o ADS trouxe menos o gasto">Sobrou depois do ADS</th> : <Th k="sobra">Sobrou depois do ADS</Th>}<Th k="orc">Orçamento/dia</Th><th className="r">Ligado</th></tr></thead>
               <tbody>
                 {linhas.map((l) => (
                   <tr key={l.chave} onClick={() => set({ c: l.chave })} style={{ cursor: "pointer", opacity: l.situacao === "ativa" || l.situacao == null ? 1 : 0.7 }}>
@@ -473,6 +473,7 @@ function AdsPage() {
                       </div>
                     </td>
                     <td className="r">{formatBRL(l.inv)}</td>
+                    <td className="r">{formatBRL(l.vendas)}</td>
                     <td className="r" style={{ whiteSpace: "nowrap" }}><b>{fx(l.roas)}</b><BarraRoas l={l} /></td>
                     <td className="r" style={{ color: cor(l.sobra) }}>{l.sobra == null ? "—" : formatBRL(l.sobra)}</td>
                     <td className="r">{l.orc == null ? "—" : l.orc > 0 ? formatBRL(l.orc) : "sem limite"}</td>
@@ -482,7 +483,7 @@ function AdsPage() {
                     </td>
                   </tr>
                 ))}
-                {!linhas.length && <tr><td colSpan={6} style={{ textAlign: "center", color: "var(--pm-t3)", padding: 28 }}>{carregando ? "Carregando…" : semDadosSvl ? "Sem dados de ADS da SVL neste marketplace." : "Nenhuma campanha com este filtro."}</td></tr>}
+                {!linhas.length && <tr><td colSpan={7} style={{ textAlign: "center", color: "var(--pm-t3)", padding: 28 }}>{carregando ? "Carregando…" : semDadosSvl ? "Sem dados de ADS da SVL neste marketplace." : "Nenhuma campanha com este filtro."}</td></tr>}
               </tbody>
             </table>
           </div>
