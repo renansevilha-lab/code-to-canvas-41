@@ -498,7 +498,7 @@ async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 
   }));
   return {
     ...v, ambiente: o.ambiente, natOp: op.natureza, serie: o.serie, numero: o.numero, tpNF: 0, idDest: mesmaUF ? 1 : 2, finNFe: 4, indFinal: 1,
-    indPres: String(cfg.ind_pres ?? "2"), indIntermed: "0", intermed: null, refNFe: [], dhSaiEnt: null, autXML: (cfg.aut_xml ?? []) as string[], xPed: null,
+    indPres: String(cfg.ind_pres ?? "2"), indIntermed: "0", intermed: null, refNFe: [venda.chave], dhSaiEnt: null, autXML: (cfg.aut_xml ?? []) as string[], xPed: null,
     itens, modFrete: "9", transporta: null, vol: null, pag: [{ tPag: "90", vPag: 0 }], entrega: null,
     infCpl: `Devolucao da NF ${venda.numero}/${venda.serie} - pedido ${venda.pedido_ref}`, respTec: null,
   };
