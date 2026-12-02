@@ -219,7 +219,7 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     const q = Number(it.quantidade);
     pesoL += q * Number(pd.dimensoes?.pesoLiquido ?? 0); pesoB += q * Number(pd.dimensoes?.pesoBruto ?? 0);
     itens.push({
-      cProd: String(it.produto.sku), cEAN: String(pd.gtin ?? ""), cEANTrib: String(pd.gtinEmbalagem ?? "") || undefined, xProd: semAcento(it.produto.descricao), NCM: ncm, CEST: String(pd.cest ?? pd.tributacao?.cest ?? ""), cBenef: c.c_benef ?? undefined, CFOP: c.cfop,
+      cProd: String(it.produto.sku), cEAN: String(pd.gtin ?? ""), cEANTrib: String(pd.tributacao?.gtinEmbalagem ?? pd.gtinEmbalagem ?? "") || undefined, xProd: semAcento(it.produto.descricao), NCM: ncm, CEST: String(pd.cest ?? pd.tributacao?.cest ?? ""), cBenef: c.c_benef ?? undefined, CFOP: c.cfop,
       uCom: semAcento(pd.unidade || "UN"), qCom: q, vUnCom: Number(it.valorUnitario), vProd: vProds[i], vDesc: descs[i], vFrete: fretes[i], vOutro: outros[i], orig,
       cstICMS: c.cst_icms, vBC: Number(c.v_bc), pICMS: Number(c.p_icms), vICMS: Number(c.v_icms),
       difal: c.cst_icms === "00" && uf !== em.uf && indIE === "9" ? { vBC: base, pFCP: Number(c.p_fcp), pInterna: Number(c.aliq_interna_destino), pInter: Number(c.p_icms), vFCP: Number(c.v_fcp), vDifal: Number(c.v_difal) } : null,
