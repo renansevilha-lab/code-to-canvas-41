@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
@@ -46,7 +46,7 @@ interface EstoqueDet {
   ruptura?: { receita_dia: number; unidades_dia: number };
 }
 
-type Chave = "lucro" | "receita" | "equilibrio" | "giro" | "liquidez" | "ciclo" | "caixa" | "receber" | "estoque" | "fornecedores" | "outras" | "atrasadas" | "cem";
+type Chave = "margem" | "ads" | "fixo" | "lucro" | "receita" | "equilibrio" | "giro" | "liquidez" | "ciclo" | "caixa" | "receber" | "estoque" | "fornecedores" | "outras" | "atrasadas" | "cem";
 
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const nomeMes = (m: string) => `${MESES[Number(m.slice(5, 7)) - 1]}/${m.slice(2, 4)}`;
@@ -241,6 +241,96 @@ function CascataMes({ m, ant, parcial }: { m: Mes; ant?: Mes; parcial: boolean }
   );
 }
 
+// ---------------------------------------------------------------- ADS e custo fixo do mês (detalhes)
+interface LinhaMes { nome: string; atual: number | null; ant: number | null; forte?: boolean }
+/** Tabela do mês atual ao lado do último mês fechado; "—" = nada lançado. */
+function TabelaMes({ mes, ant, parcial, linhas }: { mes: string; ant: string | null; parcial: boolean; linhas: LinhaMes[] }) {
+  const val = (v: number | null) => (v == null ? "—" : L(v));
+  return (
+    <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+      <thead><tr>
+        <th />
+        <th style={{ ...rot, textAlign: "right", padding: "4px 8px" }}>{nomeMes(mes)}{parcial ? " (parcial)" : ""}</th>
+        {ant && <th style={{ ...rot, textAlign: "right", padding: "4px 8px" }}>{nomeMes(ant)}</th>}
+      </tr></thead>
+      <tbody>{linhas.map((l) => (
+        <tr key={l.nome} style={{ borderTop: "1px solid var(--pm-b)", fontWeight: l.forte ? 700 : 400 }}>
+          <td style={{ padding: "6px 8px", color: l.forte ? "var(--pm-t)" : "var(--pm-t2)" }}>{l.nome}</td>
+          <td className={MONO} style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>{val(l.atual)}</td>
+          {ant && <td className={MONO} style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap", color: "var(--pm-t3)" }}>{val(l.ant)}</td>}
+        </tr>
+      ))}</tbody>
+    </table>
+  );
+}
+function LinkDre() {
+  return <Link to="/dre" style={{ fontSize: 12, fontWeight: 500, color: "var(--pm-at)", textDecoration: "none", padding: "6px 8px" }}>Abrir o DRE completo ›</Link>;
+}
+
+function AdsDetalhe({ m, ant, parcial }: { m: Mes; ant: Mes | null; parcial: boolean }) {
+  const meses = [m.mes, ...(ant ? [ant.mes] : [])];
+  const q = useQuery({
+    queryKey: ["financeiro", "ads-canal", ...meses],
+    placeholderData: undefined,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.from("view_dre_ads_marketplace" as never).select("mes,canal,gasto").in("mes", meses);
+      if (error) throw error;
+      return (data ?? []) as unknown as Array<{ mes: string; canal: string; gasto: number }>;
+    },
+  });
+  if (q.isLoading) return <div style={sub}>Carregando o ADS por marketplace…</div>;
+  if (q.error) return <div style={{ ...sub, color: "var(--pm-r)" }}>Não consegui ler o ADS: {(q.error as Error).message}</div>;
+  const d = q.data ?? [];
+  const gasto = (mes: string | undefined, canal: string) => { const x = d.find((r) => r.mes === mes && r.canal === canal); return x ? n(x.gasto) : null; };
+  const linhas: LinhaMes[] = [...new Set(d.map((r) => r.canal))]
+    .map((canal) => ({ nome: canal, atual: gasto(m.mes, canal), ant: gasto(ant?.mes, canal) }))
+    .sort((a, b) => n(b.ant ?? b.atual) - n(a.ant ?? a.atual));
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <TabelaMes mes={m.mes} ant={ant?.mes ?? null} parcial={parcial} linhas={[...linhas, { nome: "Gasto com ADS", atual: n(m.ads), ant: ant ? n(ant.ads) : null, forte: true }]} />
+      {parcial && <div style={{ ...sub, padding: "0 8px" }}>“—” = sem gasto lançado no mês. O ADS pode entrar depois das vendas; enquanto não entra, o lucro do mês aparece maior do que é.</div>}
+      <LinkDre />
+    </div>
+  );
+}
+
+// Colunas da view_dre_mensal que formam o custo_fixo_sem_ads.
+const FIXAS: Array<[string, string]> = [
+  ["pessoal", "Pessoal"], ["aluguel", "Aluguel"], ["administrativas", "Administrativas"], ["embalagem", "Embalagem"],
+  ["frete_logistica", "Frete e logística"], ["financeiras", "Financeiras"], ["creative_revisar", "Pessoal/Creative (revisar)"],
+  ["outras", "Outras / a classificar"], ["custos_full", "Custos do Full (ML e Shopee)"], ["acelera", "Antecipação Shopee Acelera"],
+];
+function FixoDetalhe({ m, ant, parcial }: { m: Mes; ant: Mes | null; parcial: boolean }) {
+  const meses = [m.mes, ...(ant ? [ant.mes] : [])];
+  const q = useQuery({
+    queryKey: ["financeiro", "fixo-categoria", ...meses],
+    placeholderData: undefined,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.from("view_dre_mensal" as never).select(["mes", ...FIXAS.map(([k]) => k)].join(",")).in("mes", meses);
+      if (error) throw error;
+      return (data ?? []) as unknown as Array<Record<string, number | string>>;
+    },
+  });
+  if (q.isLoading) return <div style={sub}>Carregando o custo fixo por categoria…</div>;
+  if (q.error) return <div style={{ ...sub, color: "var(--pm-r)" }}>Não consegui ler o custo fixo: {(q.error as Error).message}</div>;
+  const valor = (mes: string | undefined, k: string) => { const r = (q.data ?? []).find((x) => x.mes === mes); return r && n(r[k]) !== 0 ? n(r[k]) : null; };
+  const linhas: LinhaMes[] = FIXAS.map(([k, nome]) => ({ nome, atual: valor(m.mes, k), ant: valor(ant?.mes, k) })).filter((l) => l.atual != null || l.ant != null);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <TabelaMes mes={m.mes} ant={ant?.mes ?? null} parcial={parcial} linhas={[
+        ...linhas,
+        { nome: "Custo fixo sem ADS", atual: n(m.fixo), ant: ant ? n(ant.fixo) : null, forte: true },
+        { nome: "+ ADS", atual: n(m.ads), ant: ant ? n(ant.ads) : null },
+        { nome: "Custo fixo com ADS", atual: n(m.despesas), ant: ant ? n(ant.despesas) : null, forte: true },
+      ]} />
+      <div style={{ ...sub, padding: "0 8px" }}>
+        As contas a pagar entram no mês do vencimento.{parcial ? " O valor já inclui as que vencem até o fim do mês e muda conforme novas contas são lançadas." : ""}
+      </div>
+      <LinkDre />
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- tela
 export function PainelFinanceiro() {
   const q = useQuery({ queryKey: ["financeiro", "painel"], queryFn: () => rpc<Painel>("financeiro_painel"), staleTime: 5 * 60_000 });
@@ -268,9 +358,17 @@ export function PainelFinanceiro() {
   const ehMerc = (x: Conta) => (x.categoria ?? "").toLowerCase().startsWith("mercadoria");
   const chaveDecisao = (d: Decisao): Chave => d.o_que.includes("atrasad") ? "atrasadas" : d.o_que.includes("estoque") ? "estoque" : d.o_que.includes("Caixa") ? "liquidez" : d.o_que.includes("equilíbrio") ? "equilibrio" : "lucro";
 
-  const kpis: Array<{ k: Chave; nome: string; valor: string; tom: string; selo: string; nota: string }> = [
-    { k: "lucro", nome: "Lucro líquido do mês", valor: atual.lucro_pct != null ? pct(atual.lucro_pct) : "—", tom: n(atual.lucro_pct) >= 5 ? "ok" : n(atual.lucro_pct) >= 0 ? "warn" : "bad", selo: ehParcial ? "parcial" : "fechado", nota: `${L(atual.lucro)}${ehParcial ? ` até dia ${p.mes_atual.dia}` : ""} · ${nomeMes(fechado.mes)} fechou em ${fechado.lucro_pct != null ? pct(fechado.lucro_pct) : "—"}` },
+  const antFechado = fechado !== atual ? fechado : null;
+  const fechou = (v: (m: Mes) => number, perc?: (m: Mes) => number | null) => {
+    const pp = perc?.(fechado);
+    return `${nomeMes(fechado.mes)} fechou em ${L(n(v(fechado)))}${pp != null ? ` (${pct(pp)})` : ""}`;
+  };
+  const kpis: Array<{ k: Chave; nome: string; valor: string; tom: string; selo: string; nota: string; parcial?: boolean }> = [
     { k: "receita", nome: "Receita projetada", valor: L(proj ?? atual.receita), tom: (proj ?? 0) >= fechado.receita ? "ok" : "warn", selo: proj && fechado.receita ? `${proj >= fechado.receita ? "+" : "−"}${Math.abs(Math.round((proj / fechado.receita - 1) * 100))}% vs ${nomeMes(fechado.mes)}` : "mês", nota: "no ritmo dos dias fechados do mês" },
+    { k: "margem", nome: "Margem de contribuição", valor: L(atual.mc), tom: n(atual.mc) >= 0 ? "n" : "bad", selo: atual.mc_pct != null ? `${pct(atual.mc_pct)} da receita` : "sem receita", parcial: ehParcial, nota: `${ehParcial ? `até dia ${p.mes_atual.dia} · ` : ""}${fechou((m) => m.mc, (m) => m.mc_pct)}` },
+    { k: "ads", nome: "Gasto com ADS", valor: L(atual.ads), tom: "n", selo: atual.ads_pct != null ? `${pct(atual.ads_pct)} da receita` : "sem receita", parcial: ehParcial, nota: `${ehParcial ? "pode entrar depois das vendas · " : ""}${fechou((m) => m.ads, (m) => m.ads_pct)}` },
+    { k: "fixo", nome: "Custo fixo sem ADS", valor: L(atual.fixo), tom: "n", selo: ehParcial ? "parcial" : "fechado", nota: `${ehParcial ? "contas lançadas que vencem no mês · " : ""}${fechou((m) => m.fixo)}` },
+    { k: "lucro", nome: "Lucro líquido do mês", valor: atual.lucro_pct != null ? pct(atual.lucro_pct) : "—", tom: n(atual.lucro_pct) >= 5 ? "ok" : n(atual.lucro_pct) >= 0 ? "warn" : "bad", selo: ehParcial ? "parcial" : "fechado", nota: `${L(atual.lucro)}${ehParcial ? ` até dia ${p.mes_atual.dia}` : ""} · ${nomeMes(fechado.mes)} fechou em ${fechado.lucro_pct != null ? pct(fechado.lucro_pct) : "—"}` },
     { k: "equilibrio", nome: "Ponto de equilíbrio", valor: atual.equilibrio ? L(atual.equilibrio) : "—", tom: folga == null ? "n" : folga >= 20 ? "ok" : folga >= 0 ? "warn" : "bad", selo: folga == null ? "sem margem" : `folga de ${Math.round(folga)}%`, nota: "quanto precisa vender para pagar fixas e ADS" },
     { k: "giro", nome: "Capital de giro", valor: L(c.giro), tom: c.giro >= 0 ? "n" : "bad", selo: "sem bancos", nota: "caixa + a receber + estoque − contas a pagar" },
     { k: "liquidez", nome: "Liquidez de 30 dias", valor: liq != null ? liq.toFixed(2).replace(".", ",") : "—", tom: liq == null ? "n" : liq >= 1 ? "ok" : liq >= 0.6 ? "warn" : "bad", selo: liq != null && liq < 1 ? "abaixo de 1" : "cobre", nota: "caixa + a receber ÷ o que vence em 30 dias" },
@@ -283,12 +381,28 @@ export function PainelFinanceiro() {
     ["Impostos", (atual.impostos / atual.receita) * 100, "var(--pm-st1)"],
     ["ADS", (atual.ads / atual.receita) * 100, "var(--pm-st2)"],
     ["Despesas fixas", (atual.fixo / atual.receita) * 100, "var(--pm-st3)"],
-    ["Lucro", Math.max(0, (atual.lucro / atual.receita) * 100), "var(--pm-g)"],
+    [atual.lucro < 0 ? "Prejuízo" : "Lucro", (atual.lucro / atual.receita) * 100, atual.lucro < 0 ? "var(--pm-r)" : "var(--pm-g)"],
   ] : [];
 
+  // com prejuízo os custos passam de R$ 100: a barra mostra só os custos, em proporção
+  const somaCem = cem.reduce((a, [, v]) => a + Math.max(0, v), 0) || 1;
   const detalhe = (k: Chave): ReactNode => {
     switch (k) {
       case "lucro": return <CascataMes m={sel} ant={selAnt} parcial={sel.mes === p.mes_atual.mes} />;
+      case "margem": return (
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <Linha nome={`Receita de ${nomeMes(atual.mes)}${ehParcial ? " até agora" : ""}`} valor={L(atual.receita)} />
+          <Linha nome="− Custo dos produtos" valor={L(-atual.cmv)} />
+          <Linha nome="− Marketplace (comissão e frete)" valor={L(-atual.deducoes)} />
+          <Linha nome="− Impostos" valor={L(-atual.impostos)} />
+          <Linha forte nome="Margem de contribuição" nota={atual.mc_pct != null ? `${pct(atual.mc_pct)} da receita` : undefined} valor={L(atual.mc)} />
+          <div style={{ ...sub, padding: "6px 8px" }}>É o que sobra para pagar o ADS e o custo fixo.</div>
+          <div style={{ ...rot, margin: "10px 8px 4px" }}>Meses anteriores</div>
+          {meses.filter((m) => m !== atual).reverse().map((m) => <Barra key={m.mes} nome={nomeMes(m.mes)} valor={m.mc} max={Math.max(...meses.map((x) => x.mc))} cor="var(--pm-a)" direita={`${L(m.mc)}${m.mc_pct != null ? ` · ${pct(m.mc_pct)}` : ""}`} />)}
+        </div>
+      );
+      case "ads": return <AdsDetalhe m={atual} ant={antFechado} parcial={ehParcial} />;
+      case "fixo": return <FixoDetalhe m={atual} ant={antFechado} parcial={ehParcial} />;
       case "receita": return (
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <Linha nome={`Receita de ${nomeMes(atual.mes)} até agora`} valor={L(atual.receita)} />
@@ -373,6 +487,7 @@ export function PainelFinanceiro() {
     }
   };
   const TITULO: Record<Chave, string> = {
+    margem: "Como a margem de contribuição é formada", ads: "Gasto com ADS por marketplace", fixo: "O que compõe o custo fixo",
     lucro: "Do faturamento ao lucro", receita: "Como a receita do mês é projetada", equilibrio: "Como o ponto de equilíbrio é calculado",
     giro: "O que compõe o capital de giro", liquidez: "O que entra e o que vence em 30 dias", ciclo: "Os três prazos do ciclo de caixa",
     caixa: "Caixa por conta", receber: "A receber por carteira", estoque: "Estoque a custo", fornecedores: "A pagar a fornecedores de mercadoria",
@@ -387,7 +502,10 @@ export function PainelFinanceiro() {
       {detalhe(k)}
     </div>
   );
-  const noGrupoKpi = aberto && ["lucro", "receita", "equilibrio", "giro", "liquidez", "ciclo", "atrasadas"].includes(aberto);
+  const gruposKpi: Array<{ nome: string; chaves: Chave[]; abre: Chave[] }> = [
+    { nome: "Resultado do mês", chaves: ["receita", "margem", "ads", "fixo", "lucro", "equilibrio"], abre: [] },
+    { nome: "Caixa e capital", chaves: ["giro", "liquidez", "ciclo"], abre: ["atrasadas"] },
+  ];
   const noGrupoGiro = aberto && ["caixa", "receber", "estoque", "fornecedores", "outras"].includes(aberto);
 
   return (
@@ -424,19 +542,26 @@ export function PainelFinanceiro() {
         </section>
       )}
 
-      <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 10 }}>
-        {kpis.map((k) => (
-          <button key={k.k} type="button" onClick={() => abrir(k.k)}
-            style={{ ...cartao, textAlign: "left", cursor: "pointer", color: "var(--pm-t)", borderColor: aberto === k.k ? "var(--pm-a)" : "var(--pm-b)", outline: aberto === k.k ? "2px solid var(--pm-as)" : "none", display: "flex", flexDirection: "column", gap: 4 }}>
-            <span style={rot}>{k.nome}</span>
-            <span style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.02em" }}>{k.valor}</span>
-            <span><Pill tom={k.tom}>{k.selo}</Pill></span>
-            <span style={sub}>{k.nota}</span>
-            <span style={{ marginTop: "auto", fontSize: 11.5, color: "var(--pm-at)", fontWeight: 500 }}>{aberto === k.k ? "fechar ▴" : "ver detalhe ▾"}</span>
-          </button>
-        ))}
-      </section>
-      {noGrupoKpi && painelzinho(aberto!)}
+      {gruposKpi.map((g) => (
+        <Fragment key={g.nome}>
+          <section>
+            <div style={{ ...rot, marginBottom: 6 }}>{g.nome}</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 10 }}>
+              {kpis.filter((k) => g.chaves.includes(k.k)).map((k) => (
+                <button key={k.k} type="button" onClick={() => abrir(k.k)}
+                  style={{ ...cartao, textAlign: "left", cursor: "pointer", color: "var(--pm-t)", borderColor: aberto === k.k ? "var(--pm-a)" : "var(--pm-b)", outline: aberto === k.k ? "2px solid var(--pm-as)" : "none", display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span style={rot}>{k.nome}</span>
+                  <span style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.02em" }}>{k.valor}</span>
+                  <span style={{ display: "flex", flexWrap: "wrap", gap: 4 }}><Pill tom={k.tom}>{k.selo}</Pill>{k.parcial && <Pill tom="n">parcial</Pill>}</span>
+                  <span style={sub}>{k.nota}</span>
+                  <span style={{ marginTop: "auto", fontSize: 11.5, color: "var(--pm-at)", fontWeight: 500 }}>{aberto === k.k ? "fechar ▴" : "ver detalhe ▾"}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+          {aberto && [...g.chaves, ...g.abre].includes(aberto) && painelzinho(aberto)}
+        </Fragment>
+      ))}
 
       <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 12 }}>
         <div style={cartao}>
@@ -453,10 +578,10 @@ export function PainelFinanceiro() {
           <b style={{ fontSize: 14 }}>Para onde vai cada R$ 100 vendidos</b>
           <div style={sub}>{nomeMes(atual.mes)}{ehParcial ? ` até dia ${p.mes_atual.dia}` : ""}</div>
           <div style={{ display: "flex", height: 28, borderRadius: 9, overflow: "hidden", margin: "10px 0 6px" }}>
-            {cem.map(([nome, v, cor]) => <span key={nome} title={nome} style={{ width: `${v}%`, background: cor, minWidth: 2 }} />)}
+            {cem.map(([nome, v, cor]) => <span key={nome} title={nome} style={{ width: `${(Math.max(0, v) / somaCem) * 100}%`, background: cor, minWidth: v > 0 ? 2 : 0 }} />)}
           </div>
           {cem.map(([nome, v, cor]) => (
-            <Linha key={nome} nome={<><i style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: cor, marginRight: 7 }} />{nome}</>} valor={`R$ ${v.toFixed(2).replace(".", ",")}`} />
+            <Linha key={nome} nome={<><i style={{ display: "inline-block", width: 10, height: 10, borderRadius: 3, background: cor, marginRight: 7 }} />{nome}</>} valor={`${v < 0 ? "−" : ""}R$ ${Math.abs(v).toFixed(2).replace(".", ",")}`} tom={v < 0 ? "bad" : undefined} />
           ))}
           <button type="button" onClick={() => abrir("cem")} style={{ border: 0, background: "transparent", color: "var(--pm-at)", fontSize: 12, fontWeight: 500, cursor: "pointer", padding: "6px 8px" }}>{aberto === "cem" ? "Fechar a comparação" : `Comparar com ${nomeMes(fechado.mes)} ▾`}</button>
         </div>
