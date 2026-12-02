@@ -2567,9 +2567,12 @@ Shopee → resultado campo a campo (pode ser parcial) e relê tudo que começa c
   desconhecida (`sem_custo`, `dias_sem_custo` → "parcial" na tela). O período ganhou `venda_total`, `margem`, `gasto_item` e
   `pedidos_direto` (os pedidos amplos incluem outros produtos da loja: 6 de 26 nesta campanha). Baseline de 16 campanhas
   (`_bkp_ads_analise_01dez`): todo o resto idêntico; margem = margem − ADS nas 16.
-- **Mercado Livre tem o mesmo erro e NÃO foi corrigido** (`ads_analise_anuncio_ml`, `margem_pos_ads` nula quando o SKU não vendeu
-  no dia): nov/26, ex. AREIA OTTZ PET 4KG deixa de fora R$ 132,76 de ADS (12 dias), Kit com 2 Bumi Mandioca R$ 74,94, Bento Mix
-  R$ 68,80 (+164,07 mostrado → +95,27). Aguarda o dono.
+- **Mercado Livre corrigido no mesmo dia (OK do dono, 22h40):** `ads_analise_anuncio_ml` (migração
+  `ads_analise_ml_margem_dias_sem_venda`, SQL em `docs/ads-analise-ml-margem-dias-sem-venda.sql`): dia com gasto e sem venda do
+  SKU = −gasto, só nos dias que a métrica diária por SKU cobre (`ads_metrica_anuncio_dia`, ~60 dias; antes dela a margem segue
+  nula, senão todo dia antigo viraria prejuízo). Venda sem custo continua nula. Baseline de 15 campanhas e 55 anúncios
+  (`_bkp_ads_analise_ml_01dez`): tudo o mais idêntico. Nov/26: AREIA OTTZ PET 4KG −211,03 → −343,79; Kit com 2 Bumi Mandioca
+  +58,98 → −15,96; Bento Mix +164,07 → +95,27; Kit com 2 Mya −430,37 → −462,07. A margem do ML é do SKU (todos os anúncios dele).
 - Testado com a Shopee simulada (aceito e recusa parcial, limites, celular e escuro). **Nenhuma alteração real feita pela janela.**
 
 ## 5.9.5 Pesquisa de produtos — Mercado Livre (18/out/2026)
