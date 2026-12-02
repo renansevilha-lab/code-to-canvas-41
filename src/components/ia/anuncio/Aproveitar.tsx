@@ -231,7 +231,7 @@ export function DialogoTrazer({ fonte, dados, sku, canal, empresa, rascunho, onF
             )}
             <label className="flex items-center gap-2 text-xs cursor-pointer">
               <Checkbox checked={aprovadas} onCheckedChange={(v) => setAprovadas(v === true)} />
-              o que estava aprovado lá já entra aprovado aqui
+              as fotos escolhidas já entram aprovadas
             </label>
           </div>
         ) : <p className="text-sm text-muted-foreground">Este anúncio não tem fotos geradas.</p>}
@@ -351,7 +351,7 @@ function DialogoLevar({ rascunho, imagens, etapas, onFechar }: {
 
         <div className="flex flex-wrap gap-x-5 gap-y-1.5">
           <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <Checkbox checked={aprovadas} onCheckedChange={(v) => setAprovadas(v === true)} />as aprovadas aqui já entram aprovadas lá
+            <Checkbox checked={aprovadas} onCheckedChange={(v) => setAprovadas(v === true)} />as fotos escolhidas já entram aprovadas lá
           </label>
           <label className="flex items-center gap-2 text-xs cursor-pointer">
             <Checkbox checked={substituir} onCheckedChange={(v) => setSubstituir(v === true)} />substituir a foto do mesmo tipo que o produto já tiver

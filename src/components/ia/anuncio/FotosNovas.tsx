@@ -13,9 +13,9 @@ import { BUCKET_ANUNCIOS, chamarAproveitar, type IaRascunho } from "@/lib/iaAnun
 
 // ============================================================================
 // Fotos que não vêm da IA (18/out/2026, pedido do dono):
-//  - SUBIR À MÃO: os arquivos vão para `ia-anuncios/manual/{sku}/{uuid}` e entram no anúncio para revisar;
+//  - SUBIR À MÃO: os arquivos vão para `ia-anuncios/manual/{sku}/{uuid}` e entram no anúncio já aprovadas;
 //  - ANÚNCIOS NO AR: as fotos que estão hoje num anúncio publicado (Shopee/Mercado Livre, lidas ao vivo)
-//    podem ser copiadas para este anúncio, também para revisar.
+//    podem ser copiadas para este anúncio, também já aprovadas.
 // As duas viram fotos do rascunho como as geradas (edge fn `ia-aproveitar`, módulos subir / no-ar /
 // copiar-no-ar), então também aparecem em "Usar fotos de outro anúncio" para os demais produtos.
 // ============================================================================
@@ -118,7 +118,7 @@ export function FotosNovas({ sku, canal, empresa, rascunho, onDestino }: {
       <div className="flex flex-wrap items-center gap-2">
         <ImagePlus className="h-4 w-4 text-muted-foreground" />
         <h3 className="font-semibold">Fotos prontas, sem IA</h3>
-        <span className="text-xs text-muted-foreground">subir do computador ou trazer de um anúncio que já está no ar — entram para revisar e ficam disponíveis para os outros produtos</span>
+        <span className="text-xs text-muted-foreground">subir do computador ou trazer de um anúncio que já está no ar — entram já aprovadas e ficam disponíveis para os outros produtos</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed p-3"

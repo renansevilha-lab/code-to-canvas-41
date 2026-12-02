@@ -1,9 +1,9 @@
 // ============================================================================
-// Edge Function: ia-aproveitar v2 (18/out/2026; v1 em 12/out) — IA · Anúncios
+// Edge Function: ia-aproveitar v3 (02/dez/2026: foto escolhida, subida ou trazida já entra APROVADA; v2 18/out; v1 12/out) — IA · Anúncios
 // v2: POST ?modulo=subir {sku, canal, empresa, destino_id?, caminhos:[manual/<sku>/…]} — fotos subidas à mão;
 //     POST ?modulo=no-ar {mkt: shopee|mercado_livre, item_id, loja?} — fotos de um anúncio publicado (ao vivo);
 //     POST ?modulo=copiar-no-ar {sku, canal, empresa, destino_id?, mkt, item_id, urls:[…]} — traz as escolhidas.
-//     As duas entram PARA REVISAR (decisão do dono) e viram fotos do rascunho como as demais.
+//     As duas entram APROVADAS (02/dez/2026, pedido do dono; antes para revisar) e viram fotos do rascunho como as demais.
 // ----------------------------------------------------------------------------
 // Aproveita o que JÁ foi gerado em outro rascunho, SEM chamar IA nenhuma (pedido do dono):
 //  - o mesmo produto em outro canal: texto e fotos da Shopee → Mercado Livre;
@@ -24,7 +24,7 @@
 //    `compartilhado/{sku de origem}/{tipo}-{hash}.{ext}` e todos os destinos apontam para essa cópia
 //    (o worker regrava o arquivo da origem ao "refazer"; a cópia não muda). Refazer a foto no
 //    destino grava no caminho do próprio destino, sem tocar na cópia;
-//  - foto que estava aprovada na origem entra aprovada (aprovadas=false desliga); as outras, para revisar;
+//  - foto escolhida entra APROVADA (02/dez/2026, pedido do dono: escolheu = aprovou; aprovadas=false desliga);
 //  - texto só entra aprovado quando é o MESMO produto, estava aprovado e o título cabe no canal.
 // ============================================================================
 
@@ -272,7 +272,7 @@ async function levarFotos(o: Origem, destino: Record<string, any>, ids: string[]
       const i = plano.indexOf(`imagem_${tipo}`);
       ordem = i !== -1 && !ordens.has(i + 1) ? i + 1 : ++maiorExtra;
     }
-    const aprovada = op.aprovadas && etSrc?.status === "aprovado";
+    const aprovada = op.aprovadas; // escolheu a foto = aprovou (pedido do dono, 02/dez/2026)
     const linha = {
       rascunho_id: destino.id, ordem, tipo, storage_path: caminho, prompt_usado: src.prompt_usado ?? null, modelo: src.modelo ?? null,
       status: aprovada ? "aprovada" : "gerada", referencia_path: src.referencia_path ?? null, referencia_bytes: src.referencia_bytes ?? null,
@@ -391,12 +391,12 @@ async function aplicarLote(body: Record<string, any>, quem: Quem) {
 
 // ---------------------------------------------------------------- fotos novas (v2, 18/out/2026)
 // Pedido do dono: subir fotos à mão para o anúncio e usar as fotos dos anúncios que já estão no ar
-// (Shopee/Mercado Livre). As duas entram "para revisar" (decisão do dono) e, por serem uma foto por
+// (Shopee/Mercado Livre). As duas entram APROVADAS (02/dez/2026, pedido do dono; antes "para revisar") e, por serem uma foto por
 // tipo (`manual_xxxxxxxx` / `anuncio_xxxxxxxx`), passam a aparecer em "Usar fotos de outro anúncio"
 // como qualquer outra. O arquivo nunca é regravado (o worker de IA não refaz esses tipos).
 
-/** Insere fotos novas no rascunho, depois das que já existem (ordem acima de 100), para revisar. */
-async function inserirNovas(destino: Record<string, any>, novas: { tipo: string; caminho: string; modelo: string }[]) {
+/** Insere fotos novas no rascunho, depois das que já existem (ordem acima de 100), já aprovadas. */
+async function inserirNovas(destino: Record<string, any>, novas: { tipo: string; caminho: string; modelo: string }[], quem: Quem) {
   const copiadas: string[] = []; const puladas: { tipo: string; motivo: string }[] = [];
   const { data: atuais } = await db.from("ia_rascunho_imagem").select("ordem, tipo").eq("rascunho_id", destino.id);
   const tipos = new Set(((atuais ?? []) as any[]).map((x) => String(x.tipo)));
@@ -406,10 +406,10 @@ async function inserirNovas(destino: Record<string, any>, novas: { tipo: string;
     if (tipos.has(n.tipo)) { puladas.push({ tipo: n.tipo, motivo: "esta foto já está neste anúncio" }); continue; }
     const { data: img, error } = await db.from("ia_rascunho_imagem").insert({
       rascunho_id: destino.id, ordem: ++maior, tipo: n.tipo, storage_path: n.caminho, prompt_usado: null, modelo: n.modelo,
-      status: "gerada", gerado_em: agora,
+      status: "aprovada", gerado_em: agora, revisado_em: agora,
     }).select("id").single();
     if (error || !img) { puladas.push({ tipo: n.tipo, motivo: `banco: ${error?.message ?? "sem retorno"}` }); continue; }
-    const { error: eE } = await db.from("ia_etapa").insert({ rascunho_id: destino.id, etapa: "imagem", imagem_id: img.id, status: "gerado", tentativas: 0, atualizado_em: agora });
+    const { error: eE } = await db.from("ia_etapa").insert({ rascunho_id: destino.id, etapa: "imagem", imagem_id: img.id, status: "aprovado", aprovado_em: agora, aprovado_por: quem.id, tentativas: 0, atualizado_em: agora });
     if (eE) { await db.from("ia_rascunho_imagem").delete().eq("id", img.id); puladas.push({ tipo: n.tipo, motivo: `etapa: ${eE.message}` }); continue; }
     tipos.add(n.tipo); copiadas.push(n.tipo);
   }
@@ -434,7 +434,7 @@ async function subir(body: Record<string, any>, quem: Quem) {
   const { r, criado } = await destinoDe(body, quem);
   if (String(r.sku) !== sku) throw new Error("o rascunho não é deste produto");
   const novas = caminhos.slice(0, 20).map((c) => ({ tipo: `manual_${(c.split("/").pop() ?? "").replace(/\.[a-z0-9]+$/i, "").replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase()}`, caminho: c, modelo: "manual" }));
-  const f = await inserirNovas(r, novas);
+  const f = await inserirNovas(r, novas, quem);
   return { ok: true, rascunho_id: r.id, criado, ...f };
 }
 
@@ -519,7 +519,7 @@ async function copiarNoAr(body: Record<string, any>, quem: Quem) {
     if (error) { puladas.push({ tipo: `anuncio_${h.slice(0, 8)}`, motivo: `armazenamento: ${error.message}` }); continue; }
     novas.push({ tipo: `anuncio_${h.slice(0, 8)}`, caminho, modelo: `no-ar:${mkt}:${item}` });
   }
-  const f = await inserirNovas(r, novas);
+  const f = await inserirNovas(r, novas, quem);
   return { ok: true, rascunho_id: r.id, criado, copiadas: f.copiadas, puladas: [...puladas, ...f.puladas] };
 }
 
