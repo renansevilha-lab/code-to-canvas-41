@@ -36,7 +36,7 @@ export function dhBrasilia(d = new Date()) {
 }
 
 export type ItemNfe = {
-  cProd: string; cEAN?: string; xProd: string; NCM: string; CEST?: string; CFOP: string; uCom: string; qCom: number; vUnCom: number; vProd: number;
+  cProd: string; cEAN?: string; cEANTrib?: string; vTotTrib?: number; xProd: string; NCM: string; CEST?: string; CFOP: string; uCom: string; qCom: number; vUnCom: number; vProd: number;
   vFrete?: number; vDesc?: number; vOutro?: number; orig: string;
   cstICMS: string; vBC?: number; pICMS?: number; vICMS?: number;
   // diferencial de alíquota (consumidor final não contribuinte em outro estado)
@@ -91,7 +91,7 @@ export function totais(d: DadosNfe) {
     vFCPUFDest: s((i) => i.difal?.vFCP ?? 0), vICMSUFDest: s((i) => i.difal?.vDifal ?? 0), temDifal: d.itens.some((i) => i.difal),
     vProd, vFrete, vDesc, vOutro, vPIS: s((i) => i.vPIS), vCOFINS: s((i) => i.vCOFINS), vIPI: s((i) => i.ipi?.vIPI ?? 0),
     temIbs: d.itens.some((i) => i.ibscbs), vBCIBSCBS: s((i) => i.ibscbs?.vBC ?? 0), vIBSUF: s((i) => i.ibscbs?.vIBSUF ?? 0), vIBSMun: s((i) => i.ibscbs?.vIBSMun ?? 0), vIBS: s((i) => i.ibscbs?.vIBS ?? 0), vCBS: s((i) => i.ibscbs?.vCBS ?? 0),
-    vNF: Math.round((vProd - vDesc + vFrete + vOutro) * 100) / 100,
+    vNF: Math.round((vProd - vDesc + vFrete + vOutro) * 100) / 100, vTotTrib: s((i) => i.vTotTrib ?? 0),
   };
 }
 
@@ -112,10 +112,10 @@ export function montarInfNFe(d: DadosNfe) {
     t("xNome", homolog ? "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : c(d.dest.xNome, 60)) + ender("enderDest", d.dest.ender) +
     t("indIEDest", d.dest.indIEDest) + t("IE", d.dest.indIEDest === "1" ? dig(d.dest.IE) : "") + t("email", d.dest.email));
   const det = d.itens.map((i, k) => {
-    const ean = dig(i.cEAN) || "SEM GTIN";
+    const ean = dig(i.cEAN) || "SEM GTIN"; const eanTrib = dig(i.cEANTrib) || ean;
     const prod = g("prod",
       t("cProd", c(i.cProd, 60)) + t("cEAN", ean) + t("xProd", homolog && k === 0 ? "NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" : c(i.xProd, 120)) + t("NCM", dig(i.NCM)) + t("CEST", dig(i.CEST)) + t("cBenef", i.cBenef) + t("CFOP", i.CFOP) +
-      t("uCom", i.uCom || "UN") + t("qCom", nq(i.qCom)) + t("vUnCom", nq(i.vUnCom, 10)) + t("vProd", n2(i.vProd)) + t("cEANTrib", ean) + t("uTrib", i.uCom || "UN") + t("qTrib", nq(i.qCom)) + t("vUnTrib", nq(i.vUnCom, 10)) +
+      t("uCom", i.uCom || "UN") + t("qCom", nq(i.qCom)) + t("vUnCom", nq(i.vUnCom, 10)) + t("vProd", n2(i.vProd)) + t("cEANTrib", eanTrib) + t("uTrib", i.uCom || "UN") + t("qTrib", nq(i.qCom)) + t("vUnTrib", nq(i.vUnCom, 10)) +
       (i.vFrete ? t("vFrete", n2(i.vFrete)) : "") + (i.vDesc ? t("vDesc", n2(i.vDesc)) : "") + (i.vOutro ? t("vOutro", n2(i.vOutro)) : "") + t("indTot", "1") + t("xPed", String(i.xPed ?? "").slice(0, 15)));
     const ipi = i.ipi ? g("IPI", t("cEnq", i.ipi.cEnq) + g("IPITrib", t("CST", i.ipi.CST) + t("vBC", n2(i.ipi.vBC)) + t("pIPI", n4(i.ipi.pIPI)) + t("vIPI", n2(i.ipi.vIPI)))) : "";
     const b = i.ibscbs;
@@ -125,13 +125,13 @@ export function montarInfNFe(d: DadosNfe) {
     const uf = i.difal ? g("ICMSUFDest",
       t("vBCUFDest", n2(i.difal.vBC)) + t("vBCFCPUFDest", n2(i.difal.vBC)) + t("pFCPUFDest", n4(i.difal.pFCP)) + t("pICMSUFDest", n4(i.difal.pInterna)) + t("pICMSInter", n2(i.difal.pInter)) +
       t("pICMSInterPart", "100.0000") + t("vFCPUFDest", n2(i.difal.vFCP)) + t("vICMSUFDest", n2(i.difal.vDifal)) + t("vICMSUFRemet", "0.00")) : "";
-    const imposto = g("imposto", icms(i) + ipi + pisCofins("PIS", i.cstPIS, i.vBCPisCofins, i.pPIS, i.vPIS) + pisCofins("COFINS", i.cstCOFINS, i.vBCPisCofins, i.pCOFINS, i.vCOFINS) + uf + ibs);
+    const imposto = g("imposto", (i.vTotTrib ? t("vTotTrib", n2(i.vTotTrib)) : "") + icms(i) + ipi + pisCofins("PIS", i.cstPIS, i.vBCPisCofins, i.pPIS, i.vPIS) + pisCofins("COFINS", i.cstCOFINS, i.vBCPisCofins, i.pCOFINS, i.vCOFINS) + uf + ibs);
     return `<det nItem="${k + 1}">${prod}${imposto}${t("infAdProd", i.infAdProd)}${vItem}${i.ref ? g("DFeReferenciado", t("chaveAcesso", i.ref.chave) + t("nItem", i.ref.nItem)) : ""}</det>`;
   }).join("");
   const total = g("total", g("ICMSTot",
     t("vBC", n2(tot.vBC)) + t("vICMS", n2(tot.vICMS)) + t("vICMSDeson", "0.00") + t("vFCPUFDest", n2(tot.vFCPUFDest)) + t("vICMSUFDest", n2(tot.vICMSUFDest)) + t("vICMSUFRemet", "0.00") +
     t("vFCP", "0.00") + t("vBCST", "0.00") + t("vST", "0.00") + t("vFCPST", "0.00") + t("vFCPSTRet", "0.00") + t("vProd", n2(tot.vProd)) + t("vFrete", n2(tot.vFrete)) + t("vSeg", "0.00") +
-    t("vDesc", n2(tot.vDesc)) + t("vII", "0.00") + t("vIPI", n2(tot.vIPI)) + t("vIPIDevol", "0.00") + t("vPIS", n2(tot.vPIS)) + t("vCOFINS", n2(tot.vCOFINS)) + t("vOutro", n2(tot.vOutro)) + t("vNF", n2(tot.vNF))) +
+    t("vDesc", n2(tot.vDesc)) + t("vII", "0.00") + t("vIPI", n2(tot.vIPI)) + t("vIPIDevol", "0.00") + t("vPIS", n2(tot.vPIS)) + t("vCOFINS", n2(tot.vCOFINS)) + t("vOutro", n2(tot.vOutro)) + t("vNF", n2(tot.vNF)) + (tot.vTotTrib ? t("vTotTrib", n2(tot.vTotTrib)) : "")) +
     (tot.temIbs ? g("IBSCBSTot", t("vBCIBSCBS", n2(tot.vBCIBSCBS)) +
       g("gIBS", g("gIBSUF", t("vDif", "0.00") + t("vDevTrib", "0.00") + t("vIBSUF", n2(tot.vIBSUF))) + g("gIBSMun", t("vDif", "0.00") + t("vDevTrib", "0.00") + t("vIBSMun", n2(tot.vIBSMun))) + t("vIBS", n2(tot.vIBS)) + t("vCredPres", "0.00") + t("vCredPresCondSus", "0.00")) +
       g("gCBS", t("vDif", "0.00") + t("vDevTrib", "0.00") + t("vCBS", n2(tot.vCBS)) + t("vCredPres", "0.00") + t("vCredPresCondSus", "0.00")) +

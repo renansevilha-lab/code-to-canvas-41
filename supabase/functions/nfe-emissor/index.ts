@@ -166,13 +166,30 @@ async function cMunDoCep(cep: string, cidade: string, uf: string) {
   } catch { /* sem código */ }
   throw new Error(`não achei o código do município de ${cidade}/${uf}`);
 }
+/** Imposto de um item. Lucro Real (CRT 3) = a regra no banco (nfe_calcular_item, conferida com o Tiny);
+ *  Simples Nacional (CRT 1) = CSOSN da empresa, sem ICMS, PIS/COFINS da operação (sem destaque), IPI CST da config. */
+async function calcularItem(emitenteId: number, crt: number, cfg: any, x: { uf: string; emitUf: string; indIE: string; ncm: string; orig: string; base: number }) {
+  const db = admin();
+  if (crt !== 1) {
+    const { data: c, error } = await db.rpc("nfe_calcular_item", { p_emitente: emitenteId, p_operacao: "venda", p_uf: x.uf, p_ind_ie: x.indIE, p_ncm: x.ncm, p_orig: x.orig, p_base: x.base });
+    if (error || c?.erro) throw new Error("cálculo do imposto: " + (error?.message ?? c.erro));
+    return c;
+  }
+  const { data: op, error } = await db.from("nfe_regra_operacao").select("*").eq("emitente_id", emitenteId).eq("operacao", "venda").single();
+  if (error || !op) throw new Error("a empresa não tem a regra da venda cadastrada");
+  return {
+    cfop: x.uf === x.emitUf ? op.cfop_interno : op.cfop_interestadual, cst_icms: String(cfg.simples?.csosn ?? "400"), v_bc: 0, p_icms: 0, v_icms: 0,
+    cst_pis: op.cst_pis, p_pis: 0, v_pis: 0, cst_cofins: op.cst_cofins, p_cofins: 0, v_cofins: 0,
+    ipi: cfg.ipi ? { cst: cfg.ipi.cst, cenq: cfg.ipi.cenq, v_bc: cfg.ipi.cst === "99" ? x.base : 0 } : null, ibs: null, c_benef: null,
+  };
+}
 async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number) {
   const avisos: string[] = [];
   const pr = await tinyGet(conta, `/pedidos/${tinyPedidoId}`);
   if (pr.http !== 200 || !pr.corpo) throw new Error(`o Tiny não devolveu o pedido (${pr.http})`);
   const p = pr.corpo; const db = admin();
-  // por enquanto só a ACZ (pedidos da conta ottz); a escolha por loja entra com o 2º emitente
-  const em = await emitenteDe({ apelido: "acz" });
+  // quem emite = a empresa da conta do Tiny (ottz = ACZ, Lucro Real; svl = SVL, Simples Nacional)
+  const em = await emitenteDe({ apelido: conta === "svl" ? "svl" : "acz" });
   const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
   const { data: op } = await db.from("nfe_regra_operacao").select("natureza").eq("emitente_id", em.id).eq("operacao", "venda").single();
   const cfg = eFull.config ?? {}; const ee = eFull.endereco ?? {};
@@ -184,8 +201,8 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const ie = String(cli.inscricaoEstadual ?? "").replace(/\D/g, ""); const indIE = doc.length === 14 && ie ? "1" : "9";
   const itensP = (p.itens ?? []) as any[]; if (!itensP.length) throw new Error("o pedido está sem itens");
   // Full do Mercado Livre e FBA da Amazon: quem emite a nota é o próprio marketplace (série própria). Nunca emitir por aqui.
-  const serieTiny = String(p.notaFiscal?.serie ?? "");
-  if (/amazon/i.test(String(p.ecommerce?.nome ?? "")) || /fulfillment|full/i.test(String(p.transportador?.formaEnvio?.nome ?? "")) || (serieTiny && serieTiny !== "20" && serieTiny !== String(em.serie)))
+  const serieTiny = String(p.notaFiscal?.serie ?? ""); const serieDoTiny = String(cfg.serie_tiny ?? "20");
+  if (/amazon/i.test(String(p.ecommerce?.nome ?? "")) || /fulfillment|full/i.test(String(p.transportador?.formaEnvio?.nome ?? "")) || (serieTiny && serieTiny !== serieDoTiny && serieTiny !== String(em.serie)))
     throw new Error(`pedido do Full/FBA ou de outra série (${serieTiny || "sem nota"}): a nota é emitida pelo marketplace, não por nós`);
   const prods = [] as any[];
   for (const it of itensP) { const g = await tinyGet(conta, `/produtos/${it.produto.id}`); if (g.http !== 200) throw new Error(`o Tiny não devolveu o produto ${it.produto.sku} (${g.http})`); prods.push(g.corpo); }
@@ -196,8 +213,7 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     const it = itensP[i], pd = prods[i] ?? {}; const ncm = String(pd.ncm ?? "").replace(/\D/g, ""); const orig = String(pd.origem ?? "0");
     if (ncm.length !== 8) throw new Error(`produto ${it.produto.sku} sem NCM no Tiny`);
     const base = r2(vProds[i] - descs[i] + fretes[i] + outros[i]);
-    const { data: c, error } = await db.rpc("nfe_calcular_item", { p_emitente: em.id, p_operacao: "venda", p_uf: uf, p_ind_ie: indIE, p_ncm: ncm, p_orig: orig, p_base: base });
-    if (error || c?.erro) throw new Error("cálculo do imposto: " + (error?.message ?? c.erro));
+    const c = await calcularItem(em.id, Number(eFull.crt), cfg, { uf, emitUf: em.uf, indIE, ncm, orig, base });
     const q = Number(it.quantidade);
     pesoL += q * Number(pd.dimensoes?.pesoLiquido ?? 0); pesoB += q * Number(pd.dimensoes?.pesoBruto ?? 0);
     itens.push({
@@ -263,8 +279,8 @@ function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
     const p = dt.prod, im = dt.imposto, ic = grupo(im.ICMS), pi = grupo(im.PIS), co = grupo(im.COFINS), uf = im.ICMSUFDest;
     const ip = im.IPI, it = ip ? grupo(ip) : null, ib = im.IBSCBS, gi = ib?.gIBSCBS;
     return {
-      cProd: p.cProd, cEAN: p.cEAN, xProd: p.xProd, NCM: p.NCM, CEST: p.CEST, CFOP: p.CFOP, uCom: p.uCom, qCom: N(p.qCom), vUnCom: N(p.vUnCom), vProd: N(p.vProd),
-      vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS),
+      cProd: p.cProd, cEAN: p.cEAN, cEANTrib: p.cEANTrib, vTotTrib: im.vTotTrib ? N(im.vTotTrib) : undefined, xProd: p.xProd, NCM: p.NCM, CEST: p.CEST, CFOP: p.CFOP, uCom: p.uCom, qCom: N(p.qCom), vUnCom: N(p.vUnCom), vProd: N(p.vProd),
+      vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST ?? ic.CSOSN, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS),
       difal: uf ? { vBC: N(uf.vBCUFDest), pFCP: N(uf.pFCPUFDest), pInterna: N(uf.pICMSUFDest), pInter: N(uf.pICMSInter), vFCP: N(uf.vFCPUFDest), vDifal: N(uf.vICMSUFDest) } : null,
       cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd, xPed: p.xPed, cBenef: p.cBenef,
       ref: dt.DFeReferenciado?.chaveAcesso ? { chave: dt.DFeReferenciado.chaveAcesso, nItem: dt.DFeReferenciado.nItem ? Number(dt.DFeReferenciado.nItem) : undefined } : null,
@@ -389,7 +405,7 @@ Deno.serve(async (req) => {
     try {
       const id = (u.searchParams.get("tiny_pedido_id") ?? "").replace(/\D/g, ""); const numero = Number(u.searchParams.get("numero") ?? 0);
       if (!id || !numero) return json({ erro: "informe tiny_pedido_id e numero" }, 400);
-      const m = await dadosDePedido("ottz", id, numero);
+      const m = await dadosDePedido(u.searchParams.get("conta") === "svl" ? "svl" : "ottz", id, numero);
       const r = await nfeAssinada(m.dados, assinadorDe(m.emitente));
       let dif: Record<string, unknown> | null = null;
       const chaveTiny = m.pedido?.notaFiscal?.chaveAcesso;
