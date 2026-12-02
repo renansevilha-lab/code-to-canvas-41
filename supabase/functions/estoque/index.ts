@@ -1,5 +1,10 @@
 // ============================================================================
-// Edge Function: estoque v4 (02/dez/2026, pedido do dono)
+// Edge Function: estoque v5 (02/dez/2026, pedido do dono)
+// v5: ENTRADA DE ESTOQUE DA DEVOLUÇÃO (decisões do dono: na conferência do pacote, só venda com nota do sistema).
+//   devolucao-entrada {devolucao_id, confirmar} (login): para a devolução conferida em Devoluções › Recebidas, os itens
+//   marcados OK voltam ao depósito Geral do Tiny (entrada tipo E) — só se a venda tem nota do sistema E a saída dela já
+//   foi baixada no Tiny (dados.estoque.estado = ok). Kit recebido é aberto nos componentes da nota. Nunca entra mais do
+//   que saiu na nota; o que já entrou fica em dados.estoque.devolvido (salvar a conferência de novo não repete).
 // v4: LIVRO DE ESTOQUE DO APP (tabela estoque_movimento, docs/estoque-movimento.sql — criada na noite de 02/dez). O
 //   extrato do produto vem do livro (alimentado por gatilhos nas origens); o lançamento manual grava no livro. Enquanto
 //   a tabela não existir, o extrato é montado das tabelas de origem como na v3.
@@ -149,7 +154,7 @@ async function saldoAoVivo(token: string, p: { sku: string; id_tiny: number; nom
   return { ok: true as const, saldo: Number(r.body?.saldo ?? 0), reservado: Number(r.body?.reservado ?? 0), disponivel: Number(r.body?.disponivel ?? 0), depositos: deps, geral };
 }
 type Mov = { em: string | null; tipo: string; qtd: number | null; origem: string; ref: string | null; por: string | null; obs: string | null; ok: boolean | null };
-const ORIGEM_PT: Record<string, string> = { venda: "Venda (nota do sistema)", compra: "Compra", full: "Envio ao Full", producao: "Produção", falta: "Falta de estoque", contagem: "Contagem de inventário", manual: "Lançamento manual" };
+const ORIGEM_PT: Record<string, string> = { devolucao: "Devolução recebida", venda: "Venda (nota do sistema)", compra: "Compra", full: "Envio ao Full", producao: "Produção", falta: "Falta de estoque", contagem: "Contagem de inventário", manual: "Lançamento manual" };
 /** extrato do que o APP lançou para o SKU (o Tiny não expõe o extrato dele) */
 async function extratoDoApp(sku: string, dias: number): Promise<Mov[]> {
   const desde = new Date(Date.now() - dias * 86400_000).toISOString();
@@ -222,6 +227,61 @@ Deno.serve(async (req) => {
       if (r.status !== 200) return json({ ok: false, erro: `o Tiny respondeu ${r.status}` }, 502);
       return json({ ok: true, sku, nome: p.nome, saldo: r.body?.saldo, reservado: r.body?.reservado, disponivel: r.body?.disponivel,
         depositos: ((r.body?.depositos ?? []) as any[]).map((d) => ({ nome: d.nome, saldo: d.saldo, reservado: d.reservado, disponivel: d.disponivel })) });
+    }
+    if (modulo === "devolucao-entrada") {
+      const q = await usuario(req); if (!q.ok) return json({ ok: false, erro: q.erro }, q.status ?? 401);
+      const devId = String(corpoReq.devolucao_id ?? "");
+      const { data: dev } = await db.from("devolucoes_recebidas").select("id, order_sn, status").eq("id", devId).maybeSingle();
+      if (!dev) return json({ ok: false, erro: "devolução não encontrada" }, 404);
+      const nada = (motivo: string) => json({ ok: true, nada: true, motivo });
+      if (dev.status !== "conferida") return nada("a devolução ainda não foi conferida");
+      const { data: vendas } = await db.from("nfe_emissao").select("id, numero, serie, pedido_ref, dados, autorizada_em").eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").eq("pedido_ref", String(dev.order_sn)).limit(1);
+      const venda = ((vendas ?? []) as Nota[])[0];
+      if (!venda) return nada("a venda não tem nota do sistema: a entrada não é feita por aqui");
+      const est = (venda.dados?.estoque ?? null) as any;
+      if (est?.estado !== "ok") return nada(`a saída desta venda não foi baixada no Tiny (${est?.estado ?? "aguardando"}): não há o que devolver ao estoque`);
+      const naNota = new Map<string, number>();
+      for (const i of (venda.dados?.itens ?? []) as any[]) naNota.set(String(i.sku), (naNota.get(String(i.sku)) ?? 0) + Number(i.qtd ?? 0));
+      const { data: its } = await db.from("devolucao_recebida_itens").select("sku, qtd_recebida, estado").eq("devolucao_id", devId);
+      const bons = ((its ?? []) as any[]).filter((i) => i.estado === "ok" && Number(i.qtd_recebida) > 0);
+      const quer = new Map<string, number>(); const fora: string[] = [];
+      for (const i of bons) {
+        const sku = String(i.sku); const qtd = Number(i.qtd_recebida);
+        if (naNota.has(sku)) { quer.set(sku, (quer.get(sku) ?? 0) + qtd); continue; }
+        const { data: kit } = await db.from("produto_kits").select("sku_componente, quantidade").eq("sku_kit", sku);
+        const comps = ((kit ?? []) as any[]).filter((k) => naNota.has(String(k.sku_componente)));
+        if (!comps.length) { fora.push(sku); continue; }
+        for (const k of comps) quer.set(String(k.sku_componente), (quer.get(String(k.sku_componente)) ?? 0) + qtd * (Number(k.quantidade) || 1));
+      }
+      const feitos = ((est.devolvido ?? []) as any[]).filter((x) => x.ok !== false); // ok nulo = envio sem resposta: não repete
+      const soma = (f: (x: any) => boolean) => feitos.filter(f).reduce((a, x) => a + Number(x.qtd ?? 0), 0);
+      const plano = [...quer.entries()].map(([sku, qtd]) => ({ sku, qtd: Math.min(qtd - soma((x) => x.sku === sku && x.devolucao_id === devId), (naNota.get(sku) ?? 0) - soma((x) => x.sku === sku)) })).filter((x) => x.qtd > 0);
+      if (corpoReq.confirmar !== true) return json({ ok: true, previa: true, nota: venda.numero, pedido: venda.pedido_ref, entra: plano, fora_da_nota: fora });
+      if (!plano.length) return json({ ok: true, nada: true, motivo: fora.length ? `os itens recebidos não estão na nota de venda (${fora.join(", ")})` : "nada novo a devolver ao estoque", fora_da_nota: fora });
+      const { data: ps } = await db.from("produtos").select("sku, id_tiny, custo").in("sku", plano.map((x) => x.sku));
+      const prod = new Map(((ps ?? []) as any[]).map((p) => [String(p.sku), p]));
+      const token = await tokenOttz(); const lista = [...((est.devolvido ?? []) as any[])]; const entrou: any[] = []; const erros: string[] = [];
+      for (const x of plano) {
+        const p = prod.get(x.sku);
+        if (!p?.id_tiny) { erros.push(`${x.sku}: sem cadastro no Tiny`); continue; }
+        const reg: any = { sku: x.sku, qtd: x.qtd, devolucao_id: devId, em: new Date().toISOString(), por: q.nome, ok: null };
+        lista.push(reg); await gravar(venda, { ...est, devolvido: lista });
+        let r: { status: number; body: any } | null = null;
+        try { r = await tiny(token, "POST", `/estoque/${p.id_tiny}`, { deposito: { id: GERAL }, tipo: "E", data: agoraBRT(), quantidade: x.qtd, precoUnitario: Math.round(Number(p.custo ?? 0) * 10000) / 10000,
+          observacoes: `Devolucao recebida ${venda.pedido_ref} - NF ${venda.numero}/${venda.serie} (app - ${q.nome})` }); }
+        catch { erros.push(`${x.sku}: o Tiny não respondeu — confira o extrato do produto antes de lançar à mão`); await pausa(500); continue; } // fica ok nulo: não repete
+        const okT = r.status >= 200 && r.status < 300;
+        reg.ok = okT; reg.id_lancamento = r.body?.idLancamento ?? null; if (!okT) reg.erro = erroTiny(r.body) || `o Tiny respondeu ${r.status}`;
+        await gravar(venda, { ...est, devolvido: lista });
+        await db.from("debug_fulfillment").insert({ modulo: "estoque-lancamento", etapa: x.sku, status_http: r.status, resultado: { sku: x.sku, tipo: "E", quantidade: x.qtd, obs: `devolução recebida ${venda.pedido_ref}`, por: q.nome, erro: okT ? null : reg.erro } });
+        if (okT) {
+          entrou.push({ sku: x.sku, qtd: x.qtd });
+          await db.from("estoque_movimento").insert({ sku: x.sku, deposito: "Geral", tipo: "E", quantidade: x.qtd, custo_unit: Number(p.custo ?? 0) || null, origem: "devolucao", ref: `${devId}:${Date.now()}`,
+            descricao: `devolução recebida · NF ${venda.numero}/${venda.serie} · ${venda.pedido_ref}`, por: q.nome, tiny_estado: "lancado", tiny_em: new Date().toISOString() }).then(() => null, () => null);
+        } else erros.push(`${x.sku}: ${reg.erro}`);
+        await pausa(500);
+      }
+      return json({ ok: erros.length === 0, entrou, erros, fora_da_nota: fora, erro: erros.length ? erros.join(" · ") : undefined });
     }
     if (modulo === "produto" || modulo === "lancar") {
       const q = await usuario(req); if (!q.ok) return json({ ok: false, erro: q.erro }, q.status ?? 401);

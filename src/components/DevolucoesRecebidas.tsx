@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY } from "@/integrations/supabase/external-client";
 import { useAuth } from "@/hooks/useAuth";
 import { rotuloCanal } from "@/lib/canais";
 import {
@@ -508,6 +508,23 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  /** entrada de estoque da devolução conferida (só age se a venda tem nota do sistema e a saída já foi baixada) */
+  async function entradaDeEstoque(devolucaoId: string, orderSn: string) {
+    try {
+      const { data } = await supabaseExternal.auth.getSession();
+      const token = data.session?.access_token; if (!token) return;
+      const r = await fetch(`${EXTERNAL_URL}/functions/v1/estoque`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, apikey: EXTERNAL_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ modulo: "devolucao-entrada", devolucao_id: devolucaoId, confirmar: true }),
+      });
+      const j = await r.json().catch(() => null);
+      if (j?.nada) return; // venda sem nota do sistema, saída não baixada ou nada novo: silêncio
+      const entrou = ((j?.entrou ?? []) as { sku: string; qtd: number }[]).map((x) => `${x.qtd} × ${x.sku}`).join(", ");
+      if (entrou) toast.success(`Estoque: entrada lançada no Tiny (${orderSn})`, { description: entrou });
+      if (j && j.ok === false) toast.error(`Estoque da devolução ${orderSn}: confira`, { description: String(j.erro ?? "não foi possível lançar a entrada"), duration: 15000 });
+    } catch { /* a conferência já está salva; a entrada pode ser lançada pela tela de Estoque */ }
+  }
+
   function setConfItem(i: number, patch: Partial<Conferido>) {
     setConf((old) => old.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
   }
@@ -576,6 +593,8 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
         });
       }
       void qc.invalidateQueries({ queryKey: ["devolucao-anexos"] });
+      // Venda com nota do sistema: os itens conferidos como OK voltam ao estoque (depósito Geral do Tiny). Em segundo plano.
+      if (conferir) void entradaDeEstoque(idAlvo, pedido.order_sn);
       limpar(true);
       listaQ.refetch();
     } catch (e) {
