@@ -408,7 +408,26 @@ Deno.serve(async (req) => {
       const amb = u.searchParams.get("ambiente") === "2" ? "2" : "1";
       const em = await emitenteDe({ cnpj: chave.slice(6, 20) });
       const r = await consultarChave(em, chave, amb);
-      return json({ ok: true, http: r.http, cStat: r.cStat, xMotivo: r.xMotivo, prot_cStat: r.prot_cStat, nProt: r.nProt });
+      // nota "incerta" que a SEFAZ autorizou: junta o protocolo ao XML assinado guardado e fecha o registro
+      let fechada: string | null = null;
+      if (r.prot_cStat === "100" || r.prot_cStat === "150") {
+        const db = admin();
+        const { data: row } = await db.from("nfe_emissao").select("id, estado, criado_em, atualizado_em").eq("chave", chave).maybeSingle();
+        if (row && row.estado !== "autorizada") {
+          const aamm = String(row.atualizado_em ?? row.criado_em).slice(0, 7);
+          const { data: arq } = await db.storage.from("fiscal-xml").download(`emitidas/${aamm}/${chave}-assinada.xml`);
+          if (arq) {
+            const nfe = await arq.text();
+            const protNs = r.prot.startsWith("<protNFe xmlns") ? r.prot : r.prot.replace("<protNFe", `<protNFe xmlns="http://www.portalfiscal.inf.br/nfe"`);
+            const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">${nfe}${protNs}</nfeProc>`;
+            const path = `emitidas/${aamm}/${chave}.xml`;
+            await db.storage.from("fiscal-xml").upload(path, new Blob([proc], { type: "application/xml" }), { upsert: true });
+            await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: r.prot_cStat, x_motivo: "autorizada (confirmada pela consulta)", protocolo: r.nProt, xml_path: path, autorizada_em: new Date().toISOString(), atualizado_em: new Date().toISOString() }).eq("id", row.id);
+            fechada = path;
+          }
+        }
+      }
+      return json({ ok: true, http: r.http, cStat: r.cStat, xMotivo: r.xMotivo, prot_cStat: r.prot_cStat, nProt: r.nProt, registro_fechado: fechada });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "emitir") {
