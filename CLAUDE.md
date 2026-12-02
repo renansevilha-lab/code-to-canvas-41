@@ -2574,6 +2574,9 @@ Shopee → resultado campo a campo (pode ser parcial) e relê tudo que começa c
   (`_bkp_ads_analise_ml_01dez`): tudo o mais idêntico. Nov/26: AREIA OTTZ PET 4KG −211,03 → −343,79; Kit com 2 Bumi Mandioca
   +58,98 → −15,96; Bento Mix +164,07 → +95,27; Kit com 2 Mya −430,37 → −462,07. A margem do ML é do SKU (todos os anúncios dele).
 - Testado com a Shopee simulada (aceito e recusa parcial, limites, celular e escuro). **Nenhuma alteração real feita pela janela.**
+- **Central de ADS (`/ads`), pedido do dono no mesmo dia:** clicar numa campanha da Shopee ou do Mercado Livre (linha da tabela ou
+  nome em "Pede decisão", `?c=`) abre direto esta análise, não mais o painel lateral; no ML a janela ganha no topo o atalho "Abrir no
+  Mercado Ads". A Amazon segue no painel lateral (não tem janela de análise).
 
 ## 5.9.5 Pesquisa de produtos — Mercado Livre (18/out/2026)
 
