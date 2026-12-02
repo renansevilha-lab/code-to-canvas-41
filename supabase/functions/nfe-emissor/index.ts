@@ -256,8 +256,30 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const serieTiny = String(p.notaFiscal?.situacao ?? "") === "3" ? "" : String(p.notaFiscal?.serie ?? ""); const serieDoTiny = String(cfg.serie_tiny ?? "20");
   if (/amazon/i.test(String(p.ecommerce?.nome ?? "")) || /fulfillment|full/i.test(String(p.transportador?.formaEnvio?.nome ?? "")) || (serieTiny && serieTiny !== serieDoTiny && serieTiny !== String(em.serie)))
     throw new Error(`pedido do Full/FBA ou de outra série (${serieTiny || "sem nota"}): a nota é emitida pelo marketplace, não por nós`);
+  // dados fiscais do produto: o CADASTRO FISCAL do app (produtos_fiscal) quando está completo; senão o Tiny (e guarda no cadastro)
   const prods = [] as any[];
-  for (const it of itensP) { const g = await tinyGet(conta, `/produtos/${it.produto.id}`); if (g.http !== 200) throw new Error(`o Tiny não devolveu o produto ${it.produto.sku} (${g.http})`); prods.push(g.corpo); }
+  const skusPed = itensP.map((it) => String(it.produto.sku));
+  const cadQ = await db.from("produtos_fiscal").select("sku, ncm, origem, gtin, gtin_embalagem, cest, unidade, peso_liquido, peso_bruto, fonte, bruto").in("sku", skusPed);
+  const cad = new Map(((cadQ.error ? [] : cadQ.data ?? []) as any[]).map((c) => [String(c.sku), c]));
+  const baseQ = await db.from("produtos").select("sku, gtin, unidade, peso_liquido, peso_bruto").in("sku", skusPed);
+  const baseP = new Map(((baseQ.data ?? []) as any[]).map((b) => [String(b.sku), b]));
+  for (const it of itensP) {
+    const sku = String(it.produto.sku); const c = cad.get(sku); const b = baseP.get(sku) ?? {};
+    // "nota" = veio da última nota; só vale depois que o XML dela foi lido (CEST e código de barras da embalagem)
+    if (c && /^\d{8}$/.test(String(c.ncm ?? "").replace(/\D/g, "")) && String(c.origem ?? "") !== "" && (c.fonte !== "nota" || c.bruto)) {
+      prods.push({ ncm: c.ncm, origem: c.origem, gtin: c.gtin || b.gtin || "", tributacao: { gtinEmbalagem: c.gtin_embalagem || "" }, cest: c.cest || "", unidade: c.unidade || b.unidade || "UN",
+        dimensoes: { pesoLiquido: Number(c.peso_liquido ?? b.peso_liquido ?? 0), pesoBruto: Number(c.peso_bruto ?? b.peso_bruto ?? 0) }, _fonte: "cadastro" });
+      continue;
+    }
+    const g = await tinyGet(conta, `/produtos/${it.produto.id}`); if (g.http !== 200) throw new Error(`o Tiny não devolveu o produto ${sku} (${g.http})`);
+    prods.push(g.corpo);
+    if (!cadQ.error && conta === "ottz" && c?.fonte !== "manual") { // melhor-esforço: o que veio do Tiny entra no cadastro
+      const t = g.corpo;
+      await db.from("produtos_fiscal").upsert({ sku, id_tiny: it.produto.id, conta: "ottz", nome: t.descricao ?? null, ncm: String(t.ncm ?? ""), origem: String(t.origem ?? ""), gtin: String(t.gtin ?? ""),
+        gtin_embalagem: String(t.tributacao?.gtinEmbalagem ?? "") || null, unidade: String(t.unidade ?? ""), peso_liquido: Number(t.dimensoes?.pesoLiquido ?? 0) || null, peso_bruto: Number(t.dimensoes?.pesoBruto ?? 0) || null,
+        fonte: "tiny", bruto: { lido_em: new Date().toISOString(), do_tiny: true }, atualizado_em: new Date().toISOString() }, { onConflict: "sku" }).then(() => null, () => null);
+    }
+  }
   const vProds = itensP.map((it) => r2(Number(it.quantidade) * Number(it.valorUnitario)));
   const descs = ratear(Number(p.valorDesconto ?? 0), vProds), fretes = ratear(Number(p.valorFrete ?? 0), vProds), outros = ratear(Number(p.valorOutrasDespesas ?? 0), vProds);
   const itens: ItemNfe[] = []; let pesoL = 0, pesoB = 0;
@@ -629,6 +651,17 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   return { ok: true, ligada, candidatos: cands.length, emitidas: emitidas.length, resultados: res };
 }
 
+/** login de usuário com um módulo do app (tem_modulo). */
+async function usuarioComModulo(req: Request, modulo: string): Promise<{ ok: boolean; id?: string; erro?: string; status?: number }> {
+  const auth = req.headers.get("Authorization") ?? "";
+  const usuario = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
+  const { data: quem } = await usuario.auth.getUser();
+  if (!quem?.user) return { ok: false, erro: "faça login", status: 401 };
+  const { data: pode } = await usuario.rpc("tem_modulo", { p_modulo: modulo });
+  if (pode !== true) return { ok: false, erro: `sem permissão (módulo ${modulo})`, status: 403 };
+  return { ok: true, id: quem.user.id };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const u = new URL(req.url);
@@ -758,24 +791,90 @@ Deno.serve(async (req) => {
     catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
   }
   if (modulo === "arquivo") {
-    // XML ou DANFE (PDF) de uma nota emitida pelo app — para a aba Notas fiscais. Exige login com o módulo financeiro.
-    const auth = req.headers.get("Authorization") ?? "";
-    const usuario = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: auth } } });
-    const { data: quem } = await usuario.auth.getUser();
-    if (!quem?.user) return json({ erro: "faça login" }, 401);
-    const { data: pode } = await usuario.rpc("tem_modulo", { p_modulo: "financeiro" });
-    if (pode !== true) return json({ erro: "sem permissão (módulo financeiro)" }, 403);
-    const id = (u.searchParams.get("id") ?? "").trim(); if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ erro: "informe o id da nota" }, 400);
-    const { data: nf } = await admin().from("nfe_emissao").select("chave, xml_path, numero, serie").eq("id", id).maybeSingle();
-    if (!nf?.xml_path) return json({ erro: "nota sem XML autorizado" }, 404);
-    const { data: arq, error } = await admin().storage.from("fiscal-xml").download(nf.xml_path);
-    if (error || !arq) return json({ erro: "não li o XML" }, 500);
-    const xml = await arq.text();
-    if (u.searchParams.get("tipo") === "danfe") {
-      const pdf = await gerarDanfe(xml);
-      return new Response(pdf as unknown as BodyInit, { headers: { ...CORS, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="DANFE-${nf.serie}-${nf.numero}.pdf"` } });
-    }
-    return new Response(xml, { headers: { ...CORS, "Content-Type": "application/xml", "Content-Disposition": `attachment; filename="${nf.chave}.xml"` } });
+    // XML ou DANFE (PDF) de uma nota — para a aba Notas fiscais. Exige login com o módulo financeiro.
+    // id=<uuid> = nota emitida pelo app (nfe_emissao); chave=<44 dígitos> = nota do Tiny guardada no espelho (fiscal_nfe).
+    const quem = await usuarioComModulo(req, "financeiro");
+    if (!quem.ok) return json({ erro: quem.erro }, quem.status);
+    try {
+      const id = (u.searchParams.get("id") ?? "").trim(); const chave = (u.searchParams.get("chave") ?? "").replace(/\D/g, "");
+      let xml = "", nome = "";
+      if (/^[0-9a-f-]{36}$/i.test(id)) {
+        const { data: nf } = await admin().from("nfe_emissao").select("chave, xml_path, numero, serie").eq("id", id).maybeSingle();
+        if (!nf?.xml_path) return json({ erro: "nota sem XML autorizado" }, 404);
+        const { data: arq, error } = await admin().storage.from("fiscal-xml").download(nf.xml_path);
+        if (error || !arq) return json({ erro: "não li o XML" }, 500);
+        xml = await arq.text(); nome = String(nf.chave ?? `${nf.serie}-${nf.numero}`);
+      } else if (chave.length === 44) {
+        const { data: nf } = await admin().from("fiscal_nfe").select("chave, xml_path").eq("chave", chave).maybeSingle();
+        if (!nf?.xml_path) return json({ erro: "o XML desta nota ainda não foi importado do Tiny" }, 404);
+        xml = await xmlDoBucket(nf.xml_path); nome = chave;
+      } else return json({ erro: "informe o id ou a chave da nota" }, 400);
+      if (u.searchParams.get("tipo") === "danfe") {
+        const pdf = await gerarDanfe(xml);
+        return new Response(pdf as unknown as BodyInit, { headers: { ...CORS, "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="DANFE-${nome}.pdf"` } });
+      }
+      return new Response(xml, { headers: { ...CORS, "Content-Type": "application/xml", "Content-Disposition": `attachment; filename="${nome}.xml"` } });
+    } catch (e) { return json({ erro: String((e as Error).message ?? e).slice(0, 300) }, 500); }
+  }
+  if (modulo === "cadastro-xml") {
+    // Cadastro fiscal do produto SEM o Tiny: completa CEST, código de barras e código de barras da embalagem com o que saiu
+    // na última nota de venda do SKU (produtos_fiscal.fonte = 'nota', chave_origem). Lote pequeno; pode rodar por cron.
+    const db = admin(); const inicio = Date.now(); const max = Math.min(Number(u.searchParams.get("max") ?? 40) || 40, 120);
+    try {
+      const { data: fila, error } = await db.from("produtos_fiscal").select("sku, chave_origem, gtin").eq("fonte", "nota").is("bruto", null).not("chave_origem", "is", null).limit(max);
+      if (error) return json({ ok: false, erro: error.message }, 500);
+      const chaves = [...new Set(((fila ?? []) as any[]).map((f) => String(f.chave_origem)))];
+      const { data: notas } = chaves.length ? await db.from("fiscal_nfe").select("chave, xml_path").in("chave", chaves) : { data: [] };
+      const caminho = new Map(((notas ?? []) as any[]).map((n) => [String(n.chave), n.xml_path as string | null]));
+      const cache = new Map<string, string>(); let feitos = 0, semXml = 0;
+      for (const f of (fila ?? []) as any[]) {
+        if (Date.now() - inicio > 22_000) break;
+        const path = caminho.get(String(f.chave_origem));
+        const marca: Record<string, unknown> = { lido_em: new Date().toISOString(), chave: f.chave_origem };
+        const up: Record<string, unknown> = {};
+        if (!path) { semXml++; marca.sem_xml = true; }
+        else {
+          let xml = cache.get(path); if (!xml) { xml = await xmlDoBucket(path); cache.set(path, xml); }
+          const det = (xml.match(/<det [\s\S]*?<\/det>/g) ?? []).find((d) => tag(d, "cProd") === String(f.sku));
+          if (det) {
+            const ean = tag(det, "cEAN") ?? "", eanT = tag(det, "cEANTrib") ?? "", cest = tag(det, "CEST") ?? "";
+            if (/^\d{8,14}$/.test(ean) && !f.gtin) up.gtin = ean;
+            if (/^\d{8,14}$/.test(eanT) && eanT !== ean) up.gtin_embalagem = eanT;
+            if (/^\d{7}$/.test(cest)) up.cest = cest;
+            marca.achou = true;
+          } else marca.achou = false;
+        }
+        await db.from("produtos_fiscal").update({ ...up, bruto: marca }).eq("sku", f.sku);
+        feitos++;
+      }
+      const { count } = await db.from("produtos_fiscal").select("sku", { count: "exact", head: true }).eq("fonte", "nota").is("bruto", null);
+      return json({ ok: true, feitos, sem_xml: semXml, faltam: count ?? null });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 300) }, 500); }
+  }
+  if (modulo === "cadastro-tiny") {
+    // Traz do Tiny o cadastro fiscal de UM produto (NCM, origem, códigos de barras, unidade, pesos). Só leitura no Tiny.
+    // Para produto que nunca saiu em nota. Não passa por cima do que foi editado à mão no app, a menos que forcar=1.
+    const quem = await usuarioComModulo(req, "financeiro");
+    if (!quem.ok) return json({ erro: quem.erro }, quem.status);
+    try {
+      const sku = (u.searchParams.get("sku") ?? "").trim(); if (!sku) return json({ erro: "informe o sku" }, 400);
+      const db = admin();
+      const { data: p } = await db.from("produtos").select("sku, id_tiny, nome").eq("sku", sku).maybeSingle();
+      if (!p?.id_tiny) return json({ ok: false, erro: "produto sem cadastro no Tiny" }, 404);
+      const { data: atual } = await db.from("produtos_fiscal").select("fonte").eq("sku", sku).maybeSingle();
+      if (atual?.fonte === "manual" && u.searchParams.get("forcar") !== "1") return json({ ok: false, erro: "este produto foi editado à mão no app; para trocar pelos dados do Tiny, confirme" }, 409);
+      const g = await tinyGet("ottz", `/produtos/${p.id_tiny}`);
+      if (g.http !== 200 || !g.corpo) return json({ ok: false, erro: `o Tiny não devolveu o produto (${g.http})` }, 502);
+      const t = g.corpo;
+      const linha = { sku, id_tiny: p.id_tiny, conta: "ottz", nome: t.descricao ?? p.nome, ncm: String(t.ncm ?? ""), origem: String(t.origem ?? ""), gtin: String(t.gtin ?? ""),
+        gtin_embalagem: String(t.tributacao?.gtinEmbalagem ?? "") || null, unidade: String(t.unidade ?? ""), situacao: String(t.situacao ?? ""),
+        peso_liquido: Number(t.dimensoes?.pesoLiquido ?? 0) || null, peso_bruto: Number(t.dimensoes?.pesoBruto ?? 0) || null,
+        ipi_classe: String(t.tributacao?.classeIPI ?? "") || null, ipi_fixo: Number(t.tributacao?.valorIPIFixo ?? 0) || null,
+        fonte: "tiny", bruto: { lido_em: new Date().toISOString(), do_tiny: true }, atualizado_em: new Date().toISOString() };
+      const { error } = await db.from("produtos_fiscal").upsert(linha, { onConflict: "sku" });
+      if (error) return json({ ok: false, erro: error.message }, 500);
+      return json({ ok: true, produto: { sku, ncm: linha.ncm, origem: linha.origem, gtin: linha.gtin, unidade: linha.unidade } });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 300) }, 500); }
   }
   if (modulo === "teste-shopee") {
     // sonda só de leitura: o que a Shopee devolve de um pedido (para montar a nota sem o Tiny). Dados pessoais mascarados.
