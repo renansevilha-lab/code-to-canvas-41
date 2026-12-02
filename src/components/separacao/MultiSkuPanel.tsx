@@ -135,10 +135,18 @@ async function imprimirLoteShopee(loja: "ottz" | "svl", tag: string, printerId: 
   const resp = await fetch(url, { headers: HEADERS });
   const d = (await resp.json().catch(() => ({}))) as {
     erro?: string; etiquetas_enviadas?: number; etiquetas_prontas?: number; pedidos_no_lote?: number; ja_impressos_pulados?: number; aviso?: string | null;
+    ok?: boolean; mensagem?: string;
   };
   if (!resp.ok || d.erro) {
     toast.error(`Falha ao imprimir TAG ${tag} (${loja === "ottz" ? "Ottz" : "Bumi"})`, { description: d.erro ?? `HTTP ${resp.status}` });
     return { enviadas: 0, jaPulados: 0 };
+  }
+  if (d.ok === false) {
+    const jaPulados = d.ja_impressos_pulados ?? 0;
+    const titulo = `TAG ${tag} (${loja === "ottz" ? "Ottz" : "Bumi"}): nenhuma etiqueta impressa`;
+    if (jaPulados > 0) toast.info(titulo, { description: d.mensagem ?? "Todos já tinham sido impressos.", duration: 8000 });
+    else toast.warning(titulo, { description: d.mensagem ?? "O servidor não informou o motivo.", duration: 15000 });
+    return { enviadas: 0, jaPulados };
   }
   if ((d.etiquetas_prontas ?? 0) < (d.pedidos_no_lote ?? 0)) {
     toast.warning(`TAG ${tag}: ${d.etiquetas_enviadas ?? 0} de ${d.pedidos_no_lote} etiquetas`, {

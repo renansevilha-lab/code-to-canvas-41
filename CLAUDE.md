@@ -1305,6 +1305,15 @@ Linha que já tem TAG só imprime. "Aplicar TAG em massa" (tag-lote antigo) segu
 existindo na barra. Função separada da `tiny-separacao` (crítica; outras sessões
 mexem). **Fase 2 (a testar): embalar automaticamente os pedidos com impressão
 confirmada** — o gancho natural é o `confirmar-impressao` (job `done`).
+**Lote de no máximo 50 pedidos Shopee por loja (02/dez/2026, `separacao-imprimir` v2, deploy 11; fonte em
+`supabase/functions/separacao-imprimir/`):** o `imprimir` da `shopee-sync-ads` recusa TAG com mais de 50 pedidos da
+mesma loja ("a Shopee limita 50 por vez") e responde 200 com `ok:false` e 0 etiquetas — a tela mostrava "0 etiqueta(s)
+enviadas" como sucesso e o `aplicar` desfazia a TAG. A linha 15679 · SPX · 5un (155 pedidos: Ottz 102, Bumi 53) ficou
+travada das 07h06 às 08h49 (11 tentativas). Agora o `reservar` pega os 50 de prazo (`ship_by_date`) mais curto por loja
+Shopee; o resto fica na fila (`ficaram_para_proxima` na resposta) e o próximo clique faz a próxima TAG. ML sem limite.
+Bloco de 50 = job de ~830 kB na fila própria, impresso normal. Pendente: a tela tratar `ok:false` do `imprimir` como
+aviso com a `mensagem` (hoje vira toast de sucesso com 0). Lote pequeno que sai com 0 logo depois da venda = etiqueta
+ainda não gerada pela Shopee (o `pregerar` grava minutos depois); clicar de novo resolve.
 
 ## 5.5.0 Embalar sem esperar o Tiny (27/nov/2026, pedido do dono)
 

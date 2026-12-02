@@ -173,10 +173,13 @@ interface ImprimirResponse {
   pedidos_impressos?: string[];
   aviso: string | null;
   erro?: string;
+  /** false = o servidor não imprimiu nada (lote com mais de 50 da loja, etiqueta ainda não gerada, já impresso...) */
+  ok?: boolean;
+  mensagem?: string;
 }
 
 // ---- botão único (14/set): reservar TAG → imprimir → aplicar no Tiny ----
-interface ReservarTagResponse { tag: string; grupo: string; pedidos: number; pulados: number; order_sns: string[] }
+interface ReservarTagResponse { tag: string; grupo: string; pedidos: number; pulados: number; order_sns: string[]; ficaram_para_proxima?: number; limite_por_loja?: number }
 interface AplicarTagResponse {
   tag: string; pedidos_na_tag: number; impressos: number; ja_aplicados: number; aplicados: number;
   restantes: number; nao_impressos_liberados: number; finalizado: boolean; falhas: string[];
@@ -1434,6 +1437,15 @@ async function imprimirLoteApi(
     });
     return { enviadas: 0, jaPulados: 0, impressos: [] };
   }
+  // ok:false = nada saiu (ex.: mais de 50 pedidos da loja, etiqueta ainda não
+  // gerada pela Shopee, todos já impressos). Antes virava toast de sucesso com 0.
+  if (data.ok === false) {
+    const jaPulados = data.ja_impressos_pulados ?? 0;
+    const titulo = `Lote ${tag} · ${loja === "ottz" ? "Ottz" : "Bumi"}: nenhuma etiqueta impressa`;
+    if (jaPulados > 0) toast.info(titulo, { description: data.mensagem ?? "Todos já tinham sido impressos.", duration: 8000 });
+    else toast.warning(titulo, { description: data.mensagem ?? "O servidor não informou o motivo.", duration: 15000 });
+    return { enviadas: 0, jaPulados, impressos: [] };
+  }
   if ((data.etiquetas_prontas ?? 0) < (data.pedidos_no_lote ?? 0)) {
     toast.warning(
       `Lote ${tag}: ${data.etiquetas_enviadas} de ${data.pedidos_no_lote} etiquetas`,
@@ -2173,6 +2185,16 @@ function LotesDoDia({
         toast.error(`Erro ao imprimir (${loja === "ottz" ? "Ottz" : "Bumi"})`, {
           description: data.erro ?? `HTTP ${resp.status}`,
         });
+        continue;
+      }
+      if (data.ok === false) {
+        const titulo = `Lote ${lote.tag} · ${loja === "ottz" ? "Ottz" : "Bumi"}: nenhuma etiqueta impressa`;
+        if ((data.ja_impressos_pulados ?? 0) > 0) {
+          loteImpresso = true;
+          toast.info(titulo, { description: data.mensagem ?? "Todos já tinham sido impressos.", duration: 8000 });
+        } else {
+          toast.warning(titulo, { description: data.mensagem ?? "O servidor não informou o motivo.", duration: 15000 });
+        }
         continue;
       }
       if (data.etiquetas_prontas < data.pedidos_no_lote) {
@@ -3637,6 +3659,12 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           tag: r.tag, detalhe: { grupo: item.tag_sugerida, pedidos_tagueados: r.pedidos, via: "imprimir" },
         });
         if (r.pulados > 0) toast.info(`${r.pulados} pedido(s) já tinham TAG hoje e ficaram de fora`);
+        if ((r.ficaram_para_proxima ?? 0) > 0) {
+          toast.info(`${r.ficaram_para_proxima} pedido(s) ficaram para a próxima TAG`, {
+            description: `A Shopee imprime no máximo ${r.limite_por_loja ?? 50} pedidos por loja de cada vez. Clique em Imprimir de novo nesta linha depois desta TAG.`,
+            duration: 12000,
+          });
+        }
       } catch (e) {
         const err = e as Error & { status?: number };
         if (err.status === 409) toast.warning("Todos os pedidos desta linha já têm TAG hoje", { description: err.message });

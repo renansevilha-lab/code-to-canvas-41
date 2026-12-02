@@ -152,9 +152,16 @@ async function reimprimirShopee(loja: "ottz" | "svl", orderSn: string, printerId
   const resp = await fetch(url, { headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } });
   const data = (await resp.json().catch(() => ({}))) as {
     erro?: string; etiquetas_prontas?: number; pedidos_no_lote?: number; aviso?: string | null;
+    ok?: boolean; mensagem?: string;
   };
   if (!resp.ok || data.erro) {
     toast.error(`Falha ao imprimir ${orderSn}`, { description: data.erro ?? `HTTP ${resp.status}` });
+    return false;
+  }
+  if (data.ok === false) {
+    toast.warning(`${orderSn}: nenhuma etiqueta impressa`, {
+      description: data.mensagem ?? "O servidor não informou o motivo.", duration: 12000,
+    });
     return false;
   }
   if ((data.etiquetas_prontas ?? 0) < (data.pedidos_no_lote ?? 1)) {
