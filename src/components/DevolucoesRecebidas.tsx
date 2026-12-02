@@ -594,7 +594,7 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
       }
       void qc.invalidateQueries({ queryKey: ["devolucao-anexos"] });
       // Venda com nota do sistema: os itens conferidos como OK voltam ao estoque (depósito Geral do Tiny). Em segundo plano.
-      if (conferir) void entradaDeEstoque(idAlvo, pedido.order_sn);
+      if (conferir && pedido.order_sn) void entradaDeEstoque(idAlvo, pedido.order_sn);
       limpar(true);
       listaQ.refetch();
     } catch (e) {
