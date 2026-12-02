@@ -498,7 +498,9 @@ function AdsPage() {
         </section>
       </>)}
 
-      {aberta && <Lateral l={aberta} foto={fotoDe(aberta, fotosQ.data)} onFechar={() => set({ c: undefined })} onAplicar={(mud) => setPend({ linha: aberta, mud })}
+      {/* 01/dez: na Shopee o clique abre direto a análise do anúncio (que já ajusta meta e orçamento); ML e Amazon seguem no painel lateral */}
+      {aberta && aberta.mkt === "shopee" && <AnaliseAnuncioAds key={aberta.chave} shopId={aberta.shopId} campaignId={aberta.campaignId} nome={aberta.nome} periodo={range} onFechar={() => set({ c: undefined })} />}
+      {aberta && aberta.mkt !== "shopee" && <Lateral l={aberta} foto={fotoDe(aberta, fotosQ.data)} onFechar={() => set({ c: undefined })} onAplicar={(mud) => setPend({ linha: aberta, mud })}
         onChave={() => pedirChave(aberta)} onAnalise={() => setAnalise(aberta)} />}
 
       <Dialog open={!!pend} onOpenChange={(o) => { if (!o) setPend(null); }}>
