@@ -772,13 +772,15 @@ Deno.serve(async (req) => {
       const det = await shopeeGet(c, "/api/v2/order/get_order_detail", { order_sn_list: pedido,
         response_optional_fields: "buyer_user_id,buyer_username,estimated_shipping_fee,recipient_address,actual_shipping_fee,goods_to_declare,note,note_update_time,item_list,pay_time,dropshipper,dropshipper_phone,split_up,buyer_cancel_reason,cancel_by,cancel_reason,actual_shipping_fee_confirmed,buyer_cpf_id,fulfillment_flag,pickup_done_time,package_list,shipping_carrier,payment_method,total_amount,invoice_data,order_chargeable_weight_gram,return_request_due_date,edt" });
       const esc = await shopeeGet(c, "/api/v2/payment/get_escrow_detail", { order_sn: pedido });
+      const inv = await shopeePost(c, "/api/v2/order/get_buyer_invoice_info", { queries: [{ order_sn: pedido }] });
+      const doc = await shopeeGet(c, "/api/v2/logistics/get_shipping_document_data_info", { order_sn: pedido }).catch((e) => ({ erro: String(e) }));
       const tapa = (v: any, k = ""): any => {
         if (Array.isArray(v)) return v.map((x) => tapa(x, k));
         if (v && typeof v === "object") { const o: any = {}; for (const kk of Object.keys(v)) o[kk] = tapa(v[kk], kk); return o; }
-        if (/^(name|phone|full_address|buyer_cpf_id|buyer_username|town|district|zipcode|buyer_user_id|dropshipper|dropshipper_phone|tax_id|address)$/i.test(k) && v !== null && v !== "") return `***(${String(v).length}${/cpf|zipcode/i.test(k) ? `, só dígitos: ${/^\d+$/.test(String(v))}` : ""})`;
+        if (/^(name|phone|full_address|buyer_cpf_id|buyer_username|town|district|zipcode|buyer_user_id|dropshipper|dropshipper_phone|tax_id|address|email|phone_number|company_name|cpf|cnpj|street|number|complement|neighborhood|neighbourhood|zip|zip_code|postal_code|recipient_name|first_name|last_name|full_name|state_registration|tax_code|address_detail|detail_address)$/i.test(k) && v !== null && v !== "") return `***(${String(v).length}${/cpf|zipcode/i.test(k) ? `, só dígitos: ${/^\d+$/.test(String(v))}` : ""})`;
         return v;
       };
-      return json({ pedido: tapa(det?.response?.order_list?.[0] ?? det), erro: det?.error ?? null, escrow: tapa(esc?.response ?? esc) });
+      return json({ pedido: tapa(det?.response?.order_list?.[0] ?? det), erro: det?.error ?? null, escrow: tapa(esc?.response ?? esc), invoice_info: tapa(inv), doc_info: tapa(doc) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
   if (modulo === "teste-xml") {
