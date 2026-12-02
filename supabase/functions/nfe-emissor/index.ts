@@ -483,9 +483,15 @@ const MOTIVOS_DEV = ["cancelado", "falha_entrega", "extravio", "reembolso_produt
 type RespDev = { status: number; body: Record<string, unknown> };
 type Recorte = { sku: string; qtd: number }[];
 async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number; recorte?: Recorte | null }): Promise<DadosNfe> {
-  const { data: arq, error } = await admin().storage.from("fiscal-xml").download(venda.xml_path);
-  if (error || !arq) throw new Error("não li o XML da nota de venda: " + (error?.message ?? ""));
-  const x = lerXml(await arq.text());
+  let xmlVenda: string;
+  if (String(venda.xml_path).endsWith(".gz")) xmlVenda = await xmlDoBucket(venda.xml_path);
+  else {
+    const { data: arq, error } = await admin().storage.from("fiscal-xml").download(venda.xml_path);
+    if (error || !arq) throw new Error("não li o XML da nota de venda: " + (error?.message ?? ""));
+    xmlVenda = await arq.text();
+  }
+  const x = lerXml(xmlVenda);
+  const simples = Number(eFull.crt) === 1;
   const v = dadosDeXml((x.nfeProc?.NFe ?? x.NFe).infNFe, o.serie, o.numero);
   const cfg = eFull.config ?? {};
   const mesmaUF = v.dest.ender.UF === eFull.uf;
@@ -504,7 +510,11 @@ async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 
         if (resta <= 0) break;
         const usa = Math.min(resta, b.i.qCom); if (usa <= 0) continue;
         const fr = usa / b.i.qCom;
-        out.push({ nItem: b.nItem, i: { ...b.i, qCom: usa, vProd: r2(usa * b.i.vUnCom), vDesc: r2((b.i.vDesc ?? 0) * fr), vFrete: r2((b.i.vFrete ?? 0) * fr), vOutro: r2((b.i.vOutro ?? 0) * fr) } });
+        const p = (n: number | undefined) => r2((n ?? 0) * fr);
+        out.push({ nItem: b.nItem, i: { ...b.i, qCom: usa, vProd: r2(usa * b.i.vUnCom), vDesc: p(b.i.vDesc), vFrete: p(b.i.vFrete), vOutro: p(b.i.vOutro),
+          vBC: p(b.i.vBC), vICMS: p(b.i.vICMS), vPIS: p(b.i.vPIS), vCOFINS: p(b.i.vCOFINS), vBCPisCofins: p(b.i.vBCPisCofins),
+          difal: b.i.difal ? { ...b.i.difal, vBC: p(b.i.difal.vBC), vFCP: p(b.i.difal.vFCP), vDifal: p(b.i.difal.vDifal) } : null,
+          ibscbs: b.i.ibscbs ? { ...b.i.ibscbs, vBC: p(b.i.ibscbs.vBC), vIBSUF: p(b.i.ibscbs.vIBSUF), vIBSMun: p(b.i.ibscbs.vIBSMun), vIBS: p(b.i.ibscbs.vIBS), vCBS: p(b.i.ibscbs.vCBS) } : null } });
         resta -= usa;
       }
       if (resta > 0) falta.push(`${sku} (reembolsado ${q}, na nota ${q - resta})`);
@@ -515,9 +525,16 @@ async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 
   const itens: ItemNfe[] = base.map(({ i, nItem }) => ({
     cProd: i.cProd, cEAN: i.cEAN, cEANTrib: i.cEANTrib, xProd: i.xProd, NCM: i.NCM, CEST: i.CEST, CFOP: mesmaUF ? op.cfop_interno : op.cfop_interestadual,
     uCom: i.uCom, qCom: i.qCom, vUnCom: i.vUnCom, vProd: i.vProd, vFrete: i.vFrete, vDesc: i.vDesc, vOutro: i.vOutro, orig: i.orig, cstICMS: i.cstICMS,
-    cstPIS: op.cst_pis, pPIS: 0, vPIS: 0, cstCOFINS: op.cst_cofins, pCOFINS: 0, vCOFINS: 0, vBCPisCofins: r2(i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0)),
-    ipi: cfg.ipi ? { cEnq: String(cfg.ipi.cenq ?? "999"), CST: "49", vBC: 0, pIPI: 0, vIPI: 0 } : null, // entrada: IPI 49 (outras entradas), como o Tiny
-    ref: { chave: venda.chave, nItem }, difal: null, ibscbs: null,
+    ...(simples
+      ? { cstPIS: op.cst_pis, pPIS: 0, vPIS: 0, cstCOFINS: op.cst_cofins, pCOFINS: 0, vCOFINS: 0, vBCPisCofins: r2(i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0)),
+          ipi: cfg.ipi ? { cEnq: String(cfg.ipi.cenq ?? "999"), CST: "49", vBC: 0, pIPI: 0, vIPI: 0 } : null, // entrada: IPI 49 (outras entradas), como o Tiny
+          difal: null, ibscbs: null }
+      // Lucro Real: ICMS, diferencial, fundo de pobreza, IBS/CBS e a base/alíquota/valor de PIS e COFINS iguais aos da venda;
+      // muda só o CST de PIS/COFINS (50, com crédito) e a base do IPI (0). Benefício fiscal (cBenef) acompanha o ICMS.
+      : { vBC: i.vBC, pICMS: i.pICMS, vICMS: i.vICMS, cBenef: i.cBenef,
+          cstPIS: op.cst_pis, pPIS: i.pPIS, vPIS: i.vPIS, cstCOFINS: op.cst_cofins, pCOFINS: i.pCOFINS, vCOFINS: i.vCOFINS, vBCPisCofins: i.vBCPisCofins,
+          ipi: i.ipi ? { cEnq: i.ipi.cEnq, CST: i.ipi.CST, vBC: 0, pIPI: 0, vIPI: 0 } : null, difal: i.difal ?? null, ibscbs: i.ibscbs ?? null }),
+    ref: { chave: venda.chave, nItem },
   }));
   return {
     ...v, ambiente: o.ambiente, natOp: op.natureza, serie: o.serie, numero: o.numero, tpNF: 0, idDest: mesmaUF ? 1 : 2, finNFe: 4, indFinal: 1,
@@ -568,11 +585,18 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   qv = o.chaveVenda ? qv.eq("chave", o.chaveVenda) : qv.eq("pedido_ref", String(o.pedido ?? ""));
   const { data: vendas, error: eV } = await qv.limit(2);
   if (eV) return { status: 500, body: { ok: false, codigo: "erro", erro: "não li a nota de venda: " + eV.message } };
-  const venda = (vendas ?? []).find((n: any) => n.estado === "autorizada") as any;
+  let venda = (vendas ?? []).find((n: any) => n.estado === "autorizada") as any;
+  if (!venda && o.teste && o.chaveVenda) {
+    // ENSAIO: devolução de uma nota de venda do TINY guardada no espelho (para comparar com a devolução que o Tiny emitiu)
+    const { data: fn } = await db.from("fiscal_nfe").select("chave, numero, serie, emit_doc, xml_path").eq("chave", o.chaveVenda).maybeSingle();
+    if (fn?.xml_path) {
+      const { data: eT } = await db.from("nfe_emitente").select("id").eq("cnpj", fn.emit_doc).maybeSingle();
+      if (eT) venda = { id: null, emitente_id: eT.id, chave: fn.chave, numero: Number(fn.numero), serie: Number(fn.serie), pedido_ref: "ensaio", canal: "ensaio", xml_path: fn.xml_path, dados: {} };
+    }
+  }
   if (!venda || !venda.xml_path) return { status: 404, body: { ok: false, codigo: "sem_nota_do_sistema", erro: "não há nota de venda autorizada pelo sistema para este pedido" } };
   const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", venda.emitente_id).single();
   const em = await emitenteDe({ apelido: eFull.apelido });
-  if (Number(eFull.crt) !== 1) return { status: 400, body: { ok: false, codigo: "regime_nao_suportado", erro: `a devolução pelo sistema só está pronta para empresa do Simples (emitente ${eFull.apelido} é CRT ${eFull.crt})` } };
   const { data: op } = await db.from("nfe_regra_operacao").select("*").eq("emitente_id", em.id).eq("operacao", "devolucao").maybeSingle();
   if (!op) return { status: 400, body: { ok: false, codigo: "erro", erro: "a empresa não tem a regra da devolução cadastrada" } };
   const resumoDe = (d: DadosNfe, chave: string, vNF: number) => ({ emitente: eFull.apelido, pedido: venda.pedido_ref, motivo: o.motivo, venda: { numero: venda.numero, serie: venda.serie, chave: venda.chave },
