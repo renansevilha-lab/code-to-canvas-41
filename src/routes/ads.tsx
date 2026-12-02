@@ -498,9 +498,15 @@ function AdsPage() {
         </section>
       </>)}
 
-      {/* 01/dez: na Shopee o clique abre direto a análise do anúncio (que já ajusta meta e orçamento); ML e Amazon seguem no painel lateral */}
+      {/* 01/dez: na Shopee e no Mercado Livre o clique abre direto a análise (a da Shopee já ajusta meta e orçamento; o ML só
+          muda no painel dele, por isso o atalho no topo); a Amazon segue no painel lateral */}
       {aberta && aberta.mkt === "shopee" && <AnaliseAnuncioAds key={aberta.chave} shopId={aberta.shopId} campaignId={aberta.campaignId} nome={aberta.nome} periodo={range} onFechar={() => set({ c: undefined })} />}
-      {aberta && aberta.mkt !== "shopee" && <Lateral l={aberta} foto={fotoDe(aberta, fotosQ.data)} onFechar={() => set({ c: undefined })} onAplicar={(mud) => setPend({ linha: aberta, mud })}
+      {aberta && aberta.mkt === "ml" && <AnaliseAnuncioAds key={aberta.chave} campaignId={aberta.campaignId} nome={aberta.nome} ml={{}} periodo={range} onFechar={() => set({ c: undefined })}
+        topo={<div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
+          <span>O Mercado Livre não aceita alteração pelo sistema: meta, orçamento e pausa mudam no painel dele.</span>
+          <a className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90" href={urlCampanhaML(aberta.campaignId)} target="_blank" rel="noreferrer">Abrir no Mercado Ads <ExternalLink className="h-3.5 w-3.5" /></a>
+        </div>} />}
+      {aberta && aberta.mkt === "amazon" && <Lateral l={aberta} foto={fotoDe(aberta, fotosQ.data)} onFechar={() => set({ c: undefined })} onAplicar={(mud) => setPend({ linha: aberta, mud })}
         onChave={() => pedirChave(aberta)} onAnalise={() => setAnalise(aberta)} />}
 
       <Dialog open={!!pend} onOpenChange={(o) => { if (!o) setPend(null); }}>
