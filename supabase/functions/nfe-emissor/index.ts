@@ -371,6 +371,18 @@ Deno.serve(async (req) => {
     const r = await tinyGet(u.searchParams.get("conta") === "svl" ? "svl" : "ottz", caminho);
     return json({ http: r.http, corpo: mascarar(r.corpo) });
   }
+  if (modulo === "teste-xml") {
+    // leitura de uma nota do espelho fiscal (para copiar a estrutura): destinatário e entrega mascarados
+    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    try {
+      const chave = (u.searchParams.get("chave") ?? "").replace(/\D/g, "");
+      if (chave.length !== 44) return json({ erro: "informe a chave (44 dígitos)" }, 400);
+      const x = await xmlDoBucket(`nfe/20${chave.slice(2, 4)}-${chave.slice(4, 6)}/${chave}.xml.gz`);
+      const f = folhas((lerXml(x).nfeProc?.NFe ?? lerXml(x).NFe).infNFe);
+      for (const k of Object.keys(f)) if (/^(dest|entrega)\//.test(k) && !/(UF|indIEDest|cMun|xMun)$/.test(k)) f[k] = f[k].map((v) => "***" + v.length);
+      return json({ ok: true, folhas: f });
+    } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
+  }
   if (modulo === "teste-pedido") {
     // monta a nota a partir do PEDIDO do Tiny (o que o emissor vai fazer em produção) e compara com a nota que o Tiny emitiu
     if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);

@@ -70,11 +70,14 @@ const ender = (nome: string, e: DadosNfe["emit"]["ender"]) => g(nome,
 function icms(i: ItemNfe) {
   if (i.cstICMS === "00") return g("ICMS", g("ICMS00", t("orig", i.orig) + t("CST", "00") + t("modBC", "3") + t("vBC", n2(i.vBC)) + t("pICMS", n4(i.pICMS)) + t("vICMS", n2(i.vICMS))));
   if (["40", "41", "50"].includes(i.cstICMS)) return g("ICMS", g("ICMS40", t("orig", i.orig) + t("CST", i.cstICMS)));
+  // Simples Nacional (CRT 1): CSOSN de 3 dígitos, sem crédito e sem destaque — grupo ICMSSN102 (102, 103, 300, 400)
+  if (["102", "103", "300", "400"].includes(i.cstICMS)) return g("ICMS", g("ICMSSN102", t("orig", i.orig) + t("CSOSN", i.cstICMS)));
   throw new Error(`CST de ICMS ${i.cstICMS} ainda não é montado pelo emissor`);
 }
 function pisCofins(nome: "PIS" | "COFINS", cst: string, vBC: number, p: number, v: number) {
   const corpo = t("CST", cst) + t("vBC", n2(vBC)) + t(nome === "PIS" ? "pPIS" : "pCOFINS", n4(p)) + t(nome === "PIS" ? "vPIS" : "vCOFINS", n2(v));
   if (cst === "01" || cst === "02") return g(nome, g(`${nome}Aliq`, corpo));
+  if (["04", "05", "06", "07", "08", "09"].includes(cst)) return g(nome, g(`${nome}NT`, t("CST", cst)));
   if (Number(cst) >= 49) return g(nome, g(`${nome}Outr`, corpo));
   throw new Error(`CST de ${nome} ${cst} ainda não é montado pelo emissor`);
 }
