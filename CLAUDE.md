@@ -4092,7 +4092,10 @@ dele: **opção B** (no Tiny, as opções ficam ligadas a um PRODUTO PAI com var
 ## 5.11.11.13 Fotos sem IA: subir à mão e trazer de anúncio no ar (18/out/2026)
 
 Pedido do dono: subir fotos manualmente para o anúncio (e elas servirem a outros produtos) e ver as
-fotos que já estão nos anúncios publicados. Decisão dele: as duas entram **para revisar**.
+fotos que já estão nos anúncios publicados. Decisão dele: as duas entram **para revisar**. **Mudou em 02/dez/2026 (pedido do dono):
+foto subida, trazida de anúncio no ar ou escolhida em "Usar fotos de outro anúncio" / "Levar para os kits" já entra APROVADA**
+(`ia-aproveitar` v3, publicada por commit fixo como a `shopee-chat`; a caixa "as fotos escolhidas já entram aprovadas" desliga).
+As que já estavam "para revisar" antes disso continuam assim ("Aprovar todas").
 - **Tela:** bloco "Fotos prontas, sem IA" na aba Fotos de `/ia/gerar` (`FotosNovas.tsx`, entre "Usar
   fotos de outro anúncio" e a geração). (1) Subir: arrastar ou escolher (JPG/PNG/WEBP, até 20; acima de
   3 MB reduz a 2.000 px por `prepararImagem`); o app grava em `ia-anuncios/manual/{sku}/{uuid}.ext` e
@@ -5078,7 +5081,7 @@ O sistema vai montar, assinar e transmitir a NF-e direto à SEFAZ, sem o Tiny e 
 | `producao-tiny` | v3 (28/out: + saída do componente da mistura, tofu 16080 no 16640) · v2 | Produção × Tiny: a entrada do produto acabado no depósito Geral ao encerrar o lote (matéria-prima fica no app), com prévia e registro em `producao_tiny_lanc`. JWT de usuário + `galpao` — ver §5.5.2 |
 | `ml-preco` | v1 | Preço cheio do anúncio no Mercado Livre (conta Ottz): `previa` (margem com a comissão e o frete de cada preço) e `aplicar` (com confirmação). JWT de usuário + módulo `ads` — ver §5.9.1 |
 | `ml-fiscal` | v1 | Dados fiscais do produto no Mercado Livre (NCM, origem, CEST por SKU): `previa` (só lê ML e Tiny) e `aplicar` (PUT/POST `/items/fiscal_information`, com confirmação). JWT de usuário + módulo `ia` — ver §5.11.13.3 |
-| `ia-aproveitar` | v2 (18/out: `subir`, `no-ar`, `copiar-no-ar` — fotos à mão e de anúncio no ar, §5.11.11.13) | Aproveita texto e fotos já gerados, sem chamar IA: o mesmo produto em outro canal e a família de kit. `fontes`, `destinos`, `aplicar`, `aplicar-lote`. Só banco e Storage da gestão. JWT de usuário + módulo `ia` — ver §5.11.6 |
+| `ia-aproveitar` | v3 (02/dez: foto escolhida/subida/trazida entra aprovada; publicada por commit fixo) · v2 (18/out: `subir`, `no-ar`, `copiar-no-ar` — fotos à mão e de anúncio no ar, §5.11.11.13) | Aproveita texto e fotos já gerados, sem chamar IA: o mesmo produto em outro canal e a família de kit. `fontes`, `destinos`, `aplicar`, `aplicar-lote`. Só banco e Storage da gestão. JWT de usuário + módulo `ia` — ver §5.11.6 |
 | `shopee-flashsale-probe` | v21 (= `shopee-ads-gestao` v5: + `palavras` / `palavras-sku`, sugestão de palavras com volume, §5.11.13); v19 (v4: + `historico-desempenho`) | Shopee Ads: meta de ROAS, orçamento, impulsionados e saldo ao vivo (`config`), alteração de meta/orçamento (`editar`, com login) e captura do histórico de configuração (`capturar`, crons 164/165) — ver §5.9.4.4 |
 | `amazon-lwa-debug` | v23 (= `amazon-anuncio-sonda` v7; 30/out: `teste=inbound-cancelar` cancelou o plano FBA travado wfa487734b, rota só dele até 31/out 03:00 UTC) · v22 (= sonda v6; 27/out: `teste=medidas-aplicar` corrigiu as medidas da embalagem dos kits Tofu 16 kg 15180/15181 na ACZ para 50×40×30 cm, 16 kg — o 15181 estava com 40×20×15 e o plano FBA foi recusado com FBA_INB_0050; rota expira 28/out 03:00 UTC) · v20 (= sonda v4) | Sonda da Amazon (só leitura + VALIDATION_PREVIEW): anúncio por SKU, busca, ensaio de criar, v3 pesquisa pelo ASIN + ensaio de variação, v4 dados fiscais (`teste=fiscal`) — ver §5.11.12, §5.11.12.1 e §5.11.12.3 |
 | `amazon-variacoes` | v2 (deploy 5; 22/out: `fiscal-previa`/`fiscal-aplicar` = só os dados fiscais de anúncio que já existe, §5.11.12.4) · v1 (deploy 3) | Família de variações na Amazon: `ler` (ASIN/SKU → família + kits do Tiny), `previa` (validador), `aplicar` (pôr anúncio solto na família, criar tamanho novo, criar pai). JWT de usuário + módulo `ia` — ver §5.11.12.1 |
