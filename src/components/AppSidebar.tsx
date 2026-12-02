@@ -253,7 +253,7 @@ export function AbasDaTela() {
   );
 }
 
-function lerLocal<T>(chave: string, padrao: T): T {
+export function lerLocal<T>(chave: string, padrao: T): T {
   try {
     const v = JSON.parse(localStorage.getItem(chave) ?? "null");
     return v ?? padrao;
@@ -261,7 +261,7 @@ function lerLocal<T>(chave: string, padrao: T): T {
     return padrao;
   }
 }
-function gravarLocal(chave: string, valor: unknown) {
+export function gravarLocal(chave: string, valor: unknown) {
   try {
     localStorage.setItem(chave, JSON.stringify(valor));
   } catch {
@@ -269,11 +269,34 @@ function gravarLocal(chave: string, valor: unknown) {
   }
 }
 
+/** Contagem de anomalias de severidade alta (selo no item Anomalias), relida a cada 5 min. */
+export function useAnomaliasAltas() {
+  const [anomaliasCount, setAnomaliasCount] = useState(0);
+  useEffect(() => {
+    let cancel = false;
+    const buscar = async () => {
+      try {
+        const { count } = await supabaseExternal
+          .from("view_anomalias")
+          .select("*", { count: "exact", head: true })
+          .eq("severidade", "alta");
+        if (!cancel && typeof count === "number") setAnomaliasCount(count);
+      } catch {
+        /* silencioso */
+      }
+    };
+    void buscar();
+    const interval = setInterval(() => void buscar(), 5 * 60 * 1000);
+    return () => { cancel = true; clearInterval(interval); };
+  }, []);
+  return anomaliasCount;
+}
+
 const TODOS = "__todos";
-const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+export const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 // Cores da barra do topo: escura nos dois temas (como o Tiny), as cores dos grupos aparecem nela.
-const TB = { bg: "#151A21", txt: "#D5DBE4", txt2: "#9AA3B2", hv: "#262C36", on: "#2F3642" };
+export const TB = { bg: "#151A21", txt: "#D5DBE4", txt2: "#9AA3B2", hv: "#262C36", on: "#2F3642" };
 
 type Achado = { item: NavItem; aba: NavAba | null; grupo: NavGroup };
 
@@ -353,24 +376,7 @@ export function MenuTopo({ direita }: { direita?: ReactNode }) {
     return () => { document.removeEventListener("mousedown", clique); document.removeEventListener("keydown", tecla); };
   }, []);
 
-  const [anomaliasCount, setAnomaliasCount] = useState(0);
-  useEffect(() => {
-    let cancel = false;
-    const buscar = async () => {
-      try {
-        const { count } = await supabaseExternal
-          .from("view_anomalias")
-          .select("*", { count: "exact", head: true })
-          .eq("severidade", "alta");
-        if (!cancel && typeof count === "number") setAnomaliasCount(count);
-      } catch {
-        /* silencioso */
-      }
-    };
-    void buscar();
-    const interval = setInterval(() => void buscar(), 5 * 60 * 1000);
-    return () => { cancel = true; clearInterval(interval); };
-  }, []);
+  const anomaliasCount = useAnomaliasAltas();
 
   const grupos = aplicarOrdem(ordem)
     .map((g) => ({ ...g, items: g.items.filter((it) => temAcesso(it.modulo)) }))

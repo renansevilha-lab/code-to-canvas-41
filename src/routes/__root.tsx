@@ -3,11 +3,19 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 
 
-import { LogOut, Moon, PanelLeft, PanelTop, Sun } from "lucide-react";
+import { Check, LayoutPanelLeft, LogOut, Moon, PanelLeft, PanelTop, PanelsTopLeft, Sun } from "lucide-react";
 import { SCRIPT_TEMA, useTema } from "@/lib/tema";
 import appCss from "../styles.css?url";
 import { AbasDaTela, MenuTopo, crumbDaRota } from "@/components/AppSidebar";
 import { MenuLateral } from "@/components/MenuLateral";
+import { MenuTrilho } from "@/components/MenuTrilho";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthGate } from "@/components/AuthGate";
 import { AvisoSiteAntigo } from "@/components/AvisoSiteAntigo";
@@ -173,6 +181,39 @@ function BotaoTema() {
   );
 }
 
+type EstiloMenu = "topo" | "trilho" | "lateral";
+const ESTILOS: Array<{ id: EstiloMenu; nome: string; desc: string; Icone: typeof PanelTop }> = [
+  { id: "topo", nome: "Menu no topo", desc: "Módulos na barra de cima", Icone: PanelTop },
+  { id: "trilho", nome: "Trilho com painel", desc: "Ícones à esquerda, telas no painel", Icone: LayoutPanelLeft },
+  { id: "lateral", nome: "Menu lateral antigo", desc: "A lista de antes", Icone: PanelLeft },
+];
+
+// Escolha do menu (02/dez/2026, pedido do dono): topo (padrão), trilho com painel ou o lateral antigo.
+function EscolhaMenu({ estilo, onTrocar }: { estilo: EstiloMenu; onTrocar: (e: EstiloMenu) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" title="Escolher o menu" aria-label="Escolher o menu" className="shrink-0 h-9 w-9">
+          <PanelsTopLeft className="h-[18px] w-[18px]" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuLabel>Como você quer o menu</DropdownMenuLabel>
+        {ESTILOS.map(({ id, nome, desc, Icone }) => (
+          <DropdownMenuItem key={id} onSelect={() => onTrocar(id)} className="gap-2.5 py-2">
+            <Icone className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13.5px] font-medium">{nome}</span>
+              <span className="block text-[11.5px] text-muted-foreground">{desc}</span>
+            </span>
+            {estilo === id && <Check className="h-4 w-4 shrink-0 text-primary" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function AppShell() {
   const { user, signOut } = useAuth();
   // Sessão do Supabase se renova sozinha: sem isto ninguém nunca é desconectado.
@@ -186,18 +227,19 @@ function AppShell() {
   }, [titulo]);
   const email = user?.email ?? "";
 
-  // Menu em barra no topo (02/dez/2026, decisão do dono) — ver MenuTopo. O menu lateral de
-  // antes fica como opção de cada pessoa ("menu.estilo" = "lateral", neste navegador).
-  // Lido depois de montar para não divergir do SSR.
-  const [estilo, setEstilo] = useState<"topo" | "lateral">("topo");
+  // Menu em barra no topo (02/dez/2026, decisão do dono) — ver MenuTopo. O trilho com painel
+  // (MenuTrilho) e o menu lateral de antes ficam como opção de cada pessoa ("menu.estilo" =
+  // "trilho" | "lateral", neste navegador). Lido depois de montar para não divergir do SSR.
+  const [estilo, setEstilo] = useState<EstiloMenu>("topo");
   const [navAberto, setNavAberto] = useState(true);
   useEffect(() => {
     try {
-      setEstilo(localStorage.getItem("menu.estilo") === "lateral" ? "lateral" : "topo");
+      const e = localStorage.getItem("menu.estilo");
+      setEstilo(e === "lateral" || e === "trilho" ? e : "topo");
       setNavAberto(localStorage.getItem("nav.aberto") !== "0");
     } catch { /* noop */ }
   }, []);
-  function trocarEstilo(novo: "topo" | "lateral") {
+  function trocarEstilo(novo: EstiloMenu) {
     setEstilo(novo);
     try { localStorage.setItem("menu.estilo", novo); } catch { /* noop */ }
   }
@@ -208,11 +250,11 @@ function AppShell() {
       return nv;
     });
   }
-  // no menu lateral, o cabeçalho é que publica a altura em --topo (o MenuTopo faz isso sozinho)
+  // no trilho e no menu lateral, o cabeçalho é que publica a altura em --topo (o MenuTopo faz isso sozinho)
   const cabecalhoRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = cabecalhoRef.current;
-    if (estilo !== "lateral" || !el) return;
+    if (estilo === "topo" || !el) return;
     const pub = () => document.documentElement.style.setProperty("--topo", `${Math.round(el.getBoundingClientRect().height)}px`);
     pub();
     const ro = new ResizeObserver(pub);
@@ -261,9 +303,31 @@ function AppShell() {
               </div>
               <h1 className="text-[21px] font-semibold tracking-tight text-foreground leading-none">{titulo}</h1>
             </div>
-            <Button variant="ghost" size="icon" onClick={() => trocarEstilo("topo")} title="Usar o menu no topo" aria-label="Usar o menu no topo" className="shrink-0 h-9 w-9">
-              <PanelTop className="h-[18px] w-[18px]" />
-            </Button>
+            <EscolhaMenu estilo={estilo} onTrocar={trocarEstilo} />
+            <BotaoTema />
+            {botaoSair}
+          </header>
+          {conteudo}
+        </div>
+      </div>
+    );
+  }
+
+  if (estilo === "trilho") {
+    return (
+      <div className="min-h-screen flex w-full bg-background">
+        <MenuTrilho />
+        <div className="flex-1 flex flex-col min-w-0">
+          <header ref={cabecalhoRef} className="sticky top-0 z-30 flex items-center gap-3 border-b border-border px-4 md:px-8 py-3.5 bg-background/85 backdrop-blur">
+            <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+              <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground font-medium">
+                <span className="truncate">{grupo}</span>
+                <span className="opacity-50">/</span>
+                <span className="truncate text-foreground">{titulo}</span>
+              </div>
+              <h1 className="truncate text-[21px] font-semibold tracking-tight text-foreground leading-none">{titulo}</h1>
+            </div>
+            <EscolhaMenu estilo={estilo} onTrocar={trocarEstilo} />
             <BotaoTema />
             {botaoSair}
           </header>
@@ -278,9 +342,7 @@ function AppShell() {
       <MenuTopo
         direita={
           <>
-            <Button variant="ghost" size="icon" onClick={() => trocarEstilo("lateral")} title="Usar o menu lateral (o de antes)" aria-label="Usar o menu lateral" className="shrink-0 h-9 w-9">
-              <PanelLeft className="h-[18px] w-[18px]" />
-            </Button>
+            <EscolhaMenu estilo={estilo} onTrocar={trocarEstilo} />
             <BotaoTema />
             {botaoSair}
           </>
