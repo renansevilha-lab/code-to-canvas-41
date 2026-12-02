@@ -1,12 +1,13 @@
 import { Outlet, Link, createRootRoute, HeadContent, Scripts, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 
 
-import { LogOut, Moon, Sun } from "lucide-react";
+import { LogOut, Moon, PanelLeft, PanelTop, Sun } from "lucide-react";
 import { SCRIPT_TEMA, useTema } from "@/lib/tema";
 import appCss from "../styles.css?url";
 import { AbasDaTela, MenuTopo, crumbDaRota } from "@/components/AppSidebar";
+import { MenuLateral } from "@/components/MenuLateral";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthGate } from "@/components/AuthGate";
 import { AvisoSiteAntigo } from "@/components/AvisoSiteAntigo";
@@ -178,38 +179,114 @@ function AppShell() {
   // Só age fora do expediente (18h–7h) para não derrubar a bancada no meio do dia.
   useLogoutInatividade(signOut);
   const pathname = useRouterState({ select: (r) => r.location.pathname });
-  const { titulo } = crumbDaRota(pathname);
+  const { grupo, titulo } = crumbDaRota(pathname);
   // Título da aba = tela atual (várias abas do sistema abertas ficam distinguíveis).
   useEffect(() => {
     document.title = titulo ? `${titulo} · Ottz Commerce` : "Ottz Commerce";
   }, [titulo]);
   const email = user?.email ?? "";
-  // Menu em barra no topo (02/dez/2026, decisão do dono) — ver MenuTopo.
+
+  // Menu em barra no topo (02/dez/2026, decisão do dono) — ver MenuTopo. O menu lateral de
+  // antes fica como opção de cada pessoa ("menu.estilo" = "lateral", neste navegador).
+  // Lido depois de montar para não divergir do SSR.
+  const [estilo, setEstilo] = useState<"topo" | "lateral">("topo");
+  const [navAberto, setNavAberto] = useState(true);
+  useEffect(() => {
+    try {
+      setEstilo(localStorage.getItem("menu.estilo") === "lateral" ? "lateral" : "topo");
+      setNavAberto(localStorage.getItem("nav.aberto") !== "0");
+    } catch { /* noop */ }
+  }, []);
+  function trocarEstilo(novo: "topo" | "lateral") {
+    setEstilo(novo);
+    try { localStorage.setItem("menu.estilo", novo); } catch { /* noop */ }
+  }
+  function toggleNav() {
+    setNavAberto((v) => {
+      const nv = !v;
+      try { localStorage.setItem("nav.aberto", nv ? "1" : "0"); } catch { /* noop */ }
+      return nv;
+    });
+  }
+  // no menu lateral, o cabeçalho é que publica a altura em --topo (o MenuTopo faz isso sozinho)
+  const cabecalhoRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = cabecalhoRef.current;
+    if (estilo !== "lateral" || !el) return;
+    const pub = () => document.documentElement.style.setProperty("--topo", `${Math.round(el.getBoundingClientRect().height)}px`);
+    pub();
+    const ro = new ResizeObserver(pub);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [estilo]);
+
+  const botaoSair = user && (
+    <Button variant="ghost" size="sm" onClick={() => signOut()} title={email ? `Sair (${email})` : "Sair"}>
+      <LogOut className="h-4 w-4" />
+      <span className="ml-1.5 hidden sm:inline">Sair</span>
+    </Button>
+  );
+  const conteudo = (
+    <main className="flex-1 min-w-0">
+      <PerfilGate>
+        <AbasDaTela />
+        <RouteErrorBoundary key={pathname}>
+          <Outlet />
+        </RouteErrorBoundary>
+      </PerfilGate>
+    </main>
+  );
+
+  if (estilo === "lateral") {
+    return (
+      <div className="min-h-screen flex w-full bg-background">
+        {navAberto && <MenuLateral onTrocar={() => trocarEstilo("topo")} />}
+        <div className="flex-1 flex flex-col min-w-0">
+          <header ref={cabecalhoRef} className="sticky top-0 z-30 flex items-center gap-3 border-b border-border px-8 py-3.5 bg-background/85 backdrop-blur">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleNav}
+              title={navAberto ? "Recolher menu" : "Expandir menu"}
+              aria-label={navAberto ? "Recolher menu" : "Expandir menu"}
+              className="shrink-0 -ml-2 h-9 w-9"
+            >
+              <PanelLeft className="h-5 w-5" />
+            </Button>
+            <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+              <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground font-medium">
+                <span>{grupo}</span>
+                <span className="opacity-50">/</span>
+                <span className="text-foreground">{titulo}</span>
+              </div>
+              <h1 className="text-[21px] font-semibold tracking-tight text-foreground leading-none">{titulo}</h1>
+            </div>
+            <Button variant="ghost" size="icon" onClick={() => trocarEstilo("topo")} title="Usar o menu no topo" aria-label="Usar o menu no topo" className="shrink-0 h-9 w-9">
+              <PanelTop className="h-[18px] w-[18px]" />
+            </Button>
+            <BotaoTema />
+            {botaoSair}
+          </header>
+          {conteudo}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex w-full flex-col bg-background">
       <MenuTopo
         direita={
           <>
+            <Button variant="ghost" size="icon" onClick={() => trocarEstilo("lateral")} title="Usar o menu lateral (o de antes)" aria-label="Usar o menu lateral" className="shrink-0 h-9 w-9">
+              <PanelLeft className="h-[18px] w-[18px]" />
+            </Button>
             <BotaoTema />
-            {user && (
-              <Button variant="ghost" size="sm" onClick={() => signOut()} title={email ? `Sair (${email})` : "Sair"}>
-                <LogOut className="h-4 w-4" />
-                <span className="ml-1.5 hidden sm:inline">Sair</span>
-              </Button>
-            )}
+            {botaoSair}
           </>
         }
       />
-      <div className="flex-1 flex flex-col min-w-0">
-        <main className="flex-1 min-w-0">
-          <PerfilGate>
-            <AbasDaTela />
-            <RouteErrorBoundary key={pathname}>
-              <Outlet />
-            </RouteErrorBoundary>
-          </PerfilGate>
-        </main>
-      </div>
+      <div className="flex-1 flex flex-col min-w-0">{conteudo}</div>
     </div>
   );
 }

@@ -38,11 +38,11 @@ import { usePerfil } from "@/hooks/usePerfil";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { cn } from "@/lib/utils";
 
-interface NavAba {
+export interface NavAba {
   nome: string;
   url: string;
 }
-interface NavItem {
+export interface NavItem {
   title: string;
   url: string;
   icon: LucideIcon;
@@ -53,7 +53,7 @@ interface NavItem {
   // a barra de abas aparece no topo do conteúdo (AbasDaTela, no __root).
   abas?: NavAba[];
 }
-interface NavGroup {
+export interface NavGroup {
   label: string;
   curto: string; // nome do módulo na barra do topo
   cor: string; // cor do grupo no menu (rótulo, barra e ícones) — contraste sobre o fundo escuro
@@ -165,15 +165,15 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const CHAVE_FAVORITOS = "menu.favoritos";
-const COR_FAVORITOS = "#FACC15";
-const CHAVE_ORDEM = "menu.ordem";
+export const CHAVE_FAVORITOS = "menu.favoritos";
+export const COR_FAVORITOS = "#FACC15";
+export const CHAVE_ORDEM = "menu.ordem";
 
 // Ordem do menu escolhida pela pessoa (26/nov/2026, pedido do dono): grupos e itens
 // arrastáveis, item pode ir para outro grupo. Fica neste navegador, como os favoritos.
-type OrdemMenu = { grupos: string[]; itens: Record<string, string[]> };
+export type OrdemMenu = { grupos: string[]; itens: Record<string, string[]> };
 
-function aplicarOrdem(ordem: OrdemMenu | null): NavGroup[] {
+export function aplicarOrdem(ordem: OrdemMenu | null): NavGroup[] {
   if (!ordem) return NAV_GROUPS;
   const porUrl = new Map<string, NavItem>();
   NAV_GROUPS.forEach((g) => g.items.forEach((it) => porUrl.set(it.url, it)));
