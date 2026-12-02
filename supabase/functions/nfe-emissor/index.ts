@@ -542,17 +542,24 @@ async function rotinaAutoBumi(executar: boolean, inicio: number) {
     } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_shopee", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
   // 3) candidatos: pedido da Bumi dos últimos 5 dias (pago, ainda não enviado), aprovado no espelho do Tiny, sem nota do app
-  const { data: peds } = await db.from("pedidos").select("id, status_pedido, opcao_envio, data_pedido").eq("shop_id", BUMI_SHOP).in("status_pedido", ["READY_TO_SHIP", "PROCESSED"])
-    .gte("data_pedido", new Date(Date.now() - 5 * 86400_000).toISOString()).lte("data_pedido", new Date(Date.now() - 3 * 60_000).toISOString()).order("data_pedido", { ascending: true }).limit(500);
-  const lista = ((peds ?? []) as any[]).filter((p) => !/full/i.test(String(p.opcao_envio ?? "")));
+  // (lista pequena primeiro: os aprovados da Bumi no espelho do Tiny; depois a situação deles no espelho da Shopee)
+  const { data: tiny, error: eTiny } = await db.from("pedidos_tiny").select("numero_ecommerce, tiny_pedido_id, situacao, marca_canal").ilike("marca_canal", "%bumi%")
+    .in("situacao", ["aprovada", "preparando_envio"]).gte("data_pedido", new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10)).limit(300);
+  if (eTiny) throw new Error("não li o espelho do Tiny: " + eTiny.message);
+  const idsTiny = ((tiny ?? []) as any[]).map((t) => String(t.numero_ecommerce)).filter(Boolean);
+  const { data: peds, error: ePeds } = idsTiny.length ? await db.from("pedidos").select("id, status_pedido, opcao_envio, data_pedido").eq("shop_id", BUMI_SHOP).in("id", idsTiny) : { data: [], error: null };
+  if (ePeds) throw new Error("não li o espelho da Shopee: " + ePeds.message);
+  const lista = ((peds ?? []) as any[]).filter((p) => ["READY_TO_SHIP", "PROCESSED"].includes(String(p.status_pedido)) && !/full/i.test(String(p.opcao_envio ?? ""))
+    && Date.parse(p.data_pedido) <= Date.now() - 3 * 60_000);
   const ids = lista.map((p) => String(p.id));
-  const { data: tiny } = ids.length ? await db.from("pedidos_tiny").select("numero_ecommerce, tiny_pedido_id, situacao, marca_canal").in("numero_ecommerce", ids) : { data: [] };
-  const { data: feitas } = ids.length ? await db.from("nfe_emissao").select("pedido_ref, estado, tentativas").eq("emitente_id", eSvl!.id).eq("ambiente", 1).in("pedido_ref", ids) : { data: [] };
+  const { data: feitas, error: eFeitas } = ids.length ? await db.from("nfe_emissao").select("pedido_ref, estado, tentativas").eq("emitente_id", eSvl!.id).eq("ambiente", 1).in("pedido_ref", ids) : { data: [], error: null };
+  if (eFeitas) throw new Error("não li as notas já emitidas: " + eFeitas.message); // sem saber o que já foi emitido, não emite nada
   const bloqueio = new Map(((feitas ?? []) as any[]).map((f) => [String(f.pedido_ref), f]));
   // registro de quem já foi conferido ao vivo e pulado (faturado no Tiny, nota já na Shopee): não confere de novo por 6 h
   const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
   const pulou = new Set(((pulados ?? []) as any[]).map((x) => String(x.etapa)));
-  const cands = ((tiny ?? []) as any[]).filter((t) => ["aprovada", "preparando_envio"].includes(String(t.situacao)) && /bumi/i.test(String(t.marca_canal ?? "")) && !pulou.has(String(t.numero_ecommerce)))
+  const naShopee = new Set(ids);
+  const cands = ((tiny ?? []) as any[]).filter((t) => naShopee.has(String(t.numero_ecommerce)) && !pulou.has(String(t.numero_ecommerce)))
     .filter((t) => { const f = bloqueio.get(String(t.numero_ecommerce)); return !f || (f.estado === "rejeitada" && Number(f.tentativas ?? 0) < 3); });
   const c = await shopeeCtx(BUMI_SHOP);
   let feitos = 0;
