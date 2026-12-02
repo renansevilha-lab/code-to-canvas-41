@@ -95,6 +95,7 @@ export const NAV_GROUPS: NavGroup[] = [
           { nome: "Risco de cancelamento", url: "/risco-cancelamento" },
         ],
       },
+      { title: "Estoque", url: "/estoque", icon: Boxes, modulo: "galpao" },
       { title: "Fulfillment", url: "/fulfillment", icon: Warehouse, modulo: "galpao" },
       { title: "Compras & Recebimento", url: "/compras", icon: PackagePlus, modulo: "galpao" },
       { title: "Produção", url: "/producao", icon: Factory, modulo: "galpao" },

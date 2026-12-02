@@ -26,6 +26,7 @@ import { Route as ComprasRouteImport } from './routes/compras'
 import { Route as ContasPagarRouteImport } from './routes/contas-pagar'
 import { Route as DevolucoesRouteImport } from './routes/devolucoes'
 import { Route as DreRouteImport } from './routes/dre'
+import { Route as EstoqueRouteImport } from './routes/estoque'
 import { Route as FinanceiroRouteImport } from './routes/financeiro'
 import { Route as FiscalConfigRouteImport } from './routes/fiscal-config'
 import { Route as FiscalImpostosRouteImport } from './routes/fiscal-impostos'
@@ -147,6 +148,11 @@ const DevolucoesRoute = DevolucoesRouteImport.update({
 const DreRoute = DreRouteImport.update({
   id: '/dre',
   path: '/dre',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EstoqueRoute = EstoqueRouteImport.update({
+  id: '/estoque',
+  path: '/estoque',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FinanceiroRoute = FinanceiroRouteImport.update({
@@ -353,6 +359,7 @@ export interface FileRoutesByFullPath {
   '/contas-pagar': typeof ContasPagarRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
+  '/estoque': typeof EstoqueRoute
   '/financeiro': typeof FinanceiroRoute
   '/fiscal-config': typeof FiscalConfigRoute
   '/fiscal-impostos': typeof FiscalImpostosRoute
@@ -409,6 +416,7 @@ export interface FileRoutesByTo {
   '/contas-pagar': typeof ContasPagarRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
+  '/estoque': typeof EstoqueRoute
   '/financeiro': typeof FinanceiroRoute
   '/fiscal-config': typeof FiscalConfigRoute
   '/fiscal-impostos': typeof FiscalImpostosRoute
@@ -466,6 +474,7 @@ export interface FileRoutesById {
   '/contas-pagar': typeof ContasPagarRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
+  '/estoque': typeof EstoqueRoute
   '/financeiro': typeof FinanceiroRoute
   '/fiscal-config': typeof FiscalConfigRoute
   '/fiscal-impostos': typeof FiscalImpostosRoute
@@ -524,6 +533,7 @@ export interface FileRouteTypes {
     | '/contas-pagar'
     | '/devolucoes'
     | '/dre'
+    | '/estoque'
     | '/financeiro'
     | '/fiscal-config'
     | '/fiscal-impostos'
@@ -580,6 +590,7 @@ export interface FileRouteTypes {
     | '/contas-pagar'
     | '/devolucoes'
     | '/dre'
+    | '/estoque'
     | '/financeiro'
     | '/fiscal-config'
     | '/fiscal-impostos'
@@ -636,6 +647,7 @@ export interface FileRouteTypes {
     | '/contas-pagar'
     | '/devolucoes'
     | '/dre'
+    | '/estoque'
     | '/financeiro'
     | '/fiscal-config'
     | '/fiscal-impostos'
@@ -693,6 +705,7 @@ export interface RootRouteChildren {
   ContasPagarRoute: typeof ContasPagarRoute
   DevolucoesRoute: typeof DevolucoesRoute
   DreRoute: typeof DreRoute
+  EstoqueRoute: typeof EstoqueRoute
   FinanceiroRoute: typeof FinanceiroRoute
   FiscalConfigRoute: typeof FiscalConfigRoute
   FiscalImpostosRoute: typeof FiscalImpostosRoute
@@ -851,6 +864,13 @@ declare module '@tanstack/react-router' {
       path: '/dre'
       fullPath: '/dre'
       preLoaderRoute: typeof DreRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/estoque': {
+      id: '/estoque'
+      path: '/estoque'
+      fullPath: '/estoque'
+      preLoaderRoute: typeof EstoqueRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/financeiro': {
@@ -1133,6 +1153,7 @@ const rootRouteChildren: RootRouteChildren = {
   ContasPagarRoute: ContasPagarRoute,
   DevolucoesRoute: DevolucoesRoute,
   DreRoute: DreRoute,
+  EstoqueRoute: EstoqueRoute,
   FinanceiroRoute: FinanceiroRoute,
   FiscalConfigRoute: FiscalConfigRoute,
   FiscalImpostosRoute: FiscalImpostosRoute,

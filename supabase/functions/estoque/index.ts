@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: estoque v2 (02/dez/2026, pedido do dono)
+// Edge Function: estoque v3 (02/dez/2026, pedido do dono)
 // ----------------------------------------------------------------------------
 // BAIXA DE ESTOQUE DOS PEDIDOS FATURADOS PELO SISTEMA. A nota desses pedidos sai do app (nfe-emissor), então o Tiny
 // nunca "fatura" o pedido: ele fica reservado (aprovado / preparando envio) e o saldo nunca baixa. Enquanto o estoque
@@ -23,6 +23,13 @@
 //   manual     → saída manual (tipo S) no depósito Geral, item a item, para UMA nota em conferir/erro/incerto
 //   resolver   → marca a nota como resolvida à mão (o estoque já tinha saído / foi lançado no Tiny por fora)
 //   reabrir    → devolve a nota para a fila da noite (só de conferir/erro/incerto/pulado)
+// CONTROLE DE ESTOQUE (tela /estoque), também com login:
+//   produto {sku}  → saldo AO VIVO do Tiny por depósito (e atualiza o espelho do Geral), estoque nos Fulls, kits que
+//                    levam o produto e o EXTRATO do que o app lançou (vendas, compras, envios ao Full, produção,
+//                    contagem, falta, lançamentos manuais). O extrato do próprio Tiny não existe na API.
+//   lancar {sku, tipo E|S|B, quantidade, obs, confirmar} → lançamento manual no depósito Geral (entrada, saída ou
+//                    balanço). Sem confirmar = prévia com o saldo ao vivo (hoje → vai ficar). Uma chamada, sem repetir;
+//                    registro em debug_fulfillment (modulo "estoque-lancamento", etapa = SKU) ANTES e depois do envio.
 // ============================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -125,6 +132,52 @@ async function usuario(req: Request): Promise<{ ok: boolean; nome?: string; erro
   const { data: perfil } = await db.from("perfis_usuario").select("nome").eq("user_id", quem.user.id).maybeSingle();
   return { ok: true, nome: String(perfil?.nome ?? quem.user.email ?? "usuário") };
 }
+async function saldoAoVivo(token: string, p: { sku: string; id_tiny: number; nome: string; custo?: number | null }) {
+  const r = await tiny(token, "GET", `/estoque/${p.id_tiny}`);
+  if (r.status !== 200 || !r.body) return { ok: false as const, erro: `o Tiny respondeu ${r.status}` };
+  const deps = ((r.body?.depositos ?? []) as any[]).map((d) => ({ id: d.id ?? null, nome: String(d.nome ?? ""), saldo: Number(d.saldo ?? 0), reservado: Number(d.reservado ?? 0), disponivel: Number(d.disponivel ?? 0), desconsiderar: d.desconsiderar === true }));
+  const geral = deps.find((d) => Number(d.id) === GERAL) ?? deps.find((d) => d.nome === "Geral") ?? null;
+  if (geral) {
+    // o espelho do Geral fica com o que acabou de ser lido (melhor-esforço)
+    await db.from("estoque_tiny").upsert({ tiny_produto_id: p.id_tiny, sku: p.sku, nome_produto: p.nome, deposito: "Geral", saldo: geral.saldo, saldo_reservado: geral.reservado,
+      saldo_disponivel: geral.disponivel, atualizado_em: new Date().toISOString() }, { onConflict: "sku,deposito" }).then(() => null, () => null);
+  }
+  return { ok: true as const, saldo: Number(r.body?.saldo ?? 0), reservado: Number(r.body?.reservado ?? 0), disponivel: Number(r.body?.disponivel ?? 0), depositos: deps, geral };
+}
+type Mov = { em: string | null; tipo: string; qtd: number | null; origem: string; ref: string | null; por: string | null; obs: string | null; ok: boolean | null };
+/** extrato do que o APP lançou para o SKU (o Tiny não expõe o extrato dele) */
+async function extratoDoApp(sku: string, dias: number): Promise<Mov[]> {
+  const desde = new Date(Date.now() - dias * 86400_000).toISOString();
+  const [ven, com, ful, pro, fal, con, man] = await Promise.all([
+    db.from("nfe_emissao").select("numero, serie, pedido_ref, autorizada_em, dados").eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").gte("autorizada_em", desde).contains("dados", { itens: [{ sku }] }).order("autorizada_em", { ascending: false }).limit(200),
+    db.from("compras_estoque_lancamentos").select("ordem_tiny_id, quantidade, lancado_por, lancado_em, base").eq("sku", sku).gte("lancado_em", desde).order("lancado_em", { ascending: false }).limit(100),
+    db.from("fulfillment_estoque_lancamentos").select("envio_id, marketplace, deposito_nome, tipo, quantidade, observacao, lancado_por, criado_em").eq("sku", sku).gte("criado_em", desde).order("criado_em", { ascending: false }).limit(200),
+    db.from("producao_tiny_lanc").select("origem, ref_id, papel, tipo, quantidade, ok, lancado_por, em").eq("sku", sku).gte("em", desde).order("em", { ascending: false }).limit(100),
+    db.from("falta_estoque_conferencia").select("saldo_anterior, ja_zerado, zerado_em, zerado_por, ref, desfeito_em, desfeito_por").eq("sku", sku).gte("zerado_em", desde).order("zerado_em", { ascending: false }).limit(50),
+    db.from("fulfillment_tarefa_itens").select("tarefa_id, qtd_contada, ajuste_saldo_antes, ajuste_status, ajuste_em, ajuste_por").eq("sku", sku).not("ajuste_em", "is", null).gte("ajuste_em", desde).order("ajuste_em", { ascending: false }).limit(50),
+    db.from("debug_fulfillment").select("status_http, resultado, criado_em").eq("modulo", "estoque-lancamento").eq("etapa", sku).gte("criado_em", desde).order("criado_em", { ascending: false }).limit(100),
+  ]);
+  const m: Mov[] = [];
+  for (const n of (ven.data ?? []) as any[]) {
+    const qtd = ((n.dados?.itens ?? []) as any[]).filter((i) => String(i.sku) === sku).reduce((a, i) => a + Number(i.qtd ?? 0), 0);
+    const e = n.dados?.estoque;
+    m.push({ em: e?.estado === "ok" ? (e.em ?? n.autorizada_em) : n.autorizada_em, tipo: "S", qtd, origem: "Venda (nota do sistema)", ref: `NF ${n.numero}/${n.serie} · ${n.pedido_ref}`, por: e?.por ?? null,
+      obs: e?.estado === "ok" ? (e.modo === "pedido" ? "baixado no Tiny pelo pedido" : e.modo === "manual" ? "saída manual no Tiny" : "resolvido à mão") : e?.estado ? `baixa no Tiny: ${e.estado}` : "aguardando a baixa da noite no Tiny", ok: e?.estado === "ok" ? true : e?.estado ? false : null });
+  }
+  for (const c of (com.data ?? []) as any[]) m.push({ em: c.lancado_em, tipo: "E", qtd: Number(c.quantidade), origem: "Compra", ref: `ordem ${c.ordem_tiny_id}`, por: c.lancado_por ?? null, obs: c.base === "nf" ? "pela nota" : "pelo conferido", ok: true });
+  for (const x of (ful.data ?? []) as any[]) m.push({ em: x.criado_em, tipo: String(x.tipo ?? "S"), qtd: Number(x.quantidade), origem: `Envio ao Full (${x.marketplace ?? ""})`, ref: x.deposito_nome ?? null, por: x.lancado_por ?? null, obs: x.observacao ?? null, ok: true });
+  for (const x of (pro.data ?? []) as any[]) m.push({ em: x.em, tipo: String(x.tipo ?? "E"), qtd: Number(x.quantidade), origem: "Produção", ref: `${x.papel ?? ""} · lote ${x.ref_id ?? ""}`, por: x.lancado_por ?? null, obs: null, ok: x.ok === true });
+  for (const x of (fal.data ?? []) as any[]) {
+    if (!x.ja_zerado) m.push({ em: x.zerado_em, tipo: "B", qtd: 0, origem: "Falta de estoque (balanço 0)", ref: x.ref ?? null, por: x.zerado_por ?? null, obs: `saldo anterior ${x.saldo_anterior ?? "?"}`, ok: true });
+    if (x.desfeito_em) m.push({ em: x.desfeito_em, tipo: "B", qtd: Number(x.saldo_anterior ?? 0), origem: "Estoque voltou (desfez a falta)", ref: x.ref ?? null, por: x.desfeito_por ?? null, obs: null, ok: true });
+  }
+  for (const x of (con.data ?? []) as any[]) m.push({ em: x.ajuste_em, tipo: "B", qtd: Number(x.qtd_contada ?? 0), origem: "Contagem de inventário", ref: null, por: x.ajuste_por ?? null, obs: `saldo antes ${x.ajuste_saldo_antes ?? "?"} · ${x.ajuste_status ?? ""}`, ok: !/erro/i.test(String(x.ajuste_status ?? "")) });
+  for (const x of (man.data ?? []) as any[]) {
+    const r = x.resultado ?? {}; if (r.fase === "enviando") continue; // só o resultado final
+    m.push({ em: x.criado_em, tipo: String(r.tipo ?? "?"), qtd: Number(r.quantidade ?? 0), origem: "Lançamento manual", ref: null, por: r.por ?? null, obs: [r.obs, r.erro].filter(Boolean).join(" · ") || null, ok: Number(x.status_http) >= 200 && Number(x.status_http) < 300 });
+  }
+  return m.sort((a, b) => String(b.em ?? "").localeCompare(String(a.em ?? ""))).slice(0, 300);
+}
 function porSku(notas: Nota[]) {
   const m = new Map<string, { sku: string; nome: string; unidades: number; pedidos: number }>();
   for (const n of notas) for (const i of (n.dados?.itens ?? []) as any[]) {
@@ -157,6 +210,51 @@ Deno.serve(async (req) => {
       if (r.status !== 200) return json({ ok: false, erro: `o Tiny respondeu ${r.status}` }, 502);
       return json({ ok: true, sku, nome: p.nome, saldo: r.body?.saldo, reservado: r.body?.reservado, disponivel: r.body?.disponivel,
         depositos: ((r.body?.depositos ?? []) as any[]).map((d) => ({ nome: d.nome, saldo: d.saldo, reservado: d.reservado, disponivel: d.disponivel })) });
+    }
+    if (modulo === "produto" || modulo === "lancar") {
+      const q = await usuario(req); if (!q.ok) return json({ ok: false, erro: q.erro }, q.status ?? 401);
+      const sku = String(corpoReq.sku ?? u.searchParams.get("sku") ?? "").trim();
+      const { data: p } = await db.from("produtos").select("sku, id_tiny, nome, tipo, custo, ativo").eq("sku", sku).maybeSingle();
+      if (!p) return json({ ok: false, erro: "produto não encontrado no catálogo" }, 404);
+      if (!p.id_tiny) return json({ ok: false, erro: "produto sem cadastro no Tiny" }, 404);
+      const token = await tokenOttz();
+      if (modulo === "produto") {
+        const dias = Math.min(Math.max(Number(corpoReq.dias ?? 60) || 60, 1), 180);
+        const [vivo, fulls, kits, comp, extrato] = await Promise.all([
+          saldoAoVivo(token, p as any),
+          db.from("estoque_fulfillment").select("marketplace, shop_id, warehouse, sku_marketplace, sellable, reserved, in_transit, unsellable, atualizado_em").eq("sku", sku),
+          db.from("produto_kits").select("sku_kit, nome_kit, quantidade").eq("sku_componente", sku).limit(200),
+          db.from("produto_kits").select("sku_componente, nome_componente, quantidade").eq("sku_kit", sku).limit(50),
+          extratoDoApp(sku, dias),
+        ]);
+        return json({ ok: true, produto: { sku: p.sku, nome: p.nome, tipo: p.tipo, custo: p.custo }, tiny: vivo, fulls: fulls.data ?? [], kits_que_levam: kits.data ?? [], composicao: comp.data ?? [], extrato, dias });
+      }
+      // lançamento manual no depósito Geral
+      if (String(p.tipo ?? "S") !== "S") return json({ ok: false, erro: p.tipo === "K" ? "kit não tem estoque próprio: lance no produto da composição" : "produto com variações não tem estoque próprio: lance na variação" }, 400);
+      const tipo = String(corpoReq.tipo ?? "").toUpperCase(); const qtd = Number(corpoReq.quantidade);
+      if (!["E", "S", "B"].includes(tipo)) return json({ ok: false, erro: "tipo deve ser E (entrada), S (saída) ou B (balanço)" }, 400);
+      if (!Number.isFinite(qtd) || qtd < 0 || (tipo !== "B" && qtd <= 0) || qtd > 100000) return json({ ok: false, erro: "quantidade inválida" }, 400);
+      const obs = String(corpoReq.obs ?? "").trim().slice(0, 200);
+      if (!obs) return json({ ok: false, erro: "escreva o motivo do lançamento" }, 400);
+      const vivo = await saldoAoVivo(token, p as any);
+      if (!vivo.ok || !vivo.geral) return json({ ok: false, erro: vivo.ok ? "o produto não tem o depósito Geral no Tiny" : vivo.erro }, 502);
+      const antes = vivo.geral.saldo; const depois = tipo === "B" ? qtd : tipo === "E" ? antes + qtd : antes - qtd;
+      if (corpoReq.confirmar !== true) return json({ ok: true, previa: true, sku, nome: p.nome, tipo, quantidade: qtd, saldo_hoje: antes, reservado: vivo.geral.reservado, saldo_depois: depois, aviso: tipo === "B" && antes === qtd ? "o saldo já é esse: nada será lançado" : depois < 0 ? "o saldo vai ficar negativo" : null });
+      if (tipo === "B" && antes === qtd) return json({ ok: true, nada: true, saldo: antes });
+      const reg = { sku, tipo, quantidade: qtd, obs, por: q.nome, saldo_antes: antes };
+      await db.from("debug_fulfillment").insert({ modulo: "estoque-lancamento", etapa: sku, status_http: 0, resultado: { ...reg, fase: "enviando" } });
+      const corpoT = { deposito: { id: GERAL }, tipo, data: agoraBRT(), quantidade: qtd, precoUnitario: Math.round(Number(p.custo ?? 0) * 10000) / 10000, observacoes: `${obs} (app - ${q.nome})` };
+      let r: { status: number; body: any };
+      try { r = await tiny(token, "POST", `/estoque/${p.id_tiny}`, corpoT); }
+      catch (e) {
+        await db.from("debug_fulfillment").insert({ modulo: "estoque-lancamento", etapa: sku, status_http: 599, resultado: { ...reg, erro: "o Tiny não respondeu: " + String((e as Error).message ?? e).slice(0, 150) } });
+        return json({ ok: false, erro: "o Tiny não respondeu. Atualize o saldo do produto antes de tentar de novo: o lançamento pode ter entrado." }, 502);
+      }
+      const okT = r.status >= 200 && r.status < 300;
+      const novo = okT ? await saldoAoVivo(token, p as any) : null;
+      await db.from("debug_fulfillment").insert({ modulo: "estoque-lancamento", etapa: sku, status_http: r.status, resultado: { ...reg, id_lancamento: r.body?.idLancamento ?? null, saldo_depois: novo && novo.ok ? novo.geral?.saldo ?? null : null, erro: okT ? null : erroTiny(r.body) || null } });
+      if (!okT) return json({ ok: false, erro: erroTiny(r.body) || `o Tiny respondeu ${r.status}` }, 502);
+      return json({ ok: true, saldo_antes: antes, saldo_depois: novo && novo.ok ? novo.geral?.saldo ?? null : depois });
     }
     if (modulo === "lista") {
       // tela de Estoque › Baixas das vendas: notas de venda do sistema com o estado da baixa no Tiny
