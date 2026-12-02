@@ -1,5 +1,9 @@
 // ============================================================================
-// devolucao-auto v11 (26/nov/2026) — motor de NF de DEVOLUCAO automatica.
+// devolucao-auto v12 (02/dez/2026) — motor de NF de DEVOLUCAO automatica.
+// v12 (pedido do dono): venda da Bumi com nota emitida pelo SISTEMA (nfe-emissor, tabela nfe_emissao) nao tem NF no Tiny
+//   da SVL — a nf-devolucao respondia sem_pedido_svl/sem_nf_venda e a devolucao NUNCA era gerada. Agora o `processar`
+//   reconhece essas vendas ANTES de ir ao Tiny e as guarda em `nota_do_sistema` (com a chave da venda): ficam na fila da
+//   devolucao, esperando a emissao da devolucao pelo emissor do sistema (mudanca seguinte da rotina). Nada e criado no Tiny.
 // v11 (pedido do dono): Ottz de volta, so Lucro Real. `processar-historico&conta=ottz` passou a ler a fila VIVA
 //   view_devolucao_auto_candidatos_ottz (cancelados com NF da ACZ autorizada desde 10/08 — notas_cancelados — e
 //   reembolsos ACEITOS da loja Shopee Ottz desde 10/08), sem a natureza no motor: a nf-devolucao v3.27 usa
@@ -729,11 +733,39 @@ serve(async (req: Request) => {
         .select("order_sn, tiny_pedido_id, canal, caso, tentativas").order("data_pedido", { ascending: true }).limit(max);
       if (eFila) return json({ erro: `fila: ${eFila.message}` }, 500);
 
+      // v12: vendas com nota do SISTEMA (sem a leitura, nao segue: mandaria ao Tiny uma venda que nao tem nota la)
+      const refsFila = ((fila || []) as any[]).map((f) => String(f.order_sn));
+      const notasApp = new Map<string, any>();
+      if (refsFila.length) {
+        const { data: nApp, error: eApp } = await supabase.from("nfe_emissao").select("pedido_ref, numero, serie, chave, estado")
+          .eq("ambiente", 1).eq("operacao", "venda").in("pedido_ref", refsFila).in("estado", ["autorizada", "enviando", "incerto"]);
+        if (eApp) return json({ erro: `notas do sistema: ${eApp.message}` }, 500);
+        for (const n of (nApp || []) as any[]) notasApp.set(String(n.pedido_ref), n);
+      }
+
       const resultados: any[] = [];
       for (const f of (fila || []) as any[]) {
         if (Date.now() - inicio > orcamentoMs) break;
         const tent = (f.tentativas || 0) + 1;
         const agora = new Date().toISOString();
+        const nApp = notasApp.get(String(f.order_sn));
+        if (nApp) {
+          const autorizada = nApp.estado === "autorizada";
+          resultados.push({ order_sn: f.order_sn, caso: f.caso, codigo: autorizada ? "nota_do_sistema" : "nota_do_sistema_em_envio", nota_venda: `${nApp.numero}/${nApp.serie}`, dry });
+          if (!dry) {
+            await supabase.from("devolucao_auto").upsert({
+              conta, order_sn: f.order_sn, tiny_pedido_id: f.tiny_pedido_id, canal: f.canal, caso: f.caso, tentativas: tent, atualizado_em: agora,
+              chave_venda: nApp.chave ?? null,
+              // nota ainda em envio/incerta: volta em 30 min (estado que a view relê, sem acionar a pausa da v2)
+              estado: autorizada ? "nota_do_sistema" : "sem_pedido_svl",
+              proxima_em: autorizada ? null : new Date(Date.now() + 30 * 60000).toISOString(),
+              detalhe: autorizada
+                ? `venda com nota emitida pelo sistema (NF ${nApp.numero}/${nApp.serie}): a devolucao sai pelo emissor do sistema — aguardando essa rotina`
+                : `nota do sistema ${nApp.numero}/${nApp.serie} ainda sem resposta da SEFAZ: confere de novo em 30 min`,
+            }, { onConflict: "conta,order_sn" });
+          }
+          continue;
+        }
         if (!dry) {
           const { error: eIns } = await supabase.from("devolucao_auto").upsert({
             conta, order_sn: f.order_sn, tiny_pedido_id: f.tiny_pedido_id, canal: f.canal, caso: f.caso,

@@ -22,6 +22,7 @@ const ESTADOS: { id: string; rotulo: string; cor: string; atencao?: boolean }[] 
   { id: "ja_existe", rotulo: "Já existiam", cor: "#0E8A5F" },
   { id: "sem_nf_venda", rotulo: "Sem NF de venda", cor: "#5C6470" },
   { id: "sem_pedido_svl", rotulo: "Aguardando faturar na SVL", cor: "#B7791F" },
+  { id: "nota_do_sistema", rotulo: "Venda com nota do sistema (devolução ainda não sai)", cor: "#B7791F", atencao: true },
   { id: "revisar", rotulo: "Revisar", cor: "#C9432F", atencao: true },
   { id: "venda_nao_autorizada", rotulo: "Venda não autorizada", cor: "#C9432F", atencao: true },
   { id: "erro", rotulo: "Erro (vai tentar de novo)", cor: "#C9432F", atencao: true },

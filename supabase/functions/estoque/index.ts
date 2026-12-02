@@ -9,7 +9,8 @@
 // Regras:
 //   - uma baixa por nota: o estado fica em nfe_emissao.dados.estoque ({estado: enviando|ok|erro|incerto|pulado, …});
 //     "enviando" é gravado ANTES da chamada; resposta que não chegou = "incerto" e NÃO é repetida sozinha;
-//   - pedido cancelado no Tiny = "pulado" (nada a baixar) e vai para o aviso (a nota precisa ser cancelada/devolvida);
+//   - pedido cancelado no Tiny = "pulado" (nada a baixar); a NOTA dele é assunto da devolução automática (devolucao-auto:
+//     a venda entra na fila como "nota_do_sistema") — decisão do dono em 02/dez/2026;
 //   - 429 do Tiny = nada foi processado: para a rodada e continua na próxima; erro do Tiny = até 3 tentativas (1 por rodada).
 //   ?modulo=previa            → só leitura: o que falta baixar (por pedido e por SKU)
 //   ?modulo=baixar[&max=N]    → executa (cron 1×/dia à noite, em várias chamadas de ~40 s até zerar)
@@ -324,8 +325,8 @@ Deno.serve(async (req) => {
       if (g.status === 429) { parou = "limite de chamadas do Tiny"; break; }
       if (g.status !== 200 || !g.body) { await gravar(n, { estado: "erro", tentativas, em: new Date().toISOString(), tiny_pedido_id: idPedido, detalhe: `o Tiny não devolveu o pedido (${g.status})` }); problemas.push(`${n.pedido_ref} (NF ${n.numero}): o Tiny não devolveu o pedido (${g.status})`); continue; }
       if (String(g.body.situacao) === "2") {
-        await gravar(n, { estado: "pulado", em: new Date().toISOString(), tiny_pedido_id: idPedido, detalhe: "pedido cancelado no Tiny: nada a baixar" });
-        problemas.push(`${n.pedido_ref} (NF ${n.numero}/${n.serie}): pedido CANCELADO com nota emitida — a nota precisa ser cancelada ou devolvida`); continue;
+        await gravar(n, { estado: "pulado", em: new Date().toISOString(), tiny_pedido_id: idPedido, detalhe: "pedido cancelado: nada a baixar; a nota vai para a devolução automática" });
+        problemas.push(`${n.pedido_ref} (NF ${n.numero}/${n.serie}): pedido CANCELADO com nota emitida — nada foi baixado; a venda entra na fila da devolução automática`); continue;
       }
       await gravar(n, { estado: "enviando", tentativas, em: new Date().toISOString(), tiny_pedido_id: idPedido });
       let r: { status: number; body: any };

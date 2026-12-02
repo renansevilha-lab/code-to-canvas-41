@@ -411,7 +411,7 @@ function Baixas({ busca, muda }: { busca: Busca; muda: (p: Partial<Busca>) => vo
         <div className="gz-kpi"><span className="gz-nota">Aguardando a rodada da noite</span><b style={{ fontSize: 20 }}>{q.data ? N(q.data.resumo.pendente ?? 0) : "…"}</b><span className="gz-nota">notas · {N(aguardando.reduce((a, x) => a + x.un, 0))} unidades em {aguardando.length} produto{aguardando.length === 1 ? "" : "s"}</span></div>
         <div className="gz-kpi"><span className="gz-nota">Baixadas no Tiny</span><b style={{ fontSize: 20 }}>{q.data ? N(q.data.resumo.ok ?? 0) : "…"}</b><span className="gz-nota">nos últimos {dias} dias</span></div>
         <div className="gz-kpi"><span className="gz-nota">Pedem conferência</span><b style={{ fontSize: 20, color: pedeGente > 0 ? AMBAR : undefined }}>{q.data ? N(pedeGente) : "…"}</b><span className="gz-nota">o Tiny recusou ou não respondeu</span></div>
-        <div className="gz-kpi"><span className="gz-nota">Pedido cancelado com nota</span><b style={{ fontSize: 20, color: (q.data?.resumo.pulado ?? 0) > 0 ? VERMELHO : undefined }}>{q.data ? N(q.data.resumo.pulado ?? 0) : "…"}</b><span className="gz-nota">a nota precisa ser cancelada ou devolvida</span></div>
+        <div className="gz-kpi"><span className="gz-nota">Pedido cancelado com nota</span><b style={{ fontSize: 20, color: (q.data?.resumo.pulado ?? 0) > 0 ? VERMELHO : undefined }}>{q.data ? N(q.data.resumo.pulado ?? 0) : "…"}</b><span className="gz-nota">nada é baixado; a nota vai para a devolução automática</span></div>
       </div>
       {aguardando.length > 0 && (
         <span className="gz-nota">
