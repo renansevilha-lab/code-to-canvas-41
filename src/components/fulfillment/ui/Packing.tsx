@@ -250,7 +250,7 @@ export function PackingNovo(p: PackingProps) {
         onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) p.onAtualizarPdf(f); }} />
 
       {/* topo fixo: progresso, passos e o próximo passo */}
-      <div style={{ position: "sticky", top: 69, zIndex: 6, background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-shl)", padding: "14px 16px", display: "flex", flexWrap: "wrap", gap: "14px 28px", alignItems: "center" }}>
+      <div style={{ position: "sticky", top: "var(--topo, 69px)", zIndex: 6, background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-shl)", padding: "14px 16px", display: "flex", flexWrap: "wrap", gap: "14px 28px", alignItems: "center" }}>
         <div style={{ flex: "1 1 380px", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px" }}>
             <span style={{ width: 20, height: 20, borderRadius: 5, flex: "none", boxShadow: "0 0 0 1px var(--pm-b)", background: `#fff url(${LOGO[envio.marketplace] ?? LOGO.shopee}) center/contain no-repeat` }} />

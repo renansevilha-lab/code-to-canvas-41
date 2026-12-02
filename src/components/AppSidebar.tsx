@@ -1,5 +1,5 @@
-import { Link, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState, type CSSProperties } from "react";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BarChart3,
   Factory,
@@ -30,14 +30,11 @@ import {
   Sparkles,
   Wand2,
   Star,
-  GripVertical,
-  ArrowUp,
-  ArrowDown,
-  ArrowUpDown,
+  Search,
+  Menu as MenuIcon,
   type LucideIcon,
 } from "lucide-react";
 import { usePerfil } from "@/hooks/usePerfil";
-import { useAuth } from "@/hooks/useAuth";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { cn } from "@/lib/utils";
 
@@ -58,6 +55,7 @@ interface NavItem {
 }
 interface NavGroup {
   label: string;
+  curto: string; // nome do módulo na barra do topo
   cor: string; // cor do grupo no menu (rótulo, barra e ícones) — contraste sobre o fundo escuro
   items: NavItem[];
 }
@@ -65,6 +63,7 @@ interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Visão",
+    curto: "Visão",
     cor: "#38BDF8",
     items: [
       { title: "Dashboard", url: "/", icon: LayoutDashboard, modulo: "dashboard" },
@@ -77,6 +76,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "Pedidos & Operação",
+    curto: "Operação",
     cor: "#FBBF24",
     items: [
       { title: "Pedidos Integrados", url: "/pedidos-integrados", icon: Boxes, modulo: "separacao" },
@@ -112,6 +112,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "Mídia & Canais",
+    curto: "Canais",
     cor: "#F472B6",
     items: [
       {
@@ -129,6 +130,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "Financeiro",
+    curto: "Finanças",
     cor: "#34D399",
     items: [
       { title: "Painel financeiro", url: "/financeiro", icon: FileBarChart, modulo: "financeiro" },
@@ -140,6 +142,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "IA · Anúncios",
+    curto: "IA",
     cor: "oklch(0.8 0.12 300)",
     items: [
       { title: "Anúncios", url: "/ia/anuncios", icon: Wand2, modulo: "ia" },
@@ -154,6 +157,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "Administração",
+    curto: "Admin",
     cor: "#A78BFA",
     items: [
       { title: "Usuários e acessos", url: "/usuarios", icon: Users, modulo: "todos" },
@@ -161,7 +165,6 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const CHAVE_GRUPOS = "menu.gruposAbertos";
 const CHAVE_FAVORITOS = "menu.favoritos";
 const COR_FAVORITOS = "#FACC15";
 const CHAVE_ORDEM = "menu.ordem";
@@ -194,11 +197,6 @@ function aplicarOrdem(ordem: OrdemMenu | null): NavGroup[] {
   }));
   return grupos;
 }
-const ordemDe = (gs: NavGroup[]): OrdemMenu => ({
-  grupos: gs.map((g) => g.label),
-  itens: Object.fromEntries(gs.map((g) => [g.label, g.items.map((it) => it.url)])),
-});
-
 type Local = { grupo: NavGroup; item: NavItem; aba: NavAba | null };
 
 /** Item (e aba) da rota atual: a url mais longa que casa ganha ("/produtos-margem" ≠ "/produtos"). */
@@ -270,96 +268,89 @@ function gravarLocal(chave: string, valor: unknown) {
   }
 }
 
-export function AppSidebar() {
-  const currentPath = useRouterState({ select: (router) => router.location.pathname });
-  const { temAcesso } = usePerfil();
-  const { user } = useAuth();
+const TODOS = "__todos";
+const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-  // Grupos fechados por padrão (pedido do dono, 14/out/2026): abre só o grupo da tela atual
-  // e o que a pessoa abrir à mão. Favoritos: sempre visíveis, numa seção própria no topo.
-  // Os dois ficam neste navegador (lidos depois de montar, para não divergir do SSR).
-  const [abertos, setAbertos] = useState<Record<string, boolean>>({});
+// Cores da barra do topo: escura nos dois temas (como o Tiny), as cores dos grupos aparecem nela.
+const TB = { bg: "#151A21", txt: "#D5DBE4", txt2: "#9AA3B2", hv: "#262C36", on: "#2F3642" };
+
+type Achado = { item: NavItem; aba: NavAba | null; grupo: NavGroup };
+
+/**
+ * Menu do app em barra no topo (02/dez/2026, decisão do dono: "barra no topo, mas mantenha
+ * alguns favoritos para acesso rápido"). Linha escura: módulos (cada um abre um quadro com as
+ * telas e as abas), busca de telas (Ctrl+K) e o que o shell passar à direita. Linha clara:
+ * onde a pessoa está + os favoritos como atalhos. Mede a própria altura e publica em
+ * `--topo` no <html> — o que for sticky nas telas usa `top: var(--topo)`.
+ */
+export function MenuTopo({ direita }: { direita?: ReactNode }) {
+  const currentPath = useRouterState({ select: (router) => router.location.pathname });
+  const navigate = useNavigate();
+  const { temAcesso } = usePerfil();
+
   const [favoritos, setFavoritos] = useState<string[]>([]);
-  const [carregado, setCarregado] = useState(false);
   const [ordem, setOrdem] = useState<OrdemMenu | null>(null);
-  const [organizando, setOrganizando] = useState(false);
-  const [arrastando, setArrastando] = useState<{ tipo: "grupo" | "item"; id: string } | null>(null);
-  const [sobre, setSobre] = useState<string | null>(null);
+  const [carregado, setCarregado] = useState(false);
+  const [aberto, setAberto] = useState<string | null>(null);
+  const [posQuadro, setPosQuadro] = useState(0);
+  const [q, setQ] = useState("");
+  const [buscaAberta, setBuscaAberta] = useState(false);
+  const [sel, setSel] = useState(0);
+  const caixaRef = useRef<HTMLDivElement>(null);
+  const linha1Ref = useRef<HTMLDivElement>(null);
+  const buscaRef = useRef<HTMLInputElement>(null);
+  const tempo = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    const g = lerLocal<Record<string, boolean>>(CHAVE_GRUPOS, {});
     const f = lerLocal<string[]>(CHAVE_FAVORITOS, []);
-    setAbertos(g && typeof g === "object" ? g : {});
     setFavoritos(Array.isArray(f) ? f.filter((x) => typeof x === "string") : []);
     const o = lerLocal<OrdemMenu | null>(CHAVE_ORDEM, null);
     setOrdem(o && Array.isArray(o.grupos) && o.itens && typeof o.itens === "object" ? o : null);
     setCarregado(true);
   }, []);
-  const local = localizarRota(currentPath);
-  const grupoAtual = local?.grupo.label ?? "";
-  useEffect(() => {
-    if (!carregado || !grupoAtual) return;
-    setAbertos((a) => (a[grupoAtual] ? a : { ...a, [grupoAtual]: true }));
-  }, [grupoAtual, carregado]);
-  useEffect(() => {
-    if (carregado) gravarLocal(CHAVE_GRUPOS, abertos);
-  }, [abertos, carregado]);
   useEffect(() => {
     if (carregado) gravarLocal(CHAVE_FAVORITOS, favoritos);
   }, [favoritos, carregado]);
-  const grupos = aplicarOrdem(ordem);
-  const salvarOrdem = (gs: NavGroup[]) => {
-    const o = ordemDe(gs);
-    setOrdem(o);
-    gravarLocal(CHAVE_ORDEM, o);
-  };
-  const restaurarOrdem = () => {
-    setOrdem(null);
-    try { localStorage.removeItem(CHAVE_ORDEM); } catch { /* sem armazenamento */ }
-  };
-  const moverGrupo = (label: string, destino: number) => {
-    const gs = [...grupos];
-    const i = gs.findIndex((g) => g.label === label);
-    if (i < 0 || destino < 0 || destino >= gs.length || i === destino) return;
-    const [g] = gs.splice(i, 1);
-    gs.splice(destino, 0, g);
-    salvarOrdem(gs);
-  };
-  /** Leva o item ao grupo `paraGrupo`, antes do item `antesDe` (null = no fim). */
-  const moverItem = (url: string, paraGrupo: string, antesDe: string | null) => {
-    if (url === antesDe) return;
-    const gs = grupos.map((g) => ({ ...g, items: [...g.items] }));
-    let item: NavItem | undefined;
-    for (const g of gs) {
-      const i = g.items.findIndex((it) => it.url === url);
-      if (i >= 0) [item] = g.items.splice(i, 1);
-    }
-    const alvo = gs.find((g) => g.label === paraGrupo);
-    if (!item || !alvo) return;
-    const j = antesDe ? alvo.items.findIndex((it) => it.url === antesDe) : -1;
-    if (j >= 0) alvo.items.splice(j, 0, item); else alvo.items.push(item);
-    salvarOrdem(gs);
-  };
-  const subirDescerItem = (url: string, delta: number) => {
-    const gs = grupos.map((x) => ({ ...x, items: [...x.items] }));
-    const g = gs.find((x) => x.items.some((it) => it.url === url));
-    if (!g) return;
-    const i = g.items.findIndex((it) => it.url === url);
-    const j = i + delta;
-    if (j < 0 || j >= g.items.length) return;
-    [g.items[i], g.items[j]] = [g.items[j], g.items[i]];
-    salvarOrdem(gs);
-  };
-  const soltar = (alvoGrupo: string, antesDe: string | null) => {
-    const a = arrastando;
-    setArrastando(null);
-    setSobre(null);
-    if (!a) return;
-    if (a.tipo === "item") moverItem(a.id, alvoGrupo, antesDe);
-    else moverGrupo(a.id, grupos.findIndex((g) => g.label === alvoGrupo));
-  };
 
-  const alternarFavorito = (url: string) =>
-    setFavoritos((f) => (f.includes(url) ? f.filter((x) => x !== url) : [...f, url]));
+  // altura do topo para as telas com cabeçalho grudado
+  useEffect(() => {
+    const el = caixaRef.current;
+    if (!el) return;
+    const pub = () => document.documentElement.style.setProperty("--topo", `${Math.round(el.getBoundingClientRect().height)}px`);
+    pub();
+    const ro = new ResizeObserver(pub);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // trocar de tela fecha tudo
+  useEffect(() => {
+    setAberto(null);
+    setBuscaAberta(false);
+    setQ("");
+  }, [currentPath]);
+
+  // fora do menu / Esc fecha; Ctrl+K abre a busca
+  useEffect(() => {
+    const clique = (e: MouseEvent) => {
+      if (caixaRef.current && !caixaRef.current.contains(e.target as Node)) {
+        setAberto(null);
+        setBuscaAberta(false);
+      }
+    };
+    const tecla = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setAberto(null); setBuscaAberta(false); setQ(""); buscaRef.current?.blur(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setAberto(null);
+        buscaRef.current?.focus();
+        setBuscaAberta(true);
+      }
+    };
+    document.addEventListener("mousedown", clique);
+    document.addEventListener("keydown", tecla);
+    return () => { document.removeEventListener("mousedown", clique); document.removeEventListener("keydown", tecla); };
+  }, []);
 
   const [anomaliasCount, setAnomaliasCount] = useState(0);
   useEffect(() => {
@@ -377,207 +368,266 @@ export function AppSidebar() {
     };
     void buscar();
     const interval = setInterval(() => void buscar(), 5 * 60 * 1000);
-    return () => {
-      cancel = true;
-      clearInterval(interval);
-    };
+    return () => { cancel = true; clearInterval(interval); };
   }, []);
 
-  const email = user?.email ?? "";
-  const iniciais = (email.split("@")[0] || "?").slice(0, 2).toUpperCase();
+  const grupos = aplicarOrdem(ordem)
+    .map((g) => ({ ...g, items: g.items.filter((it) => temAcesso(it.modulo)) }))
+    .filter((g) => g.items.length > 0);
+  const local = localizarRota(currentPath);
+  const { grupo: crumbGrupo, titulo } = crumbDaRota(currentPath);
+  const badgeDe = (it: NavItem) => (it.badgeKey === "anomalias" && anomaliasCount ? anomaliasCount : null);
 
-  // favoritos na ordem em que foram marcados, só os que a pessoa pode abrir
-  const todos = grupos.flatMap((g) => g.items.map((it) => ({ it, cor: g.cor })));
-  const favs = favoritos
-    .map((u) => todos.find((x) => x.it.url === u))
-    .filter((x): x is { it: NavItem; cor: string } => !!x && temAcesso(x.it.modulo));
+  const alternarFavorito = (url: string) =>
+    setFavoritos((f) => (f.includes(url) ? f.filter((x) => x !== url) : [...f, url]));
+  const todos = grupos.flatMap((g) => g.items.map((it) => ({ it, g })));
+  const favs = favoritos.map((u) => todos.find((x) => x.it.url === u)).filter((x): x is { it: NavItem; g: NavGroup } => !!x);
 
-  const botaoSeta = "p-0.5 rounded hover:bg-[var(--sb-hv)] disabled:opacity-25 text-[color:var(--sb-txt2)]";
-  const linhaOrganizar = (it: NavItem, g: NavGroup, idx: number, total: number) => (
-    <div
-      key={"o:" + it.url}
-      draggable
-      onDragStart={(e) => { e.stopPropagation(); setArrastando({ tipo: "item", id: it.url }); e.dataTransfer.effectAllowed = "move"; }}
-      onDragEnd={() => { setArrastando(null); setSobre(null); }}
-      onDragOver={(e) => { if (arrastando?.tipo === "item") { e.preventDefault(); e.stopPropagation(); setSobre("i:" + it.url); } }}
-      onDrop={(e) => { e.preventDefault(); e.stopPropagation(); soltar(g.label, it.url); }}
-      className={cn(
-        "flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-[13px] text-[color:var(--sb-txt)] cursor-grab active:cursor-grabbing border-t-2 border-transparent",
-        sobre === "i:" + it.url && arrastando?.id !== it.url && "border-[color:var(--sb-txt)]",
-        arrastando?.id === it.url && "opacity-40",
-      )}
-    >
-      <GripVertical className="h-3.5 w-3.5 shrink-0 text-[color:var(--sb-txt2)]" />
-      <it.icon className="h-4 w-4 shrink-0" style={{ color: g.cor }} />
-      <span className="flex-1 truncate">{it.title}</span>
-      <button type="button" disabled={idx === 0} onClick={() => subirDescerItem(it.url, -1)} className={botaoSeta} aria-label="Subir" title="Subir">
-        <ArrowUp className="h-3 w-3" />
-      </button>
-      <button type="button" disabled={idx === total - 1} onClick={() => subirDescerItem(it.url, 1)} className={botaoSeta} aria-label="Descer" title="Descer">
-        <ArrowDown className="h-3 w-3" />
-      </button>
-    </div>
-  );
+  // busca: telas e abas, sem acento
+  const termo = semAcento(q.trim());
+  const achados: Achado[] = [];
+  if (termo) {
+    for (const g of grupos) for (const it of g.items) {
+      if (semAcento(it.title).includes(termo)) achados.push({ item: it, aba: null, grupo: g });
+      for (const a of it.abas ?? []) {
+        if (a.url === it.url && semAcento(it.title).includes(termo)) continue;
+        if (semAcento(a.nome).includes(termo)) achados.push({ item: it, aba: a, grupo: g });
+      }
+    }
+  }
+  const irPara = (url: string) => {
+    setBuscaAberta(false);
+    setQ("");
+    buscaRef.current?.blur();
+    void navigate({ to: url });
+  };
 
-  const linha = (it: NavItem, cor: string, emFavoritos: boolean) => {
+  const abrir = (label: string, botao: HTMLElement) => {
+    const base = linha1Ref.current?.getBoundingClientRect().left ?? 0;
+    setPosQuadro(botao.getBoundingClientRect().left - base);
+    setAberto(label);
+    setBuscaAberta(false);
+  };
+  const cancelarTempo = () => { if (tempo.current) clearTimeout(tempo.current); tempo.current = null; };
+
+  const grupoAberto = grupos.find((g) => g.label === aberto) ?? null;
+  const larguraQuadro = aberto === TODOS ? 420 : grupoAberto && grupoAberto.items.length > 4 ? 600 : 340;
+
+  const itemDoQuadro = (it: NavItem) => {
     const ativo = local?.item === it;
-    const badge = it.badgeKey === "anomalias" ? anomaliasCount || null : null;
     const fav = favoritos.includes(it.url);
+    const badge = badgeDe(it);
     return (
-      <div key={(emFavoritos ? "f:" : "") + it.url} className="group relative">
-        <Link
-          to={it.url}
-          className={cn(
-            "flex items-center gap-2.5 px-3 py-2 pr-8 rounded-[9px] text-[13.5px] font-normal transition-colors",
-            ativo
-              ? "bg-accent text-accent-foreground font-semibold"
-              : "text-[color:var(--sb-txt)] hover:bg-[var(--sb-hv)]",
-          )}
-          style={{ "--cor": cor } as CSSProperties}
-        >
-          <it.icon className="h-4 w-4 shrink-0" style={{ color: ativo ? "currentColor" : "var(--sb-icone)" }} />
-          <span className="flex-1 truncate">{it.title}</span>
-          {badge != null && (
-            <span className="bg-[var(--sb-badge-bg)] text-[color:var(--sb-badge-t)] text-[10px] font-semibold px-1.5 py-0.5 rounded-full font-mono">
-              {badge > 99 ? "99+" : badge}
-            </span>
-          )}
-        </Link>
-        <button
-          type="button"
-          onClick={() => alternarFavorito(it.url)}
-          title={fav ? "Tirar dos favoritos" : "Adicionar aos favoritos"}
-          aria-label={fav ? "Tirar dos favoritos" : "Adicionar aos favoritos"}
-          className={cn(
-            "absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 transition-opacity",
-            fav && emFavoritos ? "opacity-0 group-hover:opacity-100" : fav ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100",
-          )}
-        >
-          <Star
-            className="h-3.5 w-3.5"
-            style={{ color: fav ? COR_FAVORITOS : ativo ? "#FFFFFF" : "var(--sb-txt2)" }}
-            fill={fav ? COR_FAVORITOS : "none"}
-          />
-        </button>
+      <div key={it.url} className="group py-0.5">
+        <div className={cn("flex items-center rounded-lg", ativo ? "bg-accent text-accent-foreground" : "hover:bg-muted")}>
+          <Link to={it.url} className={cn("flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-[14px]", ativo && "font-semibold")}>
+            <it.icon className="h-4 w-4 shrink-0" style={{ color: ativo ? "currentColor" : undefined }} />
+            <span className="min-w-0 flex-1">{it.title}</span>
+            {badge != null && (
+              <span className="rounded-full bg-[var(--sb-badge-bg)] px-1.5 text-[10.5px] font-bold text-[color:var(--sb-badge-t)]">{badge > 99 ? "99+" : badge}</span>
+            )}
+          </Link>
+          <button
+            type="button"
+            onClick={() => alternarFavorito(it.url)}
+            title={fav ? "Tirar do acesso rápido" : "Pôr no acesso rápido"}
+            aria-label={fav ? "Tirar do acesso rápido" : "Pôr no acesso rápido"}
+            className={cn("mr-1 rounded p-1.5 transition-opacity", fav ? "opacity-100" : "opacity-0 focus:opacity-100 group-hover:opacity-100")}
+          >
+            <Star className="h-3.5 w-3.5" style={{ color: fav ? COR_FAVORITOS : undefined }} fill={fav ? COR_FAVORITOS : "none"} />
+          </button>
+        </div>
+        {it.abas && it.abas.length > 1 && (
+          <div className="ml-[34px] flex flex-wrap gap-x-1 pb-1">
+            {it.abas.map((a) => (
+              <Link
+                key={a.url}
+                to={a.url}
+                className={cn(
+                  "rounded-md px-1.5 py-0.5 text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground",
+                  local?.aba?.url === a.url && "font-semibold text-foreground",
+                )}
+              >
+                {a.nome}
+              </Link>
+            ))}
+          </div>
+        )}
       </div>
     );
   };
 
   return (
-    <aside className="w-[252px] shrink-0 bg-[var(--sb-bg)] flex flex-col sticky top-0 h-screen border-r border-[var(--sb-borda)]">
-      {/* Marca */}
-      <Link to="/" className="flex items-center gap-3 px-5 py-[18px] border-b border-[var(--sb-borda)]">
-        <div className="h-[34px] w-[34px] rounded-[10px] bg-primary flex items-center justify-center text-white font-bold text-[15px] tracking-tight shrink-0">
-          O
-        </div>
-        <div className="flex flex-col leading-tight min-w-0">
-          <span className="text-[color:var(--sb-txt)] text-sm font-semibold tracking-tight">Ottz Commerce</span>
-          <span className="text-[color:var(--sb-txt2)] text-[11px] font-medium">Gestão de vendas</span>
-        </div>
-      </Link>
+    <div ref={caixaRef} className="sticky top-0 z-40" onMouseLeave={() => { cancelarTempo(); if (aberto) tempo.current = setTimeout(() => setAberto(null), 280); }} onMouseEnter={cancelarTempo}>
+      {/* Linha 1: módulos */}
+      <div ref={linha1Ref} className="relative flex h-12 items-center gap-1 px-3 md:px-5" style={{ background: TB.bg, color: TB.txt }}>
+        <Link to="/" className="mr-2 flex shrink-0 items-center gap-2.5" title="Ottz Commerce">
+          <span className="flex h-8 w-8 items-center justify-center rounded-[9px] bg-primary text-[14px] font-bold text-white">O</span>
+          <span className="hidden text-[13.5px] font-semibold tracking-tight text-white xl:inline">Ottz Commerce</span>
+        </Link>
+        <button
+          type="button"
+          aria-expanded={aberto === TODOS}
+          onClick={(e) => (aberto === TODOS ? setAberto(null) : abrir(TODOS, e.currentTarget))}
+          className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] font-semibold md:hidden"
+          style={{ background: aberto === TODOS ? TB.on : undefined, color: "#FFFFFF" }}
+        >
+          <MenuIcon className="h-4 w-4" />
+          Menu
+        </button>
+        <div className="flex-1 md:hidden" />
+        <nav className="hidden min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] md:flex">
+          {grupos.map((g) => {
+            const on = aberto === g.label;
+            const atual = local?.grupo.label === g.label;
+            const badge = g.items.reduce((s, it) => s + (badgeDe(it) ?? 0), 0);
+            return (
+              <button
+                key={g.label}
+                type="button"
+                aria-expanded={on}
+                onClick={(e) => (on ? setAberto(null) : abrir(g.label, e.currentTarget))}
+                onMouseEnter={(e) => {
+                  cancelarTempo();
+                  const b = e.currentTarget;
+                  tempo.current = setTimeout(() => abrir(g.label, b), aberto ? 60 : 160);
+                }}
+                className="relative flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] font-semibold transition-colors"
+                style={{ background: on ? TB.on : undefined, color: on || atual ? "#FFFFFF" : TB.txt }}
+                onMouseOver={(e) => { if (!on) e.currentTarget.style.background = TB.hv; }}
+                onMouseOut={(e) => { if (!on) e.currentTarget.style.background = ""; }}
+              >
+                <span className="h-2 w-2 rounded-full" style={{ background: g.cor }} />
+                {g.curto}
+                {badge > 0 && (
+                  <span className="rounded-full bg-[#E5484D] px-1.5 text-[10px] font-bold leading-4 text-white">{badge > 99 ? "99+" : badge}</span>
+                )}
+                <ChevronDown className={cn("h-3.5 w-3.5 opacity-70 transition-transform", on && "rotate-180")} />
+                {atual && <span className="absolute inset-x-2.5 -bottom-[7px] h-[3px] rounded-full" style={{ background: g.cor }} />}
+              </button>
+            );
+          })}
+        </nav>
 
-      {/* Navegação */}
-      <nav className="flex-1 overflow-y-auto px-3 py-3.5 flex flex-col gap-3">
-        {/* Favoritos: sempre abertos */}
-        <div className={cn("flex flex-col gap-0.5", organizando && "hidden")}>
-          <div
-            className="flex items-center gap-2 w-full px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.09em]"
-            style={{ color: COR_FAVORITOS }}
-          >
-            <Star className="h-3 w-3 shrink-0" fill={COR_FAVORITOS} />
-            <span className="flex-1 text-left">Favoritos</span>
-          </div>
-          {favs.length ? (
-            <div className="flex flex-col gap-px">{favs.map((x) => linha(x.it, x.cor, true))}</div>
-          ) : (
-            <p className="px-3 pb-1 text-[11.5px] leading-snug text-[color:var(--sb-txt2)]">
-              Passe o mouse num item do menu e clique na estrela para fixá-lo aqui.
-            </p>
+        {/* Busca */}
+        <div className="relative ml-1 shrink-0">
+          <label className="flex h-8 w-[150px] items-center gap-2 rounded-lg px-2.5 md:w-[230px]" style={{ background: TB.hv, color: TB.txt2 }}>
+            <Search className="h-4 w-4 shrink-0" />
+            <input
+              ref={buscaRef}
+              value={q}
+              onChange={(e) => { setQ(e.target.value); setSel(0); setBuscaAberta(true); setAberto(null); }}
+              onFocus={() => { setBuscaAberta(true); setAberto(null); }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(s + 1, achados.length - 1)); }
+                if (e.key === "ArrowUp") { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)); }
+                if (e.key === "Enter" && achados[sel]) irPara((achados[sel].aba ?? achados[sel].item).url);
+              }}
+              placeholder="Buscar tela"
+              aria-label="Buscar tela"
+              className="w-full min-w-0 bg-transparent text-[13.5px] text-white outline-none placeholder:text-[#9AA3B2]"
+            />
+            <kbd className="hidden whitespace-nowrap rounded border border-white/15 px-1 text-[10px] md:inline">Ctrl K</kbd>
+          </label>
+          {buscaAberta && termo && (
+            <div className="absolute right-0 top-10 z-50 w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl">
+              {achados.length === 0 ? (
+                <p className="px-3 py-2 text-[13px] text-muted-foreground">Nenhuma tela com “{q.trim()}”.</p>
+              ) : (
+                achados.slice(0, 12).map((a, i) => {
+                  const url = (a.aba ?? a.item).url;
+                  return (
+                    <button
+                      key={url + i}
+                      type="button"
+                      onMouseEnter={() => setSel(i)}
+                      onClick={() => irPara(url)}
+                      className={cn("flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px]", i === sel && "bg-accent text-accent-foreground")}
+                    >
+                      <a.item.icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1">
+                        {a.item.title}
+                        {a.aba && <span className="text-muted-foreground"> · {a.aba.nome}</span>}
+                      </span>
+                      <span className="shrink-0 text-[11.5px] text-muted-foreground">{a.grupo.curto}</span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           )}
         </div>
+        <div className="ml-1 flex shrink-0 items-center gap-1 [&_button]:text-[#D5DBE4] [&_button:hover]:bg-[#262C36] [&_button:hover]:text-white">{direita}</div>
 
-        {organizando && (
-          <div className="flex flex-col gap-1.5 rounded-[9px] border border-dashed border-[var(--sb-borda)] px-3 py-2 text-[11.5px] leading-snug text-[color:var(--sb-txt2)]">
-            <span>Arraste os grupos e os itens (ou use as setas). Solte um item sobre o título de outro grupo para mudá-lo de grupo.</span>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setOrganizando(false)} className="rounded-md bg-primary px-2.5 py-1 text-[12px] font-semibold text-white">Pronto</button>
-              <button type="button" onClick={() => { if (window.confirm("Voltar o menu para a ordem padrão?")) restaurarOrdem(); }} className="rounded-md px-2.5 py-1 text-[12px] text-[color:var(--sb-txt)] hover:bg-[var(--sb-hv)]">Ordem padrão</button>
+        {aberto === TODOS && (
+          <div className="absolute left-2 right-2 top-12 z-50 max-h-[75vh] overflow-y-auto rounded-b-xl border border-t-0 border-border bg-popover pb-2 text-popover-foreground shadow-xl">
+            {grupos.map((g) => (
+              <div key={g.label}>
+                <div className="flex items-center gap-2 px-4 pb-1 pt-3 text-[12px] font-bold text-muted-foreground">
+                  <span className="h-2 w-2 rounded-full" style={{ background: g.cor }} />
+                  {g.label}
+                </div>
+                <div className="px-2">{g.items.map(itemDoQuadro)}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Quadro do módulo */}
+        {grupoAberto && (
+          <div
+            className="absolute top-12 z-50 overflow-hidden rounded-b-xl border border-t-0 border-border bg-popover text-popover-foreground shadow-xl"
+            style={{
+              width: `min(${larguraQuadro}px, calc(100vw - 16px))`,
+              left: `clamp(8px, ${posQuadro}px, calc(100vw - ${larguraQuadro}px - 8px))`,
+            }}
+          >
+            <div className="h-[3px]" style={{ background: grupoAberto.cor }} />
+            <div className="px-4 pb-1 pt-3 text-[12px] font-bold text-muted-foreground">{grupoAberto.label}</div>
+            <div className={cn("grid gap-x-2 px-2 pb-2", grupoAberto.items.length > 4 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1")}>
+              {grupoAberto.items.map(itemDoQuadro)}
             </div>
           </div>
         )}
-        {grupos.map((g, gi) => {
-          const itens = g.items.filter((it) => temAcesso(it.modulo));
-          if (itens.length === 0 && !organizando) return null;
-          if (organizando) {
-            return (
-              <div
-                key={g.label}
-                className={cn("flex flex-col gap-0.5 rounded-md border-t-2 border-transparent", sobre === "g:" + g.label && "border-[color:var(--sb-txt)]", arrastando?.id === g.label && "opacity-40")}
-                onDragOver={(e) => { if (arrastando) { e.preventDefault(); setSobre("g:" + g.label); } }}
-                onDrop={(e) => { e.preventDefault(); soltar(g.label, null); }}
-              >
-                <div
-                  draggable
-                  onDragStart={(e) => { setArrastando({ tipo: "grupo", id: g.label }); e.dataTransfer.effectAllowed = "move"; }}
-                  onDragEnd={() => { setArrastando(null); setSobre(null); }}
-                  className="flex items-center gap-2 w-full px-2 py-1.5 text-[11px] font-bold uppercase tracking-[0.09em] cursor-grab active:cursor-grabbing"
-                  style={{ color: "var(--sb-grupo)" }}
-                >
-                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-[color:var(--sb-txt2)]" />
-                  <span className="h-3 w-[3px] rounded-full shrink-0" style={{ background: g.cor }} />
-                  <span className="flex-1 text-left truncate">{g.label}</span>
-                  <button type="button" disabled={gi === 0} onClick={() => moverGrupo(g.label, gi - 1)} className={botaoSeta} aria-label="Subir grupo" title="Subir grupo">
-                    <ArrowUp className="h-3 w-3" />
-                  </button>
-                  <button type="button" disabled={gi === grupos.length - 1} onClick={() => moverGrupo(g.label, gi + 1)} className={botaoSeta} aria-label="Descer grupo" title="Descer grupo">
-                    <ArrowDown className="h-3 w-3" />
-                  </button>
-                </div>
-                <div className="flex flex-col gap-px pl-2">
-                  {itens.length ? itens.map((it, i) => linhaOrganizar(it, g, i, itens.length)) : (
-                    <span className="px-2 py-1 text-[11.5px] text-[color:var(--sb-txt2)]">vazio — solte um item aqui</span>
-                  )}
-                </div>
-              </div>
-            );
-          }
-          const aberto = abertos[g.label];
-          return (
-            <div key={g.label} className="flex flex-col gap-0.5">
-              <button
-                onClick={() => setAbertos((a) => ({ ...a, [g.label]: !a[g.label] }))}
-                className="flex items-center gap-2 w-full px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.09em] rounded-md hover:bg-[var(--sb-hv)] transition"
-                style={{ "--cor": g.cor, color: "var(--sb-grupo)" } as CSSProperties}
-              >
-                <span className="h-3 w-[3px] rounded-full shrink-0" style={{ background: g.cor }} />
-                <span className="flex-1 text-left">{g.label}</span>
-                <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", !aberto && "-rotate-90")} />
-              </button>
-              {aberto && <div className="flex flex-col gap-px">{itens.map((it) => linha(it, g.cor, false))}</div>}
-            </div>
-          );
-        })}
-      </nav>
-
-      {/* Usuário */}
-      <div className="px-3 py-3 border-t border-[var(--sb-borda)] flex items-center gap-2.5">
-        <div className="h-[30px] w-[30px] rounded-full bg-[var(--sb-avatar)] text-[color:var(--sb-txt2)] flex items-center justify-center text-xs font-semibold shrink-0">
-          {iniciais}
-        </div>
-        <div className="flex-1 min-w-0 flex flex-col">
-          <span className="text-[color:var(--sb-txt)] text-[12.5px] font-medium truncate">{email ? email.split("@")[0] : "Usuário"}</span>
-          <span className="text-[color:var(--sb-txt2)] text-[11px] truncate">{email || "—"}</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => { setOrganizando((v) => !v); setArrastando(null); setSobre(null); }}
-          title={organizando ? "Terminar de organizar" : "Organizar o menu (mudar a ordem)"}
-          aria-label="Organizar o menu"
-          className={cn("rounded-md p-1.5 transition hover:bg-[var(--sb-hv)]", organizando ? "text-white bg-primary" : "text-[color:var(--sb-txt2)]")}
-        >
-          <ArrowUpDown className="h-4 w-4" />
-        </button>
       </div>
-    </aside>
+
+      {/* Linha 2: onde estou + acesso rápido */}
+      <div className="flex min-h-[56px] flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-border bg-background/90 px-4 py-2 backdrop-blur md:px-8">
+        <div className="flex min-w-0 max-w-full flex-col gap-0.5">
+          <div className="text-[11.5px] font-medium text-muted-foreground">{crumbGrupo}</div>
+          <h1 className="truncate text-[19px] font-semibold leading-tight tracking-tight text-foreground">{titulo}</h1>
+        </div>
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto md:ml-auto [scrollbar-width:none]">
+          {favs.length > 0 && (
+            <span className="flex shrink-0 items-center gap-1 pr-1 text-[11.5px] font-medium text-muted-foreground">
+              <Star className="h-3.5 w-3.5" style={{ color: COR_FAVORITOS }} fill={COR_FAVORITOS} />
+              <span className="hidden lg:inline">Acesso rápido</span>
+            </span>
+          )}
+          {favs.map(({ it }) => {
+            const ativo = local?.item === it;
+            return (
+              <Link
+                key={it.url}
+                to={it.url}
+                title={it.title}
+                className={cn(
+                  "flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] transition-colors",
+                  ativo ? "border-primary bg-primary text-primary-foreground" : "border-input bg-card text-foreground hover:bg-muted",
+                )}
+              >
+                <it.icon className="h-3.5 w-3.5 shrink-0" />
+                {it.title}
+              </Link>
+            );
+          })}
+          {carregado && favs.length === 0 && (
+            <span className="hidden text-[12px] text-muted-foreground md:inline">
+              Para o acesso rápido: abra um módulo no topo e clique na estrela da tela.
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

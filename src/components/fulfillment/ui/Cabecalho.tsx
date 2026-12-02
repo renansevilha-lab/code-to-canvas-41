@@ -221,7 +221,7 @@ export function CabecalhoFulfillment({ emp, mkt, aba, onEmp, onMkt, onAba, onIr,
       </header>
 
       {/* filtro global */}
-      <div className="pm-ui" style={{ position: "sticky", top: 69, zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 16px", padding: "7px 12px", borderRadius: 12, background: "var(--pm-s)", border: "1px solid var(--pm-bs)", boxShadow: "var(--pm-shl)" }}>
+      <div className="pm-ui" style={{ position: "sticky", top: "var(--topo, 69px)", zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 16px", padding: "7px 12px", borderRadius: 12, background: "var(--pm-s)", border: "1px solid var(--pm-bs)", boxShadow: "var(--pm-shl)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 12, color: "var(--pm-t3)", fontWeight: 500 }}>Empresa</span>
           <div style={segGrupo}>

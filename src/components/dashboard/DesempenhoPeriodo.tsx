@@ -407,7 +407,7 @@ export function DesempenhoPeriodo(p: {
     <section className="pm-ui gz-ui" style={{ display: "flex", flexDirection: "column", gap: 16, color: "var(--pm-t)", fontSize: 14 }}>
       {/* cabeçalho da tela: trilha + ações, título; filtros de período em pílula (fixos ao rolar) */}
       {/* trilha e título já estão no topo do app (Visão / Dashboard): aqui só filtros e ações */}
-      <div style={{ position: "sticky", top: 69, zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px", padding: "8px 0", background: "var(--pm-bg)", borderBottom: "1px solid var(--pm-b)" }}>
+      <div style={{ position: "sticky", top: "var(--topo, 69px)", zIndex: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px", padding: "8px 0", background: "var(--pm-bg)", borderBottom: "1px solid var(--pm-b)" }}>
         <div style={segGrupo}>
           {p.presets.map((x) => <button key={x.id} type="button" className="gz-chip" data-on={p.preset === x.id} onClick={() => { setHover(null); p.onPreset(x.id); }}>{x.nome.toLowerCase()}</button>)}
           <Personalizado ativo={p.preset === "custom"} custom={p.custom} onCustom={p.onCustom} />

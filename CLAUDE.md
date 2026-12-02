@@ -1311,8 +1311,8 @@ mesma loja ("a Shopee limita 50 por vez") e responde 200 com `ok:false` e 0 etiq
 enviadas" como sucesso e o `aplicar` desfazia a TAG. A linha 15679 · SPX · 5un (155 pedidos: Ottz 102, Bumi 53) ficou
 travada das 07h06 às 08h49 (11 tentativas). Agora o `reservar` pega os 50 de prazo (`ship_by_date`) mais curto por loja
 Shopee; o resto fica na fila (`ficaram_para_proxima` na resposta) e o próximo clique faz a próxima TAG. ML sem limite.
-Bloco de 50 = job de ~830 kB na fila própria, impresso normal. Pendente: a tela tratar `ok:false` do `imprimir` como
-aviso com a `mensagem` (hoje vira toast de sucesso com 0). Lote pequeno que sai com 0 logo depois da venda = etiqueta
+Bloco de 50 = job de ~830 kB na fila própria, impresso normal. A tela trata `ok:false` do `imprimir` como
+aviso com a `mensagem` (Separação, Lotes do dia, Multi SKU, A enviar/Risco). Lote pequeno que sai com 0 logo depois da venda = etiqueta
 ainda não gerada pela Shopee (o `pregerar` grava minutos depois); clicar de novo resolve.
 
 ## 5.5.0 Embalar sem esperar o Tiny (27/nov/2026, pedido do dono)
@@ -5585,6 +5585,7 @@ a rota de antes (filtros na URL, links antigos valem); a barra de abas é desenh
 casa. Grupos nascem fechados (abre o da tela atual) e **Favoritos** (estrela no item) ficam numa
 seção fixa no topo — os dois em `localStorage` (`menu.gruposAbertos`, `menu.favoritos`), por
 navegador. Tela nova que for aba de outra: só acrescentar em `abas`.
+**Menu em BARRA NO TOPO (02/dez/2026, decisão do dono entre 3 propostas — https://claude.ai/artifact/749uxiDtqXpqs6CJoAUS3J):** o menu lateral saiu; `MenuTopo` (mesmo arquivo `AppSidebar.tsx`, montado no `__root`) = linha escura com os módulos (nome curto em `NavGroup.curto`: Visão, Operação, Canais, Finanças, IA, Admin; cada um abre um quadro com as telas e as abas, por clique ou ao passar o mouse), busca de telas (Ctrl+K, sem acento, telas e abas) e tema/Sair; linha clara com onde a pessoa está + **Acesso rápido** = os favoritos (`menu.favoritos`, estrela no quadro). No celular os módulos viram um botão "Menu" com tudo. Permissões, contador de anomalias, ordem salva (`menu.ordem`, agora só lida) e `AbasDaTela` iguais; o modo de arrastar a ordem saiu. **Regra: o topo mede a própria altura e publica `--topo` no `<html>` (108 px com os dois níveis); o que gruda abaixo dele usa `top: var(--topo, 69px)`, nunca um número fixo** (trocados em OrdemNova, DesempenhoPeriodo, Cabecalho e Packing do Fulfillment, TelaAnuncio e o kit de Promoções).
 
 **Padrões a manter:**
 - `QueryClient` no nível de módulo, com `refetchOnWindowFocus: false`,

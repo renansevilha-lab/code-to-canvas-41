@@ -406,7 +406,7 @@ export function TabelaPromo({
           </div>
           <div className="overflow-x-auto xl:overflow-visible" style={{ borderTop: "1px solid var(--pm-b)" }}>
             <div style={{ minWidth: 1014 }}>
-              <div style={{ display: "grid", gridTemplateColumns: COLS, alignItems: "center", height: 34, background: "var(--pm-s2)", fontSize: 11.5, fontWeight: 500, color: "var(--pm-t3)", position: "sticky", top: 66, zIndex: 5, borderBottom: "1px solid var(--pm-b)", boxShadow: "0 2px 6px -4px oklch(0.2 0.02 270 / 0.35)" }}>
+              <div style={{ display: "grid", gridTemplateColumns: COLS, alignItems: "center", height: 34, background: "var(--pm-s2)", fontSize: 11.5, fontWeight: 500, color: "var(--pm-t3)", position: "sticky", top: "calc(var(--topo, 69px) - 3px)", zIndex: 5, borderBottom: "1px solid var(--pm-b)", boxShadow: "0 2px 6px -4px oklch(0.2 0.02 270 / 0.35)" }}>
                 <div style={{ display: "flex", justifyContent: "center" }}>
                   <Check on={allOn} onClick={() => { const n = new Set(sel); visKeys.forEach((k) => { if (allOn) n.delete(k); else n.add(k); }); setSel(n); }} />
                 </div>

@@ -151,7 +151,7 @@ export function OrdemNova(p: OrdemNovaProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       {/* cabeçalho fixo */}
-      <section style={{ ...cartaoR, padding: "14px 16px", position: "sticky", top: 69, zIndex: 5 }}>
+      <section style={{ ...cartaoR, padding: "14px 16px", position: "sticky", top: "var(--topo, 69px)", zIndex: 5 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <BotaoR pequeno onClick={p.onVoltar}><ChevronLeft size={13} /> Quadro</BotaoR>
           <div style={{ flex: 1, minWidth: 200 }}>

@@ -76,7 +76,7 @@ export function CabecalhoAnuncio({ produto, custo, faixa, canal, empresa, onDest
   const ini = (produto.nome ?? "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
   const tipo = produto.tipo === "K" ? "Kit" : produto.tipo === "V" ? "Com variações" : "Simples";
   return (
-    <div style={{ position: "sticky", top: 69, zIndex: 20, background: "var(--pm-s)", border: "1px solid var(--pm-bs)", borderRadius: 14, boxShadow: "var(--pm-shm)", display: "flex", flexDirection: "column" }}>
+    <div style={{ position: "sticky", top: "var(--topo, 69px)", zIndex: 20, background: "var(--pm-s)", border: "1px solid var(--pm-bs)", borderRadius: 14, boxShadow: "var(--pm-shm)", display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 14px", padding: "10px 14px" }}>
         <Link to="/ia/anuncios" search={{ ver: "produtos" }} title="Voltar à lista de produtos" className="pm-hv" style={{ ...btnSec, paddingLeft: 6 }}><ChevronLeft className="h-4 w-4" />Lista</Link>
         {produto.foto

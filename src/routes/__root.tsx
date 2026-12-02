@@ -3,10 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Component, useEffect, useState, type ReactNode } from "react";
 
 
-import { LogOut, Moon, PanelLeft, Sun } from "lucide-react";
+import { LogOut, Moon, Sun } from "lucide-react";
 import { SCRIPT_TEMA, useTema } from "@/lib/tema";
 import appCss from "../styles.css?url";
-import { AbasDaTela, AppSidebar, crumbDaRota } from "@/components/AppSidebar";
+import { AbasDaTela, MenuTopo, crumbDaRota } from "@/components/AppSidebar";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthGate } from "@/components/AuthGate";
 import { AvisoSiteAntigo } from "@/components/AvisoSiteAntigo";
@@ -178,59 +178,29 @@ function AppShell() {
   // Só age fora do expediente (18h–7h) para não derrubar a bancada no meio do dia.
   useLogoutInatividade(signOut);
   const pathname = useRouterState({ select: (r) => r.location.pathname });
-  const { grupo, titulo } = crumbDaRota(pathname);
+  const { titulo } = crumbDaRota(pathname);
   // Título da aba = tela atual (várias abas do sistema abertas ficam distinguíveis).
   useEffect(() => {
     document.title = titulo ? `${titulo} · Ottz Commerce` : "Ottz Commerce";
   }, [titulo]);
-  // Menu recolhível (persistido). Inicia aberto no SSR/primeiro render e lê o
-  // localStorage após montar — evita mismatch de hidratação.
-  const [navAberto, setNavAberto] = useState(true);
-  useEffect(() => {
-    try { setNavAberto(localStorage.getItem("nav.aberto") !== "0"); } catch { /* noop */ }
-  }, []);
-  function toggleNav() {
-    setNavAberto((v) => {
-      const nv = !v;
-      try { localStorage.setItem("nav.aberto", nv ? "1" : "0"); } catch { /* noop */ }
-      return nv;
-    });
-  }
+  const email = user?.email ?? "";
+  // Menu em barra no topo (02/dez/2026, decisão do dono) — ver MenuTopo.
   return (
-    <div className="min-h-screen flex w-full bg-background">
-      {navAberto && <AppSidebar />}
+    <div className="min-h-screen flex w-full flex-col bg-background">
+      <MenuTopo
+        direita={
+          <>
+            <BotaoTema />
+            {user && (
+              <Button variant="ghost" size="sm" onClick={() => signOut()} title={email ? `Sair (${email})` : "Sair"}>
+                <LogOut className="h-4 w-4" />
+                <span className="ml-1.5 hidden sm:inline">Sair</span>
+              </Button>
+            )}
+          </>
+        }
+      />
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-border px-8 py-3.5 bg-background/85 backdrop-blur">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleNav}
-            title={navAberto ? "Recolher menu" : "Expandir menu"}
-            aria-label={navAberto ? "Recolher menu" : "Expandir menu"}
-            className="shrink-0 -ml-2 h-9 w-9"
-          >
-            <PanelLeft className="h-5 w-5" />
-          </Button>
-          <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-            <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground font-medium">
-              <span>{grupo}</span>
-              <span className="opacity-50">/</span>
-              <span className="text-foreground">{titulo}</span>
-            </div>
-            <h1 className="text-[21px] font-semibold tracking-tight text-foreground leading-none">{titulo}</h1>
-          </div>
-          <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground font-medium">
-            <span className="h-1.5 w-1.5 rounded-full bg-success" />
-            <span className="hidden sm:inline">Sincronizado</span>
-          </div>
-          <BotaoTema />
-          {user && (
-            <Button variant="ghost" size="sm" onClick={() => signOut()}>
-              <LogOut className="h-4 w-4" />
-              <span className="ml-1.5 hidden sm:inline">Sair</span>
-            </Button>
-          )}
-        </header>
         <main className="flex-1 min-w-0">
           <PerfilGate>
             <AbasDaTela />
