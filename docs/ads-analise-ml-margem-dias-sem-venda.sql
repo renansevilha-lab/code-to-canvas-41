@@ -1,0 +1,11 @@
+-- 01/dez/2026 — ads_analise_anuncio_ml: o ADS dos dias sem venda do SKU entra na margem depois do ADS.
+-- Migração ads_analise_ml_margem_dias_sem_venda (troca de 3 trechos da função no ar, conferida na própria migração).
+-- Antes: 'margem_pos_ads' = margem_sku - gasto só quando havia margem do SKU no dia; dia sem venda ficava nulo e o gasto sumia da soma.
+-- Agora (só nos dias cobertos pela ads_metrica_anuncio_dia, ~60 dias; fora dela segue nulo):
+--   'margem_pos_ads', case when f.margem_sku is not null then round(f.margem_sku - f.gasto, 2)
+--                          when coalesce(f.venda_sku, 0) = 0 and f.gasto > 0 and f.data between v_mv_ini and v_mv_fim then round(-f.gasto, 2) end
+--   v_mv_ini/v_mv_fim = min/max(data) da ads_metrica_anuncio_dia (marketplace mercadolivre, nivel sku).
+-- Baseline: _bkp_ads_analise_ml_01dez (tipo camp|item, chave, r = resposta de antes). 70/70 iguais fora a margem dos dias sem venda.
+-- Rollback: refazer as 3 trocas ao contrário:
+--   tirar " v_mv_ini date; v_mv_fim date;" da declaração, tirar o select min/max depois de v_primeira,
+--   e voltar 'margem_pos_ads', case when f.margem_sku is not null then round(f.margem_sku - f.gasto, 2) end
