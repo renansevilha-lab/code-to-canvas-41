@@ -595,6 +595,49 @@ async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolea
   if (st !== "CANCELLED") return { ok: false, codigo: "nao_cancelado", erro: `o pedido está ${st} na Shopee, não cancelado: não gero devolução de pedido ativo` };
   return { ok: true, guard: "cancelado_na_shopee" };
 }
+/** Venda da SVL faturada pelo TINY (antes do emissor do sistema): acha a nota no espelho fiscal (fiscal_nfe, XML no bucket).
+ *  O Tiny da SVL foi desativado em 03/dez/2026: a devolução dessas vendas passa a sair pelo emissor do sistema, espelhando
+ *  essa nota. Ordem: chave já conhecida (devolucao_auto.chave_venda) → candidatas pelo valor, UF e data, confirmadas pelo
+ *  número do pedido DENTRO do XML (o Tiny põe o pedido da Shopee na nota). Nunca chuta: sem o pedido no XML, não é a nota. */
+const SVL_ESPELHO_DESDE = "2026-09-05"; // o espelho fiscal da SVL tem todos os dias listados a partir de 03/09
+async function vendaTinyDoPedido(pedido: string): Promise<{ venda?: any; codigo?: string; erro?: string }> {
+  const db = admin();
+  if (!pedido) return { codigo: "sem_nota_do_sistema", erro: "informe o pedido" };
+  const { data: eSvl } = await db.from("nfe_emitente").select("id, cnpj").eq("apelido", "svl").single();
+  const { data: ped } = await db.from("pedidos").select("shop_id").eq("id", pedido).maybeSingle();
+  const canal = Number(ped?.shop_id) === 759046323 ? "shopee_bumi" : "tiny_svl";
+  const cols = "chave, numero, serie, emit_doc, xml_path, cancelada, dia, v_nf";
+  const montar = (f: any) => ({ id: null, emitente_id: eSvl!.id, chave: f.chave, numero: Number(f.numero), serie: Number(f.serie), pedido_ref: pedido, canal, xml_path: f.xml_path,
+    dados: { origem_venda: "tiny_svl" } });
+  const conferir = (f: any) => f.cancelada ? { codigo: "venda_cancelada", erro: `a nota de venda ${f.numero}/${f.serie} foi cancelada: não há o que devolver` }
+    : !f.xml_path ? { codigo: "sem_nota_do_sistema", erro: `a nota de venda ${f.numero}/${f.serie} está no espelho, mas o XML ainda não foi importado` } : { venda: montar(f) };
+  const { data: da } = await db.from("devolucao_auto").select("chave_venda").eq("conta", "svl").eq("order_sn", pedido).maybeSingle();
+  if (da?.chave_venda) {
+    const { data: f } = await db.from("fiscal_nfe").select(cols).eq("chave", da.chave_venda).maybeSingle();
+    if (f && f.emit_doc === eSvl!.cnpj) return conferir(f);
+    if (!f) return { codigo: "sem_nota_do_sistema", erro: `a nota de venda (chave ${da.chave_venda}) não está no espelho fiscal: venda anterior a ${SVL_ESPELHO_DESDE.split("-").reverse().join("/")}` };
+  }
+  const { data: pts } = await db.from("pedidos_tiny").select("valor_total, data_pedido, cliente_uf").eq("numero_ecommerce", pedido).order("data_pedido", { ascending: false }).limit(1);
+  const pt = (pts ?? [])[0] as any;
+  if (!pt) return { codigo: "sem_nota_do_sistema", erro: "o pedido não está no espelho do Tiny" };
+  const d0 = String(pt.data_pedido).slice(0, 10);
+  const d1 = new Date(Date.parse(d0 + "T12:00:00Z") + 6 * 86400000).toISOString().slice(0, 10);
+  const v = Number(pt.valor_total ?? 0);
+  let q = db.from("fiscal_nfe").select(cols).eq("conta", "svl").eq("emit_doc", eSvl!.cnpj).eq("tp_nf", 1).eq("fin_nfe", 1)
+    .gte("v_nf", v - 0.05).lte("v_nf", v + 0.05).gte("dia", d0).lte("dia", d1).not("xml_path", "is", null).order("dia").limit(200);
+  if (pt.cliente_uf) q = q.eq("dest_uf", pt.cliente_uf);
+  const { data: cands, error } = await q;
+  if (error) return { codigo: "erro", erro: "não li o espelho fiscal: " + error.message };
+  const lista = (cands ?? []) as any[];
+  for (let i = 0; i < lista.length; i += 12) {
+    const lote = lista.slice(i, i + 12);
+    const achou = await Promise.all(lote.map(async (f) => { try { return (await xmlDoBucket(f.xml_path)).includes(pedido) ? f : null; } catch { return null; } }));
+    const f = achou.find(Boolean);
+    if (f) return conferir(f);
+  }
+  if (d0 >= SVL_ESPELHO_DESDE) return { codigo: "sem_nf_venda", erro: `a SVL não emitiu nota de venda para este pedido (nenhuma nota de ${d0} a ${d1} cita o pedido): não há o que devolver` };
+  return { codigo: "sem_nota_do_sistema", erro: `venda de ${d0}, anterior ao espelho fiscal da SVL: a nota de venda não está guardada` };
+}
 async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; recorte?: Recorte | null } | null }): Promise<RespDev> {
   const db = admin();
   if (!MOTIVOS_DEV.includes(o.motivo)) return { status: 400, body: { ok: false, codigo: "erro", erro: "motivo inválido" } };
@@ -610,6 +653,11 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
       const { data: eT } = await db.from("nfe_emitente").select("id").eq("cnpj", fn.emit_doc).maybeSingle();
       if (eT) venda = { id: null, emitente_id: eT.id, chave: fn.chave, numero: Number(fn.numero), serie: Number(fn.serie), pedido_ref: "ensaio", canal: "ensaio", xml_path: fn.xml_path, dados: {} };
     }
+  }
+  if (!venda && !o.teste && o.pedido) {
+    const vt = await vendaTinyDoPedido(String(o.pedido));
+    if (!vt.venda) return { status: 404, body: { ok: false, codigo: vt.codigo, erro: vt.erro } };
+    venda = vt.venda;
   }
   if (!venda || !venda.xml_path) return { status: 404, body: { ok: false, codigo: "sem_nota_do_sistema", erro: "não há nota de venda autorizada pelo sistema para este pedido" } };
   const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", venda.emitente_id).single();
@@ -636,9 +684,17 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "devolucao").eq("pedido_ref", venda.pedido_ref).maybeSingle();
   if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
     return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `este pedido já tem devolução pelo sistema (${ja.estado})`, nota: { numero: ja.numero, serie: ja.serie, chave: ja.chave, estado: ja.estado } } };
+  // a mesma nota de venda já devolvida (por outro pedido_ref ou pelo Tiny)
+  const { data: jaChave } = await db.from("nfe_emissao").select("numero, serie, chave, estado").eq("ambiente", 1).eq("operacao", "devolucao").eq("ref_chave", venda.chave)
+    .in("estado", ["autorizada", "enviando", "incerto"]).limit(1);
+  if ((jaChave ?? []).length) { const n = (jaChave as any[])[0]; return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `esta nota de venda já tem devolução pelo sistema (${n.numero}/${n.serie}, ${n.estado})`, nota: n } }; }
   if (eFull.apelido === "svl") {
-    const { data: noTiny } = await db.from("devolucoes_svl_base").select("id_nota, numero").eq("chave_referenciada", venda.chave).limit(1);
+    // só conta devolução VIVA no Tiny (4 aguardando recibo, 6 autorizada, 7 emitida, 8 registrada, 9 aguardando protocolo):
+    // rascunho pendente (1), rejeitada (5), cancelada (3) ou denegada (10) não devolve nada — e o Tiny da SVL foi desativado
+    const { data: noTiny } = await db.from("devolucoes_svl_base").select("id_nota, numero, situacao").eq("chave_referenciada", venda.chave).in("situacao", ["4", "6", "7", "8", "9"]).limit(1);
     if ((noTiny ?? []).length) return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `já existe devolução desta nota no Tiny (nº ${(noTiny as any[])[0].numero})`, no_tiny: true } };
+    const { data: noEsp } = await db.from("fiscal_nfe").select("numero, serie").eq("fin_nfe", 4).eq("ref_nfe", venda.chave).or("cancelada.is.null,cancelada.eq.false").limit(1);
+    if ((noEsp ?? []).length) return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `já existe devolução desta nota (nº ${(noEsp as any[])[0].numero}/${(noEsp as any[])[0].serie}, espelho fiscal)`, no_tiny: true } };
   }
   const gd = await guardaDevolucao(venda, o.motivo);
   if (!gd.ok) return { status: 409, body: { ok: false, codigo: gd.codigo, erro: gd.erro } };

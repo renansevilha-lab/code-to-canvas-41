@@ -1,5 +1,9 @@
 // ============================================================================
-// devolucao-auto v13 (02/dez/2026) — motor de NF de DEVOLUCAO automatica.
+// devolucao-auto v14 (03/dez/2026) — motor de NF de DEVOLUCAO automatica.
+// v14 (pedido do dono): o Tiny da SVL foi DESATIVADO. `processar` nao vai mais ao Tiny: a fila inteira entra em
+//   `nota_do_sistema` e o `sistema` emite pelo emissor do sistema, espelhando a nota de venda do proprio emissor ou a
+//   nota que o Tiny da SVL emitiu (espelho fiscal). Sem nota de venda = `sem_nf_venda`; nota de venda cancelada =
+//   `venda_nao_autorizada`. Crons que escreviam no Tiny SVL (158 emitir, 181 processar-historico) desligados.
 // v13 (pedido do dono): ?modulo=sistema[&max=2][&dry=1] EMITE a devolucao das vendas com nota do sistema (linhas
 //   `nota_do_sistema`) pelo emissor do sistema (nfe-emissor?modulo=devolucao: espelha a nota de venda, confere ao vivo
 //   que o pedido esta cancelado na Shopee ou tem reembolso aceito do pedido inteiro, numera e transmite). Autorizada ->
@@ -481,6 +485,10 @@ serve(async (req: Request) => {
           upd = { estado: "emitida", numero_nota: String(r.nota.numero), proxima_em: null, detalhe: `autorizada ${r.nota.chave} (emissor do sistema, NF ${r.nota.numero}/${r.nota.serie})` };
         } else if (cod === "ja_existe" && r?.no_tiny) {
           upd = { estado: "ja_existe", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
+        } else if (cod === "sem_nf_venda") {
+          upd = { estado: "sem_nf_venda", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
+        } else if (cod === "venda_cancelada") {
+          upd = { estado: "venda_nao_autorizada", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
         } else if (cod === "nao_cancelado") {
           upd = { estado: "nao_cancelado", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
         } else if (cod === "reembolso_parcial" || cod === "revisar_itens" || cod === "regime_nao_suportado" || cod === "canal_nao_suportado" || cod === "sem_nota_do_sistema") {
@@ -534,6 +542,46 @@ serve(async (req: Request) => {
     } catch (e) {
       return json({ erro: (e as Error).message }, 500);
     }
+  }
+
+  // v14 (03/dez/2026, pedido do dono): o Tiny da SVL foi DESATIVADO. O `processar` não vai mais ao Tiny: todo pedido da
+  //   fila (cancelado ou reembolso aceito) entra em `nota_do_sistema` e o `sistema` emite a devolução pelo emissor do
+  //   sistema — a nota de venda vem do próprio emissor (vendas desde 02/12) ou do espelho fiscal das notas que o Tiny da
+  //   SVL emitiu (fiscal_nfe, confirmada pelo pedido dentro do XML). Sem nota de venda = `sem_nf_venda`.
+  if (modulo === "processar") {
+    const inicio = Date.now();
+    const dry = url.searchParams.get("dry") === "1";
+    const max = Math.min(Math.max(parseInt(url.searchParams.get("max") || "3", 10), 1), 20);
+    const { data: fila, error: eFila } = await supabase.from("view_devolucao_auto_candidatos_svl")
+      .select("order_sn, tiny_pedido_id, canal, caso, tentativas").order("data_pedido", { ascending: true }).limit(max);
+    if (eFila) return json({ erro: `fila: ${eFila.message}` }, 500);
+    const refs = ((fila || []) as any[]).map((f) => String(f.order_sn));
+    const notasApp = new Map<string, any>();
+    if (refs.length) {
+      const { data: nApp, error: eApp } = await supabase.from("nfe_emissao").select("pedido_ref, numero, serie, chave, estado")
+        .eq("ambiente", 1).eq("operacao", "venda").in("pedido_ref", refs).in("estado", ["autorizada", "enviando", "incerto"]);
+      if (eApp) return json({ erro: `notas do sistema: ${eApp.message}` }, 500);
+      for (const n of (nApp || []) as any[]) notasApp.set(String(n.pedido_ref), n);
+    }
+    const resultados: any[] = [];
+    for (const f of (fila || []) as any[]) {
+      const nApp = notasApp.get(String(f.order_sn));
+      const emEnvio = nApp && nApp.estado !== "autorizada";
+      resultados.push({ order_sn: f.order_sn, caso: f.caso, destino: emEnvio ? "aguardando_nota_de_venda" : "nota_do_sistema", nota_venda: nApp ? `${nApp.numero}/${nApp.serie}` : "Tiny SVL (espelho fiscal)" });
+      if (dry) continue;
+      const caso = f.caso === "historico_cancelado" ? "cancelado" : f.caso;
+      await supabase.from("devolucao_auto").upsert({
+        conta, order_sn: f.order_sn, tiny_pedido_id: f.tiny_pedido_id, canal: f.canal, caso, tentativas: Number(f.tentativas || 0),
+        ...(nApp ? { chave_venda: nApp.chave ?? null } : {}),
+        estado: emEnvio ? "sem_pedido_svl" : "nota_do_sistema",
+        proxima_em: emEnvio ? new Date(Date.now() + 30 * 60000).toISOString() : null,
+        detalhe: emEnvio ? `nota de venda do sistema ${nApp.numero}/${nApp.serie} ainda sem resposta da SEFAZ: confere de novo em 30 min`
+          : nApp ? `venda com nota do sistema (NF ${nApp.numero}/${nApp.serie}): devolução pelo emissor do sistema`
+          : "venda faturada pelo Tiny da SVL (desativado): devolução pelo emissor do sistema, espelhando a nota de venda guardada",
+        atualizado_em: new Date().toISOString(),
+      }, { onConflict: "conta,order_sn" });
+    }
+    return json({ modulo, conta, dry, processados: resultados.length, resultados, tempo_ms: Date.now() - inicio });
   }
 
   const { data: tk } = await supabase.from("oauth_tokens_tiny").select("access_token").eq("conta", conta).limit(1).single();
@@ -759,126 +807,6 @@ serve(async (req: Request) => {
         await sleep(300);
       }
       return json({ modulo, conta, dry, max, processados: resultados.length, resultados, tempo_ms: Date.now() - inicio });
-    }
-
-    if (modulo === "processar") {
-      const inicio = Date.now();
-      const dry = url.searchParams.get("dry") === "1";
-      const max = Math.min(Math.max(parseInt(url.searchParams.get("max") || "3", 10), 1), 10);
-      const orcamentoMs = Math.min(Math.max(parseInt(url.searchParams.get("orcamento") || "22", 10), 5), 50) * 1000;
-
-      // 1) espelho recente + chaves que faltam
-      const esp = await espelhar(supabase, token, 4, 20, 10000);
-      if ((esp.faltam_ler ?? 1) > 0) {
-        return json({ modulo, conta, aguardando_espelho: true, espelho: esp,
-          aviso: "ainda ha devolucoes da SVL sem a chave da venda lida — nao crio nada ate o espelho completar (anti-duplicata)" });
-      }
-
-      // 1b) v2 do Tiny em cooldown (cod 6): nao toca em nada ate passar
-      if (!dry) {
-        const { data: bloq } = await supabase.from("devolucao_auto").select("order_sn, proxima_em")
-          .eq("conta", conta).eq("estado", "pendente").gt("proxima_em", new Date().toISOString()).limit(1);
-        if ((bloq || []).length) {
-          return json({ modulo, conta, cooldown_v2: true, ate: (bloq as any[])[0].proxima_em,
-            aviso: "API v2 do Tiny bloqueada recentemente (cod 6) — rodada pulada para nao reiniciar o bloqueio" });
-        }
-      }
-
-      // 2) rodada anterior que morreu no meio: nao retenta, manda para revisao humana
-      const dezMin = new Date(Date.now() - 10 * 60000).toISOString();
-      await supabase.from("devolucao_auto").update({ estado: "revisar", detalhe: "rodada interrompida durante a criacao — conferir no Tiny SVL se a nota foi criada", atualizado_em: new Date().toISOString() })
-        .eq("conta", conta).eq("estado", "criando").lt("atualizado_em", dezMin);
-
-      // 3) fila
-      const { data: fila, error: eFila } = await supabase.from("view_devolucao_auto_candidatos_svl")
-        .select("order_sn, tiny_pedido_id, canal, caso, tentativas").order("data_pedido", { ascending: true }).limit(max);
-      if (eFila) return json({ erro: `fila: ${eFila.message}` }, 500);
-
-      // v12: vendas com nota do SISTEMA (sem a leitura, nao segue: mandaria ao Tiny uma venda que nao tem nota la)
-      const refsFila = ((fila || []) as any[]).map((f) => String(f.order_sn));
-      const notasApp = new Map<string, any>();
-      if (refsFila.length) {
-        const { data: nApp, error: eApp } = await supabase.from("nfe_emissao").select("pedido_ref, numero, serie, chave, estado")
-          .eq("ambiente", 1).eq("operacao", "venda").in("pedido_ref", refsFila).in("estado", ["autorizada", "enviando", "incerto"]);
-        if (eApp) return json({ erro: `notas do sistema: ${eApp.message}` }, 500);
-        for (const n of (nApp || []) as any[]) notasApp.set(String(n.pedido_ref), n);
-      }
-
-      const resultados: any[] = [];
-      for (const f of (fila || []) as any[]) {
-        if (Date.now() - inicio > orcamentoMs) break;
-        const tent = (f.tentativas || 0) + 1;
-        const agora = new Date().toISOString();
-        const nApp = notasApp.get(String(f.order_sn));
-        if (nApp) {
-          const autorizada = nApp.estado === "autorizada";
-          resultados.push({ order_sn: f.order_sn, caso: f.caso, codigo: autorizada ? "nota_do_sistema" : "nota_do_sistema_em_envio", nota_venda: `${nApp.numero}/${nApp.serie}`, dry });
-          if (!dry) {
-            await supabase.from("devolucao_auto").upsert({
-              conta, order_sn: f.order_sn, tiny_pedido_id: f.tiny_pedido_id, canal: f.canal, caso: f.caso, tentativas: tent, atualizado_em: agora,
-              chave_venda: nApp.chave ?? null,
-              // nota ainda em envio/incerta: volta em 30 min (estado que a view relê, sem acionar a pausa da v2)
-              estado: autorizada ? "nota_do_sistema" : "sem_pedido_svl",
-              proxima_em: autorizada ? null : new Date(Date.now() + 30 * 60000).toISOString(),
-              detalhe: autorizada
-                ? `venda com nota emitida pelo sistema (NF ${nApp.numero}/${nApp.serie}): a devolucao sai pelo emissor do sistema — aguardando essa rotina`
-                : `nota do sistema ${nApp.numero}/${nApp.serie} ainda sem resposta da SEFAZ: confere de novo em 30 min`,
-            }, { onConflict: "conta,order_sn" });
-          }
-          continue;
-        }
-        if (!dry) {
-          const { error: eIns } = await supabase.from("devolucao_auto").upsert({
-            conta, order_sn: f.order_sn, tiny_pedido_id: f.tiny_pedido_id, canal: f.canal, caso: f.caso,
-            estado: "criando", tentativas: tent, atualizado_em: agora,
-          }, { onConflict: "conta,order_sn" });
-          if (eIns) { resultados.push({ order_sn: f.order_sn, erro: eIns.message }); continue; }
-        }
-        const qs = new URLSearchParams({ modulo: "criar", conta, tiny_pedido_id: String(f.tiny_pedido_id), serie: SERIE_DEVOLUCAO_SVL });
-        if (!dry) qs.set("confirmar", "1");
-        let r: any = null;
-        try {
-          const resp = await fetch(`${SUPABASE_URL}/functions/v1/nf-devolucao?${qs}`, {
-            headers: { Authorization: `Bearer ${SRK}`, apikey: SRK },
-            signal: AbortSignal.timeout(45000),
-          });
-          const txt = await resp.text();
-          try { r = JSON.parse(txt); } catch { r = { codigo: "erro_http", erro: `${resp.status}: ${txt.substring(0, 200)}` }; }
-        } catch (e) {
-          r = { codigo: "erro_http", erro: (e as Error).message };
-        }
-        const res = {
-          order_sn: f.order_sn, caso: f.caso, codigo: r?.codigo ?? null, ok: r?.ok ?? null, dry: r?.dry ?? false,
-          guard: r?.guard ?? null, itens_parcial: r?.itens_parcial ?? null, nota_venda: r?.nota_venda_numero ?? null,
-          registro: r?.registro ?? null, existente: r?.existente ?? null, erro: r?.erro ?? null,
-          itens: dry ? (r?.payload?.nota_fiscal?.itens || []).map((x: any) => `${x.item.codigo} x${x.item.quantidade}`) : undefined,
-        };
-        resultados.push(res);
-        if (dry) continue;
-
-        const st = estadoDe(r, tent, f.caso);
-        const upd: Record<string, unknown> = {
-          estado: st.estado,
-          chave_venda: r?.chave_referenciada ?? null,
-          detalhe: (r?.erro || r?.guard || null)?.toString().slice(0, 500) ?? null,
-          itens_parcial: r?.itens_parcial ?? null,
-          proxima_em: st.reagendarMin ? new Date(Date.now() + st.reagendarMin * 60000).toISOString() : null,
-          atualizado_em: new Date().toISOString(),
-        };
-        if (st.estado === "criada") {
-          upd.id_nota_devolucao = r?.registro?.id ? Number(r.registro.id) : null;
-          upd.numero_nota = r?.registro?.numero ?? null;
-          if (r?.itens_divergem) { upd.estado = "revisar"; upd.detalhe = `Tiny desmembrou o KIT ao incluir: devolucao ficou com ${(r?.itens_criados || []).join(", ")} e a venda tem ${(r?.itens_enviados || []).join(", ")} — a emissao seria recusada (item sem chave da NF-e referenciada). Excluir a nota no Tiny e recriar (modulo recriar-kit).`; (res as any).kit_desmembrado = true; } // v10
-        } else if (st.estado === "ja_existe") {
-          upd.id_nota_devolucao = r?.existente?.id_nota ? Number(r.existente.id_nota) : null;
-          upd.numero_nota = r?.existente?.numero ?? null;
-        }
-        if (st.parar) upd.tentativas = tent - 1; // bloqueio da v2 nao conta tentativa
-        await supabase.from("devolucao_auto").update(upd).eq("conta", conta).eq("order_sn", f.order_sn);
-        if (st.parar) break;
-        await sleep(1500); // v2 do Tiny: 60 req/min nesta conta
-      }
-      return json({ modulo, conta, dry, espelho: esp, processados: resultados.length, resultados, tempo_ms: Date.now() - inicio });
     }
 
     return json({ erro: `modulo ${modulo} desconhecido`, modulos: ["status", "espelhar", "processar", "sistema", "processar-historico", "emitir", "varrer-historico", "recriar-kit"] }, 400);
