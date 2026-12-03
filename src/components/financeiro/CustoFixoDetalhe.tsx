@@ -1,78 +1,62 @@
-import { Fragment, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, ChevronRight, Repeat } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { toast } from "sonner";
 
-import { L, ddmm } from "@/components/dashboard/formato";
+import { L } from "@/components/dashboard/formato";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
 import { lerReaisBR } from "@/lib/numeroBR";
 
 // ============================================================================
-// Painel financeiro › "O que compõe o custo fixo" (02/dez/2026, pedido do dono):
-// cada categoria abre os fornecedores, cada fornecedor abre os lançamentos, e um
-// fornecedor pode virar "repetir todo mês" — regra em dre_gastos_recorrentes com
-// grupo_ref = grupo do fornecedor. A regra conta em todo mês desde o início, menos
-// nos meses que já têm o lançamento real desse fornecedor (o real vale; não conta
-// em dobro). Regra no banco: docs/dre-recorrente-por-fornecedor.sql.
+// Painel financeiro › "O que compõe o custo fixo" como PLANILHA (02/dez/2026, pedido do dono).
+// Linhas = fornecedores por categoria, colunas = últimos 6 meses + "Todo mês".
+// Célula digitada vai para dre_custo_fixo_valor e é o que conta no DRE (os lançamentos do Tiny
+// continuam no detalhe e entra um ajuste com a diferença). Apagar a célula volta ao valor do sistema.
+// "Todo mês" = regra em dre_gastos_recorrentes (grupo_ref): conta nos meses sem lançamento real.
+// Banco: docs/dre-custo-fixo-planilha.sql e docs/dre-recorrente-por-fornecedor.sql.
+// Teclado como planilha: setas movem, Enter/F2 ou digitar edita, Enter confirma e desce,
+// Tab vai para a direita, Esc cancela, Delete volta ao valor do sistema.
 // ============================================================================
 
 export interface MesFixo { mes: string; fixo: number; ads: number; despesas: number }
 
-// Colunas da view_dre_mensal que formam o custo_fixo_sem_ads → categoria do DRE (null = não abre).
-const FIXAS: Array<[string, string, string | null]> = [
-  ["pessoal", "Pessoal", "Pessoal"], ["aluguel", "Aluguel", "Aluguel"], ["administrativas", "Administrativas", "Administrativas"],
-  ["embalagem", "Embalagem", "Embalagem"], ["frete_logistica", "Frete e logística", "Frete/Logística"],
-  ["financeiras", "Financeiras", "Financeiras"], ["creative_revisar", "Pessoal/Creative (revisar)", "Pessoal/Creative (revisar)"],
-  ["outras", "Outras / a classificar", "Outras / a classificar"],
-  ["custos_full", "Custos do Full (ML e Shopee)", null], ["acelera", "Antecipação Shopee Acelera", null],
+const CATS: Array<[string, string]> = [
+  ["Pessoal", "Pessoal"], ["Aluguel", "Aluguel"], ["Administrativas", "Administrativas"], ["Embalagem", "Embalagem"],
+  ["Frete/Logística", "Frete e logística"], ["Financeiras", "Financeiras"], ["Pessoal/Creative (revisar)", "Pessoal/Creative (revisar)"],
+  ["Outras / a classificar", "Outras / a classificar"],
 ];
-
-interface Lanc { mes: string; categoria: string; fornecedor_nome: string | null; descricao: string | null; valor_total: number; data_vencimento: string | null; status: string | null; tiny_id: number | null; grupo: string }
-interface Regra { id: string; descricao: string; categoria: string; valor: number; mes_inicio: string; mes_fim: string | null; grupo_ref: string | null }
-
+const SO_LEITURA = new Set(["Bônus de produção (já no CMV)"]);
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const nomeMes = (m: string) => `${MESES[Number(m.slice(5, 7)) - 1]}/${m.slice(2, 4)}`;
+const somaMes = (m: string, k: number) => { const [a, b] = m.split("-").map(Number); const t = a * 12 + (b - 1) + k; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
 const n = (v: unknown) => Number(v ?? 0);
+const fmt = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const MONO = "pm-mono";
-const rot: CSSProperties = { fontSize: 11, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--pm-t3)", fontWeight: 600 };
 const sub: CSSProperties = { fontSize: 12, color: "var(--pm-t3)" };
-const btn: CSSProperties = { border: "1px solid var(--pm-bc)", background: "var(--pm-s)", color: "var(--pm-t2)", borderRadius: 8, height: 26, padding: "0 10px", cursor: "pointer", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" };
-const btnA: CSSProperties = { ...btn, background: "var(--pm-a)", borderColor: "var(--pm-a)", color: "var(--pm-on-a, #fff)" };
-const campo: CSSProperties = { border: "1px solid var(--pm-bc)", background: "var(--pm-s)", color: "var(--pm-t)", borderRadius: 8, height: 28, padding: "0 8px", fontSize: 12.5 };
-const mesAnterior = (m: string) => { const [a, b] = m.split("-").map(Number); return b === 1 ? `${a - 1}-12` : `${a}-${String(b - 1).padStart(2, "0")}`; };
-const val = (v: number | null) => (v == null ? "—" : L(v));
+const NUM_MESES = 6;
 
-export function CustoFixoDetalhe({ m, ant, parcial }: { m: MesFixo; ant: MesFixo | null; parcial: boolean }) {
+interface Lanc { mes: string; categoria: string; grupo: string; valor_total: number; status: string | null }
+interface Digitado { categoria: string; grupo: string; mes: string; valor: number; por: string | null }
+interface Regra { id: string; categoria: string; valor: number; mes_inicio: string; mes_fim: string | null; grupo_ref: string | null }
+interface Linha { cat: string; grupo: string; nova?: boolean }
+
+export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | null; parcial: boolean }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
-  const meses = [m.mes, ...(ant ? [ant.mes] : [])];
-  const [catAberta, setCatAberta] = useState<string | null>(null);
-  const [grupoAberto, setGrupoAberto] = useState<string | null>(null);
-  const [repetir, setRepetir] = useState<{ cat: string; grupo: string; valor: string; inicio: string } | null>(null);
-  const [salvando, setSalvando] = useState(false);
+  const meses = useMemo(() => Array.from({ length: NUM_MESES }, (_, i) => somaMes(m.mes, i - NUM_MESES + 1)), [m.mes]);
+  const COLS = NUM_MESES + 1; // + "Todo mês"
 
-  const totQ = useQuery({
-    queryKey: ["financeiro", "fixo-categoria", ...meses],
+  const sisQ = useQuery({
+    queryKey: ["financeiro", "planilha-sistema", ...meses],
     placeholderData: undefined,
     queryFn: async () => {
-      const { data, error } = await supabaseExternal.from("view_dre_mensal" as never).select(["mes", ...FIXAS.map(([k]) => k)].join(",")).in("mes", meses);
-      if (error) throw error;
-      return (data ?? []) as unknown as Array<Record<string, number | string>>;
-    },
-  });
-  const lancQ = useQuery({
-    queryKey: ["financeiro", "fixo-lancamentos", ...meses],
-    placeholderData: undefined,
-    queryFn: async () => {
-      const cats = FIXAS.map(([, , c]) => c).filter(Boolean) as string[];
       const todos: Lanc[] = [];
       for (let de = 0; ; de += 1000) {
-        const { data, error } = await supabaseExternal.from("view_dre_despesas_detalhe" as never)
-          .select("mes,categoria,fornecedor_nome,descricao,valor_total,data_vencimento,status,tiny_id,grupo")
-          .in("mes", meses).in("categoria", cats).eq("excluida", false)
-          .order("valor_total", { ascending: false }).range(de, de + 999);
+        const { data, error } = await supabaseExternal.from("view_dre_despesas_detalhe_sistema" as never)
+          .select("mes,categoria,grupo,valor_total,status").in("mes", meses).in("categoria", CATS.map(([c]) => c)).eq("excluida", false)
+          .order("mes").order("grupo").range(de, de + 999);
         if (error) throw error;
         todos.push(...((data ?? []) as unknown as Lanc[]));
         if ((data ?? []).length < 1000) break;
@@ -80,211 +64,321 @@ export function CustoFixoDetalhe({ m, ant, parcial }: { m: MesFixo; ant: MesFixo
       return todos;
     },
   });
-  const regrasQ = useQuery({
+  const digQ = useQuery({
+    queryKey: ["financeiro", "planilha-digitado", ...meses],
+    placeholderData: undefined,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.from("dre_custo_fixo_valor" as never).select("categoria,grupo,mes,valor,por").in("mes", meses);
+      if (error) throw error;
+      return (data ?? []) as unknown as Digitado[];
+    },
+  });
+  const regQ = useQuery({
     queryKey: ["financeiro", "fixo-regras"],
     placeholderData: undefined,
     queryFn: async () => {
-      const { data, error } = await supabaseExternal.from("dre_gastos_recorrentes" as never).select("id,descricao,categoria,valor,mes_inicio,mes_fim,grupo_ref");
+      const { data, error } = await supabaseExternal.from("dre_gastos_recorrentes" as never).select("id,categoria,valor,mes_inicio,mes_fim,grupo_ref");
       if (error) throw error;
       return (data ?? []) as unknown as Regra[];
     },
   });
+  const totQ = useQuery({
+    queryKey: ["financeiro", "planilha-totais", ...meses],
+    placeholderData: undefined,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.from("view_dre_mensal" as never).select("mes,custos_full,acelera,custo_fixo_sem_ads,ads,total_despesas").in("mes", meses);
+      if (error) throw error;
+      return (data ?? []) as unknown as Array<Record<string, number | string>>;
+    },
+  });
 
-  if (totQ.isLoading) return <div style={sub}>Carregando o custo fixo por categoria…</div>;
-  if (totQ.error) return <div style={{ ...sub, color: "var(--pm-r)" }}>Não consegui ler o custo fixo: {(totQ.error as Error).message}</div>;
+  // edições locais por cima do banco (aparecem na hora; o banco confirma em seguida)
+  const [local, setLocal] = useState<Record<string, number | null>>({});
+  const [regraLocal, setRegraLocal] = useState<Record<string, number | null>>({});
+  const [novas, setNovas] = useState<Linha[]>([]);
+  const [fechadas, setFechadas] = useState<Set<string>>(new Set());
+  const [sel, setSel] = useState<{ r: number; c: number } | null>(null);
+  const [edit, setEdit] = useState<string | null>(null);
+  const [novaNome, setNovaNome] = useState<Record<string, string>>({});
+  const gridRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (edit != null) inputRef.current?.focus(); }, [edit]);
 
-  const total = (mes: string | undefined, k: string) => { const r = (totQ.data ?? []).find((x) => x.mes === mes); return r && n(r[k]) !== 0 ? n(r[k]) : null; };
-  const lancs = lancQ.data ?? [];
-  const regras = regrasQ.data ?? [];
-  const regraAtiva = (grupo: string) => regras.find((r) => r.grupo_ref === grupo && (r.mes_fim == null || r.mes_fim >= m.mes));
+  const chave = (cat: string, grupo: string, mes: string) => `${cat}|${grupo}|${mes}`;
+  const sistema = useMemo(() => {
+    const mp = new Map<string, number>();
+    for (const l of sisQ.data ?? []) mp.set(chave(l.categoria, l.grupo, l.mes), n(mp.get(chave(l.categoria, l.grupo, l.mes))) + n(l.valor_total));
+    return mp;
+  }, [sisQ.data]);
+  const digitado = useMemo(() => {
+    const mp = new Map<string, Digitado>();
+    for (const d of digQ.data ?? []) mp.set(chave(d.categoria, d.grupo, d.mes), d);
+    return mp;
+  }, [digQ.data]);
+  const regraDe = (cat: string, grupo: string) => (regQ.data ?? []).find((r) => r.grupo_ref === grupo && r.categoria === cat && (r.mes_fim == null || r.mes_fim >= m.mes));
 
-  const grupos = (cat: string) => {
-    const mapa = new Map<string, { grupo: string; atual: number | null; ant: number | null; itens: Lanc[] }>();
-    for (const l of lancs.filter((x) => x.categoria === cat)) {
-      const g = mapa.get(l.grupo) ?? { grupo: l.grupo, atual: null, ant: null, itens: [] };
-      if (l.mes === m.mes) g.atual = n(g.atual) + n(l.valor_total); else g.ant = n(g.ant) + n(l.valor_total);
-      g.itens.push(l);
-      mapa.set(l.grupo, g);
-    }
-    return [...mapa.values()].sort((a, b) => Math.max(n(b.atual), n(b.ant)) - Math.max(n(a.atual), n(a.ant)));
+  const linhas = useMemo(() => {
+    const porCat = new Map<string, Set<string>>();
+    const add = (c: string, g: string) => { if (!porCat.has(c)) porCat.set(c, new Set()); porCat.get(c)!.add(g); };
+    for (const l of sisQ.data ?? []) add(l.categoria, l.grupo);
+    for (const d of digQ.data ?? []) add(d.categoria, d.grupo);
+    for (const r of regQ.data ?? []) if (r.grupo_ref && (r.mes_fim == null || r.mes_fim >= meses[0])) add(r.categoria, r.grupo_ref);
+    for (const x of novas) add(x.cat, x.grupo);
+    return CATS.map(([cat, nome]) => ({
+      cat, nome,
+      grupos: [...(porCat.get(cat) ?? [])].sort((a, b) => {
+        const t = (g: string) => meses.reduce((s, mm) => s + Math.abs(n(sistema.get(chave(cat, g, mm)))), 0);
+        return t(b) - t(a) || a.localeCompare(b);
+      }),
+    }));
+  }, [sisQ.data, digQ.data, regQ.data, novas, meses, sistema]);
+
+  // linhas navegáveis (fornecedores visíveis e editáveis)
+  const nav = useMemo(() => linhas.flatMap((c) => (fechadas.has(c.cat) ? [] : c.grupos.filter((g) => !SO_LEITURA.has(g)).map((g) => ({ cat: c.cat, grupo: g })))), [linhas, fechadas]);
+
+  const valorCelula = (cat: string, grupo: string, mes: string) => {
+    const k = chave(cat, grupo, mes);
+    if (k in local) return local[k] ?? n(sistema.get(k));
+    const d = digitado.get(k);
+    return d ? n(d.valor) : sistema.has(k) ? n(sistema.get(k)) : null;
+  };
+  const ehDigitado = (cat: string, grupo: string, mes: string) => {
+    const k = chave(cat, grupo, mes);
+    return k in local ? local[k] != null : digitado.has(k);
+  };
+  const valorRegra = (cat: string, grupo: string) => {
+    const k = `${cat}|${grupo}`;
+    if (k in regraLocal) return regraLocal[k];
+    const r = regraDe(cat, grupo);
+    return r ? n(r.valor) : null;
   };
 
-  async function salvarRegra(cat: string) {
-    if (!repetir) return;
-    const v = lerReaisBR(repetir.valor);
-    if (!(v > 0)) { toast.warning("Informe o valor de cada mês."); return; }
-    if (!/^\d{4}-\d{2}$/.test(repetir.inicio)) { toast.warning("Informe o mês de início."); return; }
-    setSalvando(true);
-    try {
-      const { error } = await supabaseExternal.from("dre_gastos_recorrentes" as never).insert({
-        descricao: repetir.grupo, categoria: cat, valor: v, mes_inicio: repetir.inicio, grupo_ref: repetir.grupo,
-        criado_por: perfil?.nome ?? null, observacao: "Criado no Painel financeiro (repetir todo mês)",
-      } as never);
-      if (error) throw error;
-      toast.success(`${repetir.grupo}: ${L(v)} contando todo mês desde ${nomeMes(repetir.inicio)}.`);
-      setRepetir(null);
-      void qc.invalidateQueries({ queryKey: ["financeiro"] });
-      void qc.invalidateQueries({ queryKey: ["dre"] });
-    } catch (e) {
-      toast.error(`Não consegui salvar: ${(e as Error).message}`);
-    } finally { setSalvando(false); }
-  }
-  async function pararRegra(r: Regra) {
-    const fim = mesAnterior(m.mes);
-    if (!window.confirm(`Parar de repetir "${r.grupo_ref}"? Ele deixa de contar a partir de ${nomeMes(m.mes)}; os meses anteriores ficam como estão.`)) return;
-    const { error } = fim < r.mes_inicio
-      ? await supabaseExternal.from("dre_gastos_recorrentes" as never).delete().eq("id", r.id)
-      : await supabaseExternal.from("dre_gastos_recorrentes" as never).update({ mes_fim: fim, atualizado_em: new Date().toISOString() } as never).eq("id", r.id);
-    if (error) { toast.error(`Não consegui parar: ${error.message}`); return; }
-    toast.success("Parou de repetir.");
+  const recarregar = () => {
     void qc.invalidateQueries({ queryKey: ["financeiro"] });
     void qc.invalidateQueries({ queryKey: ["dre"] });
+  };
+
+  async function salvarCelula(cat: string, grupo: string, mes: string, texto: string) {
+    const k = chave(cat, grupo, mes);
+    const t = texto.trim();
+    const sis = sistema.has(k) ? n(sistema.get(k)) : 0;
+    let v: number | null = null;
+    if (t !== "") {
+      v = lerReaisBR(t.startsWith("-") ? t.slice(1) : t);
+      if (!Number.isFinite(v)) { toast.warning(`"${texto}" não é um valor. Use, por exemplo, 5.270,00`); return; }
+      if (t.startsWith("-")) v = -v;
+    }
+    const antes = valorCelula(cat, grupo, mes);
+    // igual ao sistema = não precisa guardar
+    const apagar = v == null || Math.abs(v - sis) < 0.005;
+    if (apagar && !ehDigitado(cat, grupo, mes)) return;
+    if (!apagar && antes != null && Math.abs(v! - antes) < 0.005 && ehDigitado(cat, grupo, mes)) return;
+    setLocal((s) => ({ ...s, [k]: apagar ? null : v }));
+    const { error } = apagar
+      ? await supabaseExternal.from("dre_custo_fixo_valor" as never).delete().eq("categoria", cat).eq("grupo", grupo).eq("mes", mes)
+      : await supabaseExternal.from("dre_custo_fixo_valor" as never).upsert({ categoria: cat, grupo, mes, valor: v, por: perfil?.nome ?? null, em: new Date().toISOString() } as never, { onConflict: "categoria,grupo,mes" });
+    if (error) {
+      setLocal((s) => { const c = { ...s }; delete c[k]; return c; });
+      toast.error(`Não salvei ${grupo} em ${nomeMes(mes)}: ${error.message}`);
+      return;
+    }
+    await qc.invalidateQueries({ queryKey: ["financeiro", "planilha-digitado"] });
+    setLocal((s) => { const c = { ...s }; delete c[k]; return c; });
+    recarregar();
   }
 
-  const td: CSSProperties = { padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" };
-  const linhasCat = FIXAS.map(([k, nome, cat]) => ({ k, nome, cat, atual: total(m.mes, k), ant: total(ant?.mes, k) })).filter((l) => l.atual != null || l.ant != null);
+  async function salvarRegra(cat: string, grupo: string, texto: string) {
+    const k = `${cat}|${grupo}`;
+    const t = texto.trim();
+    if (grupo.endsWith(" (recorrente)")) { toast.message("Este gasto já é recorrente (cadastrado no DRE em Gastos recorrentes). Para mudar o valor de um mês, digite na coluna do mês."); return; }
+    const r = regraDe(cat, grupo);
+    let v: number | null = null;
+    if (t !== "") {
+      v = lerReaisBR(t);
+      if (!Number.isFinite(v) || v <= 0) { toast.warning(`"${texto}" não é um valor válido.`); return; }
+    }
+    if (v == null && !r) return;
+    if (v != null && r && Math.abs(v - n(r.valor)) < 0.005) return;
+    setRegraLocal((s) => ({ ...s, [k]: v }));
+    let error: { message: string } | null = null;
+    if (v == null && r) {
+      const fim = somaMes(m.mes, -1);
+      ({ error } = fim < r.mes_inicio
+        ? await supabaseExternal.from("dre_gastos_recorrentes" as never).delete().eq("id", r.id)
+        : await supabaseExternal.from("dre_gastos_recorrentes" as never).update({ mes_fim: fim, atualizado_em: new Date().toISOString() } as never).eq("id", r.id));
+    } else if (r) {
+      ({ error } = await supabaseExternal.from("dre_gastos_recorrentes" as never).update({ valor: v, atualizado_em: new Date().toISOString() } as never).eq("id", r.id));
+    } else {
+      ({ error } = await supabaseExternal.from("dre_gastos_recorrentes" as never).insert({
+        descricao: grupo, categoria: cat, valor: v, mes_inicio: m.mes, grupo_ref: grupo,
+        criado_por: perfil?.nome ?? null, observacao: "Criado na planilha do custo fixo (Painel financeiro)",
+      } as never));
+    }
+    if (error) {
+      setRegraLocal((s) => { const c = { ...s }; delete c[k]; return c; });
+      toast.error(`Não salvei "todo mês" de ${grupo}: ${error.message}`);
+      return;
+    }
+    await qc.invalidateQueries({ queryKey: ["financeiro", "fixo-regras"] });
+    setRegraLocal((s) => { const c = { ...s }; delete c[k]; return c; });
+    recarregar();
+  }
+
+  function textoAtual(r: number, c: number) {
+    const l = nav[r];
+    if (!l) return "";
+    const v = c < NUM_MESES ? valorCelula(l.cat, l.grupo, meses[c]) : valorRegra(l.cat, l.grupo);
+    return v == null ? "" : fmt(v);
+  }
+  function confirmar(texto: string) {
+    if (!sel) return;
+    const l = nav[sel.r];
+    if (!l) return;
+    if (sel.c < NUM_MESES) void salvarCelula(l.cat, l.grupo, meses[sel.c], texto);
+    else void salvarRegra(l.cat, l.grupo, texto);
+  }
+  const mover = (dr: number, dc: number) => setSel((s) => (s ? { r: Math.max(0, Math.min(nav.length - 1, s.r + dr)), c: Math.max(0, Math.min(COLS - 1, s.c + dc)) } : s));
+
+  function teclaGrade(e: KeyboardEvent<HTMLDivElement>) {
+    if (edit != null || !sel) return;
+    const k = e.key;
+    if (k === "ArrowDown") { mover(1, 0); e.preventDefault(); }
+    else if (k === "ArrowUp") { mover(-1, 0); e.preventDefault(); }
+    else if (k === "ArrowRight" || (k === "Tab" && !e.shiftKey)) { mover(0, 1); e.preventDefault(); }
+    else if (k === "ArrowLeft" || (k === "Tab" && e.shiftKey)) { mover(0, -1); e.preventDefault(); }
+    else if (k === "Enter" || k === "F2") { setEdit(textoAtual(sel.r, sel.c)); e.preventDefault(); }
+    else if (k === "Delete" || k === "Backspace") { confirmar(""); e.preventDefault(); }
+    else if (k.length === 1 && /[\d,.\-]/.test(k) && !e.ctrlKey && !e.metaKey) { setEdit(k); e.preventDefault(); }
+  }
+  function teclaInput(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Enter") { confirmar(edit ?? ""); setEdit(null); mover(1, 0); gridRef.current?.focus(); e.preventDefault(); }
+    else if (e.key === "Tab") { confirmar(edit ?? ""); setEdit(null); mover(0, e.shiftKey ? -1 : 1); gridRef.current?.focus(); e.preventDefault(); }
+    else if (e.key === "Escape") { setEdit(null); gridRef.current?.focus(); e.preventDefault(); }
+  }
+
+  if (sisQ.isLoading || digQ.isLoading) return <div style={sub}>Carregando a planilha do custo fixo…</div>;
+  const erro = sisQ.error || digQ.error || regQ.error;
+  if (erro) return <div style={{ ...sub, color: "var(--pm-r)" }}>Não consegui ler o custo fixo: {(erro as Error).message}</div>;
+
+  const tot = (mes: string, k: string) => { const r = (totQ.data ?? []).find((x) => x.mes === mes); return r ? n(r[k]) : null; };
+  const th: CSSProperties = { fontSize: 11, letterSpacing: "0.04em", textTransform: "uppercase", color: "var(--pm-t3)", fontWeight: 600, textAlign: "right", padding: "6px 8px", whiteSpace: "nowrap", borderBottom: "1px solid var(--pm-bc)", background: "var(--pm-s)", position: "sticky", top: 0, zIndex: 2 };
+  const celBase: CSSProperties = { padding: 0, borderRight: "1px solid var(--pm-b)", borderBottom: "1px solid var(--pm-b)", textAlign: "right", whiteSpace: "nowrap", minWidth: 104 };
+  const primeira: CSSProperties = { position: "sticky", left: 0, zIndex: 1, background: "var(--pm-s)", borderRight: "1px solid var(--pm-bc)", borderBottom: "1px solid var(--pm-b)", padding: "4px 8px", maxWidth: 300, minWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+  let rNav = -1;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-        <thead><tr>
-          <th />
-          <th style={{ ...rot, textAlign: "right", padding: "4px 8px" }}>{nomeMes(m.mes)}{parcial ? " (parcial)" : ""}</th>
-          {ant && <th style={{ ...rot, textAlign: "right", padding: "4px 8px" }}>{nomeMes(ant.mes)}</th>}
-        </tr></thead>
-        <tbody>
-          {linhasCat.map((l) => {
-            const abre = l.cat != null;
-            const aberta = catAberta === l.k;
-            return (
-              <Fragment key={l.k}>
-                <tr className={abre ? "pm-linha-hv" : undefined} onClick={abre ? () => { setCatAberta(aberta ? null : l.k); setGrupoAberto(null); setRepetir(null); } : undefined}
-                  style={{ borderTop: "1px solid var(--pm-b)", cursor: abre ? "pointer" : undefined, background: aberta ? "var(--pm-s2)" : undefined }}>
-                  <td style={{ padding: "6px 8px", color: "var(--pm-t2)" }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      {abre ? (aberta ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : <span style={{ width: 14 }} />}
-                      {l.nome}
-                    </span>
-                  </td>
-                  <td className={MONO} style={td}>{val(l.atual)}</td>
-                  {ant && <td className={MONO} style={{ ...td, color: "var(--pm-t3)" }}>{val(l.ant)}</td>}
-                </tr>
-                {aberta && l.cat && (
-                  <tr><td colSpan={ant ? 3 : 2} style={{ padding: "2px 0 8px 22px", background: "var(--pm-s2)" }}>
-                    {lancQ.isLoading ? <div style={{ ...sub, padding: 6 }}>Carregando os lançamentos…</div>
-                      : lancQ.error ? <div style={{ ...sub, color: "var(--pm-r)", padding: 6 }}>Não consegui ler os lançamentos: {(lancQ.error as Error).message}</div>
-                      : <GruposCategoria
-                          cat={l.cat} lista={grupos(l.cat)} temAnt={!!ant} mesAtual={m.mes} mesAnt={ant?.mes ?? null}
-                          grupoAberto={grupoAberto} setGrupoAberto={setGrupoAberto} regraAtiva={regraAtiva}
-                          repetir={repetir?.cat === l.cat ? repetir : null} setRepetir={setRepetir}
-                          salvando={salvando} salvar={() => salvarRegra(l.cat!)} parar={pararRegra} />}
-                  </td></tr>
-                )}
-              </Fragment>
-            );
-          })}
-          {[
-            { nome: "Custo fixo sem ADS", atual: n(m.fixo), ant: ant ? n(ant.fixo) : null, forte: true },
-            { nome: "+ ADS", atual: n(m.ads), ant: ant ? n(ant.ads) : null, forte: false },
-            { nome: "Custo fixo com ADS", atual: n(m.despesas), ant: ant ? n(ant.despesas) : null, forte: true },
-          ].map((l) => (
-            <tr key={l.nome} style={{ borderTop: "1px solid var(--pm-b)", fontWeight: l.forte ? 700 : 400 }}>
-              <td style={{ padding: "6px 8px 6px 28px", color: l.forte ? "var(--pm-t)" : "var(--pm-t2)" }}>{l.nome}</td>
-              <td className={MONO} style={td}>{val(l.atual)}</td>
-              {ant && <td className={MONO} style={{ ...td, color: "var(--pm-t3)" }}>{val(l.ant)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div style={{ ...sub, padding: "0 8px" }}>
-        Clique numa categoria para ver os fornecedores. As contas a pagar entram no mês do vencimento.{parcial ? " O valor já inclui as que vencem até o fim do mês e muda conforme novas contas são lançadas." : ""}
-        {" "}Um fornecedor marcado para repetir todo mês conta o valor combinado nos meses em que a conta ainda não foi lançada; quando a conta real entra, vale a real.
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ ...sub, padding: "0 2px" }}>
+        Clique numa célula e digite o valor do mês (Enter confirma). O que você digitar é o que conta no DRE; células em roxo foram digitadas. Delete volta ao valor do sistema.
+        A coluna <b>Todo mês</b> repete o valor nos meses em que a conta ainda não foi lançada.
       </div>
-      <Link to="/dre" style={{ fontSize: 12, fontWeight: 500, color: "var(--pm-at)", textDecoration: "none", padding: "6px 8px" }}>Abrir o DRE completo ›</Link>
-    </div>
-  );
-}
-
-function GruposCategoria(p: {
-  cat: string; lista: Array<{ grupo: string; atual: number | null; ant: number | null; itens: Lanc[] }>; temAnt: boolean; mesAtual: string; mesAnt: string | null;
-  grupoAberto: string | null; setGrupoAberto: (g: string | null) => void; regraAtiva: (g: string) => Regra | undefined;
-  repetir: { cat: string; grupo: string; valor: string; inicio: string } | null; setRepetir: (r: { cat: string; grupo: string; valor: string; inicio: string } | null) => void;
-  salvando: boolean; salvar: () => void; parar: (r: Regra) => void;
-}) {
-  if (!p.lista.length) return <div style={{ ...sub, padding: 6 }}>Nenhum lançamento nestes meses.</div>;
-  const td: CSSProperties = { padding: "5px 8px", textAlign: "right", whiteSpace: "nowrap" };
-  return (
-    <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 12.5 }}>
-      <tbody>
-        {p.lista.map((g) => {
-          const aberto = p.grupoAberto === g.grupo;
-          const regra = p.regraAtiva(g.grupo);
-          const editando = p.repetir?.grupo === g.grupo;
-          const recorrenteSemRegra = g.itens.some((i) => i.status === "recorrente") && !regra;
-          const ultimo = g.ant ?? g.atual ?? 0;
-          const inicioPadrao = g.ant != null && p.mesAnt ? p.mesAnt : p.mesAtual;
-          return (
-            <Fragment key={g.grupo}>
-              <tr style={{ borderTop: "1px solid var(--pm-b)" }}>
-                <td style={{ padding: "5px 8px", color: "var(--pm-t2)", width: "100%" }}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <button type="button" className="pm-hv" onClick={() => p.setGrupoAberto(aberto ? null : g.grupo)}
-                      style={{ display: "inline-flex", alignItems: "center", gap: 5, border: 0, background: "transparent", color: "inherit", cursor: "pointer", padding: 0, textAlign: "left", fontSize: 12.5 }}>
-                      {aberto ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                      <span>{g.grupo}</span>
-                      <span style={sub}>· {g.itens.filter((i) => i.status !== "recorrente").length} lanç.</span>
-                    </button>
-                    {regra && (
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <span style={{ borderRadius: 999, padding: "1px 8px", fontSize: 11, fontWeight: 600, background: "var(--pm-as, var(--pm-s2))", color: "var(--pm-at)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <Repeat size={11} /> todo mês · {L(n(regra.valor))} desde {nomeMes(regra.mes_inicio)}
-                        </span>
-                        <button type="button" className="pm-hv" style={{ ...btn, height: 22, fontSize: 11 }} onClick={() => p.parar(regra)}>Parar</button>
-                      </span>
-                    )}
-                    {recorrenteSemRegra && <span style={sub}>(gasto recorrente cadastrado no DRE)</span>}
-                    {!regra && !recorrenteSemRegra && !editando && (
-                      <button type="button" className="pm-hv" style={{ ...btn, height: 22, fontSize: 11 }}
-                        onClick={() => p.setRepetir({ cat: p.cat, grupo: g.grupo, valor: ultimo.toFixed(2).replace(".", ","), inicio: inicioPadrao })}>
-                        <Repeat size={11} /> Repetir todo mês
-                      </button>
-                    )}
-                  </span>
-                  {editando && p.repetir && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 6, padding: "8px 10px", border: "1px solid var(--pm-b)", borderRadius: 10, background: "var(--pm-s)" }}>
-                      <span style={{ fontSize: 12 }}>Contar todo mês</span>
-                      <label style={{ ...sub, display: "inline-flex", alignItems: "center", gap: 4 }}>R$
-                        <input style={{ ...campo, width: 100 }} inputMode="decimal" value={p.repetir.valor}
-                          onChange={(e) => p.setRepetir({ ...p.repetir!, valor: e.target.value })} />
-                      </label>
-                      <label style={{ ...sub, display: "inline-flex", alignItems: "center", gap: 4 }}>desde
-                        <input type="month" style={campo} value={p.repetir.inicio} onChange={(e) => p.setRepetir({ ...p.repetir!, inicio: e.target.value })} />
-                      </label>
-                      <button type="button" className="pm-hv-a" style={btnA} disabled={p.salvando} onClick={p.salvar}>{p.salvando ? "Salvando…" : "Salvar"}</button>
-                      <button type="button" className="pm-hv" style={btn} onClick={() => p.setRepetir(null)}>Cancelar</button>
-                      <span style={{ ...sub, flexBasis: "100%" }}>Nos meses em que a conta deste fornecedor já estiver lançada, vale a conta real e o valor acima não entra.</span>
-                    </div>
-                  )}
-                </td>
-                <td className={MONO} style={td}>{val(g.atual)}</td>
-                {p.temAnt && <td className={MONO} style={{ ...td, color: "var(--pm-t3)" }}>{val(g.ant)}</td>}
-              </tr>
-              {aberto && g.itens
-                .slice().sort((a, b) => (b.mes + (b.data_vencimento ?? "")).localeCompare(a.mes + (a.data_vencimento ?? "")))
-                .map((i, ix) => (
-                  <tr key={`${i.tiny_id ?? "r"}-${i.mes}-${ix}`} style={{ color: "var(--pm-t3)" }}>
-                    <td style={{ padding: "3px 8px 3px 30px", fontSize: 12 }}>
-                      {i.status === "recorrente" ? <span style={{ fontStyle: "italic" }}>{nomeMes(i.mes)} · repetido (conta ainda não lançada)</span>
-                        : <>{i.data_vencimento ? `vence ${ddmm(i.data_vencimento)}` : nomeMes(i.mes)} · {i.descricao || i.fornecedor_nome || "sem descrição"}{i.status ? ` · ${i.status}` : ""}</>}
+      <div ref={gridRef} tabIndex={0} onKeyDown={teclaGrade} style={{ overflow: "auto", maxHeight: 620, border: "1px solid var(--pm-bc)", borderRadius: 10, outline: "none" }}>
+        <table style={{ borderCollapse: "separate", borderSpacing: 0, width: "100%", fontSize: 12.5 }}>
+          <thead><tr>
+            <th style={{ ...th, textAlign: "left", left: 0, zIndex: 3 }}>Fornecedor</th>
+            {meses.map((mm) => <th key={mm} style={th}>{nomeMes(mm)}{mm === m.mes && parcial ? " (parcial)" : ""}</th>)}
+            <th style={{ ...th, color: "var(--pm-at)" }}>Todo mês</th>
+          </tr></thead>
+          <tbody>
+            {linhas.map((c) => {
+              const aberta = !fechadas.has(c.cat);
+              const subt = (mm: string) => c.grupos.reduce((s, g) => s + n(valorCelula(c.cat, g, mm)), 0);
+              if (!c.grupos.length && !aberta) return null;
+              return (
+                <Fragment key={c.cat}>
+                  <tr style={{ background: "var(--pm-s2)", fontWeight: 700 }}>
+                    <td style={{ ...primeira, background: "var(--pm-s2)", cursor: "pointer" }} onClick={() => setFechadas((s) => { const x = new Set(s); if (x.has(c.cat)) x.delete(c.cat); else x.add(c.cat); return x; })}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>{aberta ? <ChevronDown size={14} /> : <ChevronRight size={14} />}{c.nome}</span>
                     </td>
-                    <td className={MONO} style={{ ...td, fontSize: 12 }}>{i.mes === p.mesAtual ? L(n(i.valor_total)) : ""}</td>
-                    {p.temAnt && <td className={MONO} style={{ ...td, fontSize: 12 }}>{i.mes === p.mesAnt ? L(n(i.valor_total)) : ""}</td>}
+                    {meses.map((mm) => { const v = subt(mm); return <td key={mm} className={MONO} style={{ ...celBase, padding: "4px 8px" }}>{v ? fmt(v) : "—"}</td>; })}
+                    <td style={{ ...celBase, padding: "4px 8px" }} />
                   </tr>
-                ))}
-            </Fragment>
-          );
-        })}
-      </tbody>
-    </table>
+                  {aberta && c.grupos.map((g) => {
+                    const ro = SO_LEITURA.has(g);
+                    if (!ro) rNav++;
+                    const r = ro ? -1 : rNav;
+                    return (
+                      <tr key={g}>
+                        <td style={primeira} title={g}>{g}</td>
+                        {[...meses.map((mm, ci) => ({ ci, mm })), { ci: NUM_MESES, mm: "" }].map(({ ci, mm }) => {
+                          const regra = ci === NUM_MESES;
+                          const v = regra ? valorRegra(c.cat, g) : valorCelula(c.cat, g, mm);
+                          const dig = !regra && ehDigitado(c.cat, g, mm);
+                          const k = chave(c.cat, g, mm);
+                          const selecionada = !ro && sel?.r === r && sel?.c === ci;
+                          const editando = selecionada && edit != null;
+                          const d = digitado.get(k);
+                          const titulo = regra
+                            ? (v != null ? `Conta ${L(v)} nos meses em que a conta deste fornecedor ainda não foi lançada (desde ${nomeMes(regraDe(c.cat, g)?.mes_inicio ?? m.mes)}).` : "Digite um valor para repetir todo mês")
+                            : dig ? `Digitado${d?.por ? ` por ${d.por}` : ""} · sistema: ${sistema.has(k) ? L(n(sistema.get(k))) : "—"}` : undefined;
+                          return (
+                            <td key={ci} title={titulo}
+                              onClick={() => { if (ro) return; if (!selecionada) { if (edit != null) { confirmar(edit); setEdit(null); } setSel({ r, c: ci }); gridRef.current?.focus(); } else if (edit == null) setEdit(textoAtual(r, ci)); }}
+                              onDoubleClick={() => { if (!ro) { setSel({ r, c: ci }); setEdit(textoAtual(r, ci)); } }}
+                              style={{
+                                ...celBase,
+                                background: dig ? "var(--pm-as)" : regra ? "color-mix(in oklch, var(--pm-as) 45%, transparent)" : undefined,
+                                outline: selecionada ? "2px solid var(--pm-a)" : undefined, outlineOffset: -2,
+                                cursor: ro ? "default" : "cell", color: ro ? "var(--pm-t3)" : undefined,
+                              }}>
+                              {editando ? (
+                                <input ref={inputRef} value={edit ?? ""} onChange={(e) => setEdit(e.target.value)} onKeyDown={teclaInput}
+                                  onBlur={() => { if (edit != null) { confirmar(edit); setEdit(null); } }} inputMode="decimal"
+                                  className={MONO} style={{ width: "100%", border: 0, outline: 0, background: "var(--pm-s)", color: "var(--pm-t)", textAlign: "right", padding: "4px 8px", fontSize: 12.5 }} />
+                              ) : (
+                                <div className={MONO} style={{ padding: "4px 8px", color: v == null ? "var(--pm-t3)" : undefined, fontWeight: dig ? 600 : 400 }}>{v == null ? "" : fmt(v)}</div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                  {aberta && (
+                    <tr>
+                      <td style={{ ...primeira, padding: "2px 6px" }}>
+                        <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          <Plus size={12} style={{ color: "var(--pm-t3)", flex: "none" }} />
+                          <input placeholder="Nova linha (ex.: Contador)" value={novaNome[c.cat] ?? ""}
+                            onChange={(e) => setNovaNome((s) => ({ ...s, [c.cat]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key !== "Enter") return;
+                              const nome = (novaNome[c.cat] ?? "").trim();
+                              if (!nome) return;
+                              if (c.grupos.includes(nome)) { toast.warning("Essa linha já existe nesta categoria."); return; }
+                              setNovas((s) => [...s, { cat: c.cat, grupo: nome, nova: true }]);
+                              setNovaNome((s) => ({ ...s, [c.cat]: "" }));
+                              toast.message(`Linha "${nome}" criada: digite os valores dos meses (ela só fica salva quando tiver algum valor).`);
+                            }}
+                            style={{ border: 0, outline: 0, background: "transparent", color: "var(--pm-t2)", fontSize: 12, width: "100%" }} />
+                        </span>
+                      </td>
+                      <td colSpan={COLS} style={{ borderBottom: "1px solid var(--pm-b)" }} />
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+            {[
+              { nome: "Custos do Full (ML e Shopee)", k: "custos_full", forte: false },
+              { nome: "Antecipação Shopee Acelera", k: "acelera", forte: false },
+              { nome: "Custo fixo sem ADS", k: "custo_fixo_sem_ads", forte: true },
+              { nome: "+ ADS", k: "ads", forte: false },
+              { nome: "Custo fixo com ADS", k: "total_despesas", forte: true },
+            ].map((t) => (
+              <tr key={t.k} style={{ fontWeight: t.forte ? 700 : 400, background: t.forte ? "var(--pm-s2)" : undefined }}>
+                <td style={{ ...primeira, background: t.forte ? "var(--pm-s2)" : "var(--pm-s)", color: t.forte ? "var(--pm-t)" : "var(--pm-t2)" }}>{t.nome}</td>
+                {meses.map((mm) => { const v = tot(mm, t.k); return <td key={mm} className={MONO} style={{ ...celBase, padding: "4px 8px", color: t.forte ? undefined : "var(--pm-t2)" }}>{v ? fmt(v) : "—"}</td>; })}
+                <td style={{ ...celBase }} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <span style={sub}>Contas a pagar entram no mês do vencimento. Os totais de baixo são do DRE e se atualizam depois de cada valor salvo.</span>
+        <Link to="/dre" style={{ fontSize: 12, fontWeight: 500, color: "var(--pm-at)", textDecoration: "none" }}>Abrir o DRE completo ›</Link>
+      </div>
+    </div>
   );
 }
