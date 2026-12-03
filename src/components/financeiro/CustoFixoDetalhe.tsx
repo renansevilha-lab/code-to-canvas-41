@@ -14,8 +14,9 @@ import { lerReaisBR } from "@/lib/numeroBR";
 // Linhas = fornecedores por categoria, colunas = últimos 6 meses + "Todo mês".
 // Célula digitada vai para dre_custo_fixo_valor e é o que conta no DRE (os lançamentos do Tiny
 // continuam no detalhe e entra um ajuste com a diferença). Apagar a célula volta ao valor do sistema.
-// "Todo mês" = regra em dre_gastos_recorrentes (grupo_ref): conta nos meses sem lançamento real.
-// Banco: docs/dre-custo-fixo-planilha.sql e docs/dre-recorrente-por-fornecedor.sql.
+// "Todo mês" = regra em dre_gastos_recorrentes (grupo_ref): vale em todo mês desde o início, no lugar dos
+// lançamentos do Tiny (bônus de produção pago pelo Tiny continua à parte). Célula digitada vale mais que a regra.
+// Banco: docs/dre-custo-fixo-planilha.sql, docs/dre-recorrente-por-fornecedor.sql e docs/dre-recorrente-substitui.sql.
 // Teclado como planilha: setas movem, Enter/F2 ou digitar edita, Enter confirma e desce,
 // Tab vai para a direita, Esc cancela, Delete volta ao valor do sistema.
 // ============================================================================
@@ -36,8 +37,10 @@ const fmt = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2,
 const MONO = "pm-mono";
 const sub: CSSProperties = { fontSize: 12, color: "var(--pm-t3)" };
 const NUM_MESES = 6;
+const MES_ATUAL = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
+const BONUS = /b[oô]nus/i;
 
-interface Lanc { mes: string; categoria: string; grupo: string; valor_total: number; status: string | null }
+interface Lanc { mes: string; categoria: string; grupo: string; valor_total: number; status: string | null; descricao: string | null }
 interface Digitado { categoria: string; grupo: string; mes: string; valor: number; por: string | null }
 interface Regra { id: string; categoria: string; valor: number; mes_inicio: string; mes_fim: string | null; grupo_ref: string | null }
 interface Linha { cat: string; grupo: string; nova?: boolean }
@@ -55,7 +58,7 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
       const todos: Lanc[] = [];
       for (let de = 0; ; de += 1000) {
         const { data, error } = await supabaseExternal.from("view_dre_despesas_detalhe_sistema" as never)
-          .select("mes,categoria,grupo,valor_total,status").in("mes", meses).in("categoria", CATS.map(([c]) => c)).eq("excluida", false)
+          .select("mes,categoria,grupo,valor_total,status,descricao").in("mes", meses).in("categoria", CATS.map(([c]) => c)).eq("excluida", false)
           .order("mes").order("grupo").range(de, de + 999);
         if (error) throw error;
         todos.push(...((data ?? []) as unknown as Lanc[]));
@@ -110,12 +113,27 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
     for (const l of sisQ.data ?? []) mp.set(chave(l.categoria, l.grupo, l.mes), n(mp.get(chave(l.categoria, l.grupo, l.mes))) + n(l.valor_total));
     return mp;
   }, [sisQ.data]);
+  // bônus de produção pago pelo Tiny dentro do fornecedor: a regra "todo mês" não o substitui
+  const bonusTiny = useMemo(() => {
+    const mp = new Map<string, number>();
+    for (const l of sisQ.data ?? []) if (BONUS.test(l.descricao ?? "")) mp.set(chave(l.categoria, l.grupo, l.mes), n(mp.get(chave(l.categoria, l.grupo, l.mes))) + n(l.valor_total));
+    return mp;
+  }, [sisQ.data]);
   const digitado = useMemo(() => {
     const mp = new Map<string, Digitado>();
     for (const d of digQ.data ?? []) mp.set(chave(d.categoria, d.grupo, d.mes), d);
     return mp;
   }, [digQ.data]);
   const regraDe = (cat: string, grupo: string) => (regQ.data ?? []).find((r) => r.grupo_ref === grupo && r.categoria === cat && (r.mes_fim == null || r.mes_fim >= m.mes));
+  const regraNoMes = (cat: string, grupo: string, mes: string) => (mes > MES_ATUAL ? undefined
+    : (regQ.data ?? []).find((r) => r.grupo_ref === grupo && r.categoria === cat && r.mes_inicio <= mes && (r.mes_fim == null || r.mes_fim >= mes)));
+  // o que vale sem nada digitado: a regra "todo mês" (+ bônus do Tiny) ou o lançado no sistema
+  const valorBase = (cat: string, grupo: string, mes: string): number | null => {
+    const k = chave(cat, grupo, mes);
+    const r = regraNoMes(cat, grupo, mes);
+    if (r) return n(r.valor) + n(bonusTiny.get(k));
+    return sistema.has(k) ? n(sistema.get(k)) : null;
+  };
 
   const linhas = useMemo(() => {
     const porCat = new Map<string, Set<string>>();
@@ -138,9 +156,9 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
 
   const valorCelula = (cat: string, grupo: string, mes: string) => {
     const k = chave(cat, grupo, mes);
-    if (k in local) return local[k] ?? n(sistema.get(k));
+    if (k in local) return local[k] ?? valorBase(cat, grupo, mes);
     const d = digitado.get(k);
-    return d ? n(d.valor) : sistema.has(k) ? n(sistema.get(k)) : null;
+    return d ? n(d.valor) : valorBase(cat, grupo, mes);
   };
   const ehDigitado = (cat: string, grupo: string, mes: string) => {
     const k = chave(cat, grupo, mes);
@@ -161,7 +179,7 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
   async function salvarCelula(cat: string, grupo: string, mes: string, texto: string) {
     const k = chave(cat, grupo, mes);
     const t = texto.trim();
-    const sis = sistema.has(k) ? n(sistema.get(k)) : 0;
+    const sis = n(valorBase(cat, grupo, mes));
     let v: number | null = null;
     if (t !== "") {
       v = lerReaisBR(t.startsWith("-") ? t.slice(1) : t);
@@ -211,7 +229,7 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
     } else {
       ({ error } = await supabaseExternal.from("dre_gastos_recorrentes" as never).insert({
         descricao: grupo, categoria: cat, valor: v, mes_inicio: m.mes, grupo_ref: grupo,
-        criado_por: perfil?.nome ?? null, observacao: "Criado na planilha do custo fixo (Painel financeiro)",
+        criado_por: perfil?.nome ?? null, observacao: "Criado na planilha do custo fixo (Painel financeiro): vale todo mês no lugar do Tiny",
       } as never));
     }
     if (error) {
@@ -270,7 +288,7 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ ...sub, padding: "0 2px" }}>
         Clique numa célula e digite o valor do mês (Enter confirma). O que você digitar é o que conta no DRE; células em roxo foram digitadas. Delete volta ao valor do sistema.
-        A coluna <b>Todo mês</b> repete o valor nos meses em que a conta ainda não foi lançada.
+        A coluna <b>Todo mês</b> fixa o valor do fornecedor em todos os meses desde o mês aberto, no lugar do que foi lançado no Tiny (células em lilás claro).
       </div>
       <div ref={gridRef} tabIndex={0} onKeyDown={teclaGrade} style={{ overflow: "auto", maxHeight: 620, border: "1px solid var(--pm-bc)", borderRadius: 10, outline: "none" }}>
         <table style={{ borderCollapse: "separate", borderSpacing: 0, width: "100%", fontSize: 12.5 }}>
@@ -304,20 +322,22 @@ export function CustoFixoDetalhe({ m, parcial }: { m: MesFixo; ant: MesFixo | nu
                           const regra = ci === NUM_MESES;
                           const v = regra ? valorRegra(c.cat, g) : valorCelula(c.cat, g, mm);
                           const dig = !regra && ehDigitado(c.cat, g, mm);
+                          const fixo = !regra && !dig && !!regraNoMes(c.cat, g, mm);
                           const k = chave(c.cat, g, mm);
                           const selecionada = !ro && sel?.r === r && sel?.c === ci;
                           const editando = selecionada && edit != null;
                           const d = digitado.get(k);
                           const titulo = regra
-                            ? (v != null ? `Conta ${L(v)} nos meses em que a conta deste fornecedor ainda não foi lançada (desde ${nomeMes(regraDe(c.cat, g)?.mes_inicio ?? m.mes)}).` : "Digite um valor para repetir todo mês")
-                            : dig ? `Digitado${d?.por ? ` por ${d.por}` : ""} · sistema: ${sistema.has(k) ? L(n(sistema.get(k))) : "—"}` : undefined;
+                            ? (v != null ? `Vale ${L(v)} em todo mês desde ${nomeMes(regraDe(c.cat, g)?.mes_inicio ?? m.mes)}, no lugar do lançado no Tiny. Apague para parar.` : "Digite um valor para fixar todo mês")
+                            : dig ? `Digitado${d?.por ? ` por ${d.por}` : ""} · sistema: ${sistema.has(k) ? L(n(sistema.get(k))) : "—"}`
+                            : fixo ? `Valor fixo de todo mês · lançado no Tiny: ${sistema.has(k) ? L(n(sistema.get(k))) : "—"}${bonusTiny.has(k) ? ` (inclui bônus ${L(n(bonusTiny.get(k)))})` : ""}` : undefined;
                           return (
                             <td key={ci} title={titulo}
                               onClick={() => { if (ro) return; if (!selecionada) { if (edit != null) { confirmar(edit); setEdit(null); } setSel({ r, c: ci }); gridRef.current?.focus(); } else if (edit == null) setEdit(textoAtual(r, ci)); }}
                               onDoubleClick={() => { if (!ro) { setSel({ r, c: ci }); setEdit(textoAtual(r, ci)); } }}
                               style={{
                                 ...celBase,
-                                background: dig ? "var(--pm-as)" : regra ? "color-mix(in oklch, var(--pm-as) 45%, transparent)" : undefined,
+                                background: dig ? "var(--pm-as)" : regra || fixo ? "color-mix(in oklch, var(--pm-as) 45%, transparent)" : undefined,
                                 outline: selecionada ? "2px solid var(--pm-a)" : undefined, outlineOffset: -2,
                                 cursor: ro ? "default" : "cell", color: ro ? "var(--pm-t3)" : undefined,
                               }}>
