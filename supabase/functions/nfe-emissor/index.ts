@@ -125,6 +125,18 @@ async function soapBanco(e: Emitente, url: string, servico: string, metodo: stri
   if (!data?.ok && data?.erro) throw new Error(data.erro);
   return { http: data.http as number, texto: String(data.texto ?? "") };
 }
+/** A SEFAZ-SP NÃO assina o protocolo de autorização (não há o que conferir por assinatura). O que dá para conferir, e é
+ *  conferido antes de aceitar qualquer "autorizada": o protocolo é DESTA nota — mesma chave, mesmo ambiente e o mesmo
+ *  resumo (digVal) do XML que nós assinamos. Devolve o motivo da recusa, ou null se confere. */
+function protocoloNaoConfere(prot: string, chave: string, xmlAssinado: string, amb: "1" | "2"): string | null {
+  if (!prot) return "a resposta veio sem o protocolo";
+  if (tag(prot, "chNFe") !== chave) return "o protocolo é de outra chave";
+  if (tag(prot, "tpAmb") !== amb) return "o protocolo é de outro ambiente";
+  if (!/^\d{15}$/.test(tag(prot, "nProt") ?? "")) return "o protocolo veio sem número";
+  const nosso = tag(xmlAssinado, "DigestValue");
+  if (!nosso || tag(prot, "digVal") !== nosso) return "o resumo (digVal) do protocolo não é o do XML que assinamos";
+  return null;
+}
 /** NFeConsultaProtocolo4: situação de uma nota pela chave. */
 async function consultarChave(em: Emitente, chave: string, amb: "1" | "2") {
   const corpo = `<consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe>`;
@@ -466,6 +478,11 @@ async function emitirPedido(conta: string, id: string, apelido: string, o: { con
   const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
   const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
   if (cStat === "100" || cStat === "150") {
+    const nc = protocoloNaoConfere(prot, r.chave, r.xml, "1");
+    if (nc) {
+      await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: `resposta não aceita: ${nc}`, atualizado_em: agora() }).eq("id", rowId);
+      return { status: 502, body: { ok: false, incerto: true, erro: `a resposta de autorização não foi aceita (${nc}): a rotina consulta a chave`, ...resumo } };
+    }
     const path = await guardarProc(r.xml, prot, aamm, r.chave);
     await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
     return { status: 200, body: { ok: true, autorizada: true, cStat, xMotivo, protocolo: nProt, xml_path: path, ...resumo } };
@@ -666,6 +683,11 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
     const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
     const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
     if (cStat === "100" || cStat === "150") {
+      const nc = protocoloNaoConfere(prot, r.chave, r.xml, "1");
+      if (nc) {
+        await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: `resposta não aceita: ${nc}`, atualizado_em: agora() }).eq("id", rowId);
+        return { status: 502, body: { ok: false, codigo: "incerto", erro: `a resposta de autorização não foi aceita (${nc}): a rotina consulta a chave`, ...resumo } };
+      }
       const path = await guardarProc(r.xml, prot, aamm, r.chave);
       await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
       return { status: 200, body: { ok: true, codigo: "autorizada", cStat, xMotivo, protocolo: nProt, ...resumo } };
@@ -754,8 +776,11 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       if (k.prot_cStat === "100" || k.prot_cStat === "150") {
         const aamm = String(n.atualizado_em ?? n.criado_em).slice(0, 7);
         const { data: arq } = await db.storage.from("fiscal-xml").download(`emitidas/${aamm}/${n.chave}-assinada.xml`);
-        if (arq) {
-          const path = await guardarProc(await arq.text(), k.prot, aamm, n.chave);
+        const xmlNosso = arq ? await arq.text() : "";
+        const nc = arq ? protocoloNaoConfere(k.prot, n.chave, xmlNosso, "1") : null;
+        if (nc) { res.push({ pedido: n.pedido_ref, resultado: "incerta_protocolo_nao_confere", detalhe: nc }); problemas.push(`${n.pedido_ref}: a consulta devolveu um protocolo que não confere (${nc})`); }
+        else if (arq) {
+          const path = await guardarProc(xmlNosso, k.prot, aamm, n.chave);
           await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: k.prot_cStat, x_motivo: "autorizada (confirmada pela consulta)", protocolo: k.nProt, xml_path: path, autorizada_em: new Date().toISOString(), atualizado_em: new Date().toISOString() }).eq("id", n.id);
           res.push({ pedido: n.pedido_ref, resultado: "incerta_autorizada" });
         }
@@ -767,7 +792,9 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   }
   // 2) nota autorizada que ainda não foi aceita pela Shopee (até 4 tentativas)
   const { data: semShopee } = await db.from("nfe_emissao").select("id, pedido_ref, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").eq("canal", "shopee_bumi")
-    .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).limit(50);
+    // filtro NO BANCO: sem ele, o limite devolvia 50 notas quaisquer (quase todas já aceitas) e as pendentes nunca eram vistas
+    .or("dados->shopee->>ok.is.null,dados->shopee->>ok.neq.true")
+    .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).order("criado_em", { ascending: true }).limit(50);
   for (const n of ((semShopee ?? []) as any[]).filter((x) => x.dados?.shopee?.ok !== true && Number(x.dados?.shopee?.tentativas ?? 0) < 4)) {
     if (!tempo()) break;
     if (!executar) { res.push({ pedido: n.pedido_ref, resultado: "mandaria_shopee" }); continue; }
@@ -927,8 +954,10 @@ Deno.serve(async (req) => {
         if (row && row.estado !== "autorizada") {
           const aamm = String(row.atualizado_em ?? row.criado_em).slice(0, 7);
           const { data: arq } = await db.storage.from("fiscal-xml").download(`emitidas/${aamm}/${chave}-assinada.xml`);
+          const nfe = arq ? await arq.text() : "";
+          const nc = arq ? protocoloNaoConfere(r.prot, chave, nfe, amb) : null;
+          if (nc) return json({ ok: false, erro: `o protocolo devolvido não confere com a nota guardada (${nc}); nada foi alterado` }, 409);
           if (arq) {
-            const nfe = await arq.text();
             const protNs = r.prot.startsWith("<protNFe xmlns") ? r.prot : r.prot.replace("<protNFe", `<protNFe xmlns="http://www.portalfiscal.inf.br/nfe"`);
             const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">${nfe}${protNs}</nfeProc>`;
             const path = `emitidas/${aamm}/${chave}.xml`;
