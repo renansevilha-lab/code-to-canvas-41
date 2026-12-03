@@ -635,7 +635,16 @@ async function vendaTinyDoPedido(pedido: string): Promise<{ venda?: any; codigo?
     const f = achou.find(Boolean);
     if (f) return conferir(f);
   }
-  if (d0 >= SVL_ESPELHO_DESDE) return { codigo: "sem_nf_venda", erro: `a SVL não emitiu nota de venda para este pedido (nenhuma nota de ${d0} a ${d1} cita o pedido): não há o que devolver` };
+  if (d0 >= SVL_ESPELHO_DESDE) {
+    // só conclui "sem nota" se todos os dias da busca (até hoje) foram listados DEPOIS de terminarem (fim do dia em Brasília)
+    const hoje = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+    const ate = d1 < hoje ? d1 : hoje;
+    const { data: dias } = await db.from("fiscal_nfe_dia").select("dia, listado_em").eq("conta", "svl").eq("tipo", "S").gte("dia", d0).lte("dia", ate);
+    const nDias = Math.round((Date.parse(ate + "T00:00:00Z") - Date.parse(d0 + "T00:00:00Z")) / 86400000) + 1;
+    const fechados = ((dias ?? []) as any[]).filter((x) => x.listado_em && Date.parse(x.listado_em) >= Date.parse(String(x.dia).slice(0, 10) + "T03:00:00Z") + 86400000).length;
+    if (fechados < nDias) return { codigo: "aguardar_espelho", erro: `o espelho fiscal da SVL ainda não terminou de listar as notas de ${d0} a ${ate}: confere de novo depois da importação da noite` };
+    return { codigo: "sem_nf_venda", erro: `a SVL não emitiu nota de venda para este pedido (nenhuma nota de ${d0} a ${d1} cita o pedido): não há o que devolver` };
+  }
   return { codigo: "sem_nota_do_sistema", erro: `venda de ${d0}, anterior ao espelho fiscal da SVL: a nota de venda não está guardada` };
 }
 async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; recorte?: Recorte | null } | null }): Promise<RespDev> {

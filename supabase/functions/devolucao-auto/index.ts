@@ -485,6 +485,8 @@ serve(async (req: Request) => {
           upd = { estado: "emitida", numero_nota: String(r.nota.numero), proxima_em: null, detalhe: `autorizada ${r.nota.chave} (emissor do sistema, NF ${r.nota.numero}/${r.nota.serie})` };
         } else if (cod === "ja_existe" && r?.no_tiny) {
           upd = { estado: "ja_existe", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
+        } else if (cod === "aguardar_espelho") {
+          upd = { proxima_em: em(360), detalhe: `aguardando o espelho fiscal: ${String(r.erro ?? "").slice(0, 250)}` };
         } else if (cod === "sem_nf_venda") {
           upd = { estado: "sem_nf_venda", proxima_em: null, detalhe: String(r.erro ?? "").slice(0, 300) };
         } else if (cod === "venda_cancelada") {
