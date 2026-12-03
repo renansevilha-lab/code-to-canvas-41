@@ -303,7 +303,8 @@ Deno.serve(async (req: Request) => {
       const anular = (v: unknown, chave = ""): unknown => {
         if (Array.isArray(v)) return v.map((x) => anular(x, chave));
         if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, anular(x, k)]));
-        if (/id/i.test(chave) || /^\d{6,}$/.test(String(v))) return "0";
+        if (/time/i.test(chave)) return v; // horários passam (não identificam ninguém)
+        if (/id/i.test(chave) || /^d{6,}$/.test(String(v))) return "0";
         return v;
       };
       const seguro = anular(corpo);
