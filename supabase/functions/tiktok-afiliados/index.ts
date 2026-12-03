@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: tiktok-afiliados v5 (25/nov/2026; v1 de 18/nov) — afiliados do TikTok Shop (loja ACZ)
+// Edge Function: tiktok-afiliados v6 (02/dez/2026; v1 de 18/nov) — afiliados do TikTok Shop (loja ACZ)
 // Leitura (criadores, detalhe, pedidos de afiliado, colaborações, amostras, conversas) e ESCRITA
 // (mensagem e convite a criadores) — a escrita só com `confirmar: true` + login com o módulo ads.
 //
@@ -16,6 +16,14 @@
 //   ?modulo=convite    body {nome, mensagem, fim, criadores[], produtos[{id, comissao_pct}], email,
 //                            amostra_gratis, amostra_sem_aprovacao, confirmar?}
 //   ?modulo=carregar-criadores&chave=   carga do retrato de criadores (chave de ensaio, vence 26/nov)
+//
+// v6 (02/dez/2026, reforma da tela): ?modulo=sync (cron tiktok-afiliados-sync: comissões abertas, pedidos
+// de amostra, convites e pedidos de afiliado → tabelas tiktok_afiliados_*; aceita a chave publicável, só lê
+// o TikTok); ?modulo=amostra body {id, acao: aprovar|recusar, motivo?, confirmar?} →
+// POST /affiliate_seller/202507/sample_applications/{id}/review {review_result APPROVE|REJECT,
+// reject_reason NOT_MATCH|OFFLINE|OUT_OF_STOCK|OTHER} (versão e campos descobertos com o módulo validar);
+// mensagem e convite passam a gravar o TEXTO em tiktok_afiliados_envios (o TikTok não devolve o texto da
+// loja); convite com "{nome}" na mensagem vira UM convite por criador, cada um com o próprio nome.
 //   ?modulo=categorias[&q=pet]
 //
 // A resposta do TikTok volta CRUA em `cru` (texto, cortado) — ids do TikTok não
@@ -140,6 +148,105 @@ Deno.serve(async (req: Request) => {
       return json({ modulo, gravados: error ? 0 : reg.length, erro: error?.message ?? null }, error ? 500 : 200);
     }
     const c = await contexto();
+    // ---------------- v6: espelho no banco (cron) ----------------
+    if (modulo === "sync") {
+      const t0 = Date.now();
+      const agora = new Date().toISOString();
+      const seg = (s: unknown) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
+      const num = (v: unknown) => (v == null || v === "" ? null : Number(v));
+      const valor = (o: unknown) => { const a = (o as { amount?: string } | null)?.amount; return a == null ? null : Number(a); };
+      const res: Record<string, unknown> = {};
+      async function paginar(path: string, chave: string, tam: number, max: number, corpo: unknown = {}) {
+        const itens: Record<string, unknown>[] = [];
+        let tk = ""; let erro: string | null = null;
+        for (let p = 0; p < max && Date.now() - t0 < 40000; p++) {
+          const r = await tt(c, "POST", path, { page_size: String(tam), ...(tk ? { page_token: tk } : {}) }, corpo);
+          if (r.code !== 0) { erro = String(r.message ?? r.http); break; }
+          const d = JSON.parse(r.txt).data || {};
+          itens.push(...(d[chave] || []));
+          tk = d.next_page_token || "";
+          if (!tk) break;
+        }
+        return { itens, erro, completo: !tk && !erro };
+      }
+      // 1) comissões abertas (open collaborations)
+      const ab = await paginar(LEITURAS.abertas, "open_collaborations", 50, 10);
+      if (ab.itens.length) {
+        const reg = ab.itens.map((o: any) => ({
+          product_id: String(o.product?.id), collab_id: String(o.id), titulo: o.product?.title ?? null, imagem: o.product?.main_image_url ?? null,
+          preco_min: num(o.product?.original_price?.minimum_amount), preco_max: num(o.product?.original_price?.maximum_amount),
+          comissao_pct: o.current_commission?.rate != null ? Number(o.current_commission.rate) / 100 : null,
+          status_colab: o.status ?? null, status_produto: o.product?.status ?? null,
+          criadores_conteudo: o.content_creator_count ?? null, criadores_vitrine: o.showcase_creator_count ?? null, sincronizado_em: agora,
+        })).filter((x) => x.product_id && x.product_id !== "undefined");
+        const { error } = await db.from("tiktok_afiliados_comissoes").upsert(reg, { onConflict: "product_id" });
+        if (!error && ab.completo) await db.from("tiktok_afiliados_comissoes").delete().lt("sincronizado_em", agora);
+        res.comissoes = { lidos: reg.length, completo: ab.completo, erro: error?.message ?? ab.erro };
+      } else res.comissoes = { lidos: 0, erro: ab.erro };
+      // 2) pedidos de amostra
+      const am = await paginar(LEITURAS.amostras, "sample_applications", 20, 15);
+      if (am.itens.length) {
+        const reg = am.itens.map((s: any) => ({
+          id: String(s.id), open_id: s.creator?.creator_open_id ?? null, username: s.creator?.username ?? null, nome: s.creator?.nickname ?? null,
+          seguidores: s.creator?.follower_count ?? null, vendas_brl: valor(s.creator?.gmv), entrega_pct: num(s.creator?.fulfillment_percentage),
+          product_id: s.product?.id ? String(s.product.id) : null, sku_id: s.product?.sku_id ? String(s.product.sku_id) : null,
+          produto: s.product?.title ?? null, imagem: s.product?.sku_image_url ?? null,
+          comissao_pct: s.commission_rate != null ? Number(s.commission_rate) * 100 : null,
+          origem: s.application_collaboration_source ?? null, status: s.status ?? null, order_id: String(s.order_id ?? "0"),
+          aprovavel: s.is_approvable ?? null, expira_em: seg(s.approve_expiration_time), criado_em: seg(s.create_time), atualizado_tt: seg(s.update_time),
+          sincronizado_em: agora,
+        }));
+        const { error } = await db.from("tiktok_afiliados_amostras").upsert(reg, { onConflict: "id" });
+        res.amostras = { lidos: reg.length, completo: am.completo, erro: error?.message ?? am.erro };
+      } else res.amostras = { lidos: 0, erro: am.erro };
+      // 3) pedidos de afiliado (os mais recentes primeiro; 10 páginas = 500 pedidos)
+      const pe = await paginar(LEITURAS.pedidos, "orders", 50, 10);
+      const linhas: Record<string, unknown>[] = [];
+      for (const o of pe.itens as any[]) for (const k of o.skus || []) linhas.push({
+        order_id: String(o.id), sku_id: String(k.sku_id), criado_em: seg(o.create_time), username: k.creator_username ?? null,
+        product_id: k.product_id ? String(k.product_id) : null, seller_sku: k.seller_sku ?? null, quantidade: k.quantity ?? 1,
+        preco: valor(k.price), comissao_pct: k.commission_rate != null ? Number(k.commission_rate) / 100 : null,
+        comissao_estimada: valor(k.estimated_paid_commission), comissao_paga: valor(k.actual_paid_commission),
+        tipo_conteudo: k.content_type ?? null, liquidacao: k.settlement_status ?? null, devolvido: k.fully_return ?? null,
+        open_collab_id: k.open_collaboration_id || null, target_collab_id: k.target_collaboration_id || null, sincronizado_em: agora,
+      });
+      if (linhas.length) {
+        const { error } = await db.from("tiktok_afiliados_pedidos").upsert(linhas, { onConflict: "order_id,sku_id" });
+        res.pedidos = { linhas: linhas.length, erro: error?.message ?? pe.erro };
+      } else res.pedidos = { linhas: 0, erro: pe.erro };
+      // 4) convites (colaborações direcionadas) em andamento
+      const dv = await paginar(LEITURAS.direcionadas, "target_collaborations", 20, 5, { collaboration_status: "ONGOING" });
+      if (dv.itens.length) {
+        const reg = dv.itens.map((t: any) => ({
+          id: String(t.id), nome: t.name ?? null, status: t.status ?? "ONGOING", fim: seg(t.end_time),
+          produtos: t.products ?? null, criadores: t.creators ?? t.creator_user_open_ids ?? null, dados: t, sincronizado_em: agora,
+        }));
+        const { error } = await db.from("tiktok_afiliados_convites").upsert(reg, { onConflict: "id" });
+        res.convites = { lidos: reg.length, erro: error?.message ?? dv.erro };
+      } else res.convites = { lidos: 0, erro: dv.erro };
+      res.ms = Date.now() - t0;
+      return json({ modulo, ...res });
+    }
+    // ---------------- v6: aprovar / recusar pedido de amostra ----------------
+    if (modulo === "amostra") {
+      const b = await req.json().catch(() => ({})) as Record<string, unknown>;
+      const id = String(b.id || "").trim();
+      const aprovar = b.acao === "aprovar";
+      const motivo = String(b.motivo || "OTHER");
+      if (!/^\d{6,}$/.test(id)) return json({ erro: "informe o id do pedido de amostra" }, 400);
+      if (b.acao !== "aprovar" && b.acao !== "recusar") return json({ erro: "acao deve ser aprovar ou recusar" }, 400);
+      if (!aprovar && !["NOT_MATCH", "OFFLINE", "OUT_OF_STOCK", "OTHER"].includes(motivo)) return json({ erro: "motivo inválido" }, 400);
+      const { data: a } = await db.from("tiktok_afiliados_amostras").select("id, open_id, username, produto, status, order_id, expira_em").eq("id", id).maybeSingle();
+      const corpo = aprovar ? { review_result: "APPROVE" } : { review_result: "REJECT", reject_reason: motivo };
+      if (b.confirmar !== true) return json({ modulo, previa: true, amostra: a, vai_enviar: corpo });
+      const quem = await quemEnvia(req, [a?.open_id || id], url);
+      if ("erro" in quem) return json(quem, 401);
+      const r = await tt(c, "POST", `/affiliate_seller/202507/sample_applications/${id}/review`, {}, corpo);
+      await registrar(`amostra:${id}`, r.code === 0 ? 200 : r.http, { quem: quem.nome, corpo, code: r.code, message: r.message, cru: r.txt.slice(0, 2000) });
+      await db.from("tiktok_afiliados_envios").insert({ tipo: "amostra", open_id: a?.open_id ?? null, username: a?.username ?? null, texto: aprovar ? "amostra aprovada" : `amostra recusada (${motivo})`, dados: { id, corpo, produto: a?.produto }, ok: r.code === 0, resposta: String(r.message ?? r.http), enviado_por: quem.nome });
+      if (r.code === 0) await db.from("tiktok_afiliados_amostras").update({ status: aprovar ? "APROVADA_PELO_APP" : "REJECT_CANCELLED", order_id: aprovar ? "aguardando" : "0", sincronizado_em: new Date().toISOString() }).eq("id", id);
+      return json({ modulo, enviado: r.code === 0, code: r.code, message: r.message }, r.code === 0 ? 200 : 502);
+    }
     if (modulo === "criadores") {
       let filtros: unknown = {};
       if (req.method === "POST") { try { filtros = await req.json(); } catch { filtros = {}; } }
@@ -267,6 +374,7 @@ Deno.serve(async (req: Request) => {
       }
       const r = await tt(c, "POST", ESCRITA.mensagem(conversa), {}, { msg_type: "TEXT", content: JSON.stringify({ content: texto }) });
       await registrar(`mensagem:${conversa}`, r.code === 0 ? 200 : r.http, { quem: quem.nome, criador, texto, code: r.code, message: r.message, cru: r.txt.slice(0, 2000) });
+      await db.from("tiktok_afiliados_envios").insert({ tipo: "mensagem", open_id: criador || null, username: String(b.username || "") || null, conversation_id: conversa, texto, ok: r.code === 0, resposta: String(r.message ?? r.http), enviado_por: quem.nome });
       return json({ modulo, enviado: r.code === 0, conversa, code: r.code, message: r.message, cru: r.txt.slice(0, 1000) }, r.code === 0 ? 200 : 502);
     }
     // ---------------- convite (colaboração direcionada) ----------------
@@ -294,12 +402,31 @@ Deno.serve(async (req: Request) => {
         seller_contact_info: { email: String(b.email || "") },
         free_sample_rule: { has_free_sample: b.amostra_gratis === true, is_sample_approval_exempt: b.amostra_sem_aprovacao === true },
       };
-      if (pend.length || b.confirmar !== true) return json({ modulo, previa: true, pendencias: pend, vai_enviar: corpo });
+      // v6: "{nome}" na mensagem = um convite por criador, cada um com o próprio nome (nomes = {open_id: nome}).
+      const nomes = (b.nomes && typeof b.nomes === "object" ? b.nomes : {}) as Record<string, string>;
+      const porCriador = corpo.message.includes("{nome}");
+      if (porCriador && criadores.length > 25) pend.push("com {nome} na mensagem, no máximo 25 criadores por vez");
+      const msgDe = (id: string) => corpo.message.replaceAll("{nome}", String(nomes[id] || "").trim() || "tudo bem").slice(0, 500);
+      if (pend.length || b.confirmar !== true) return json({ modulo, previa: true, pendencias: pend, vai_enviar: corpo, por_criador: porCriador, exemplo: porCriador && criadores[0] ? msgDe(criadores[0]) : corpo.message });
       const quem = await quemEnvia(req, criadores, url);
       if ("erro" in quem) return json(quem, 401);
-      const r = await tt(c, "POST", ESCRITA.convite, {}, corpo);
-      await registrar(`convite:${criadores.join(",").slice(0, 200)}`, r.code === 0 ? 200 : r.http, { quem: quem.nome, corpo, code: r.code, message: r.message, cru: r.txt.slice(0, 3000) });
-      return json({ modulo, enviado: r.code === 0, code: r.code, message: r.message, cru: r.txt.slice(0, 2000) }, r.code === 0 ? 200 : 502);
+      const lotes = porCriador ? criadores.map((id) => ({ ids: [id], message: msgDe(id) })) : [{ ids: criadores, message: corpo.message }];
+      const t0 = Date.now();
+      const resultado: Array<{ criadores: string[]; ok: boolean; id: string | null; message: unknown }> = [];
+      const faltam: string[] = [];
+      for (const l of lotes) {
+        if (Date.now() - t0 > 22000) { faltam.push(...l.ids); continue; }
+        const cp = { ...corpo, message: l.message, creator_user_open_ids: l.ids };
+        const r = await tt(c, "POST", ESCRITA.convite, {}, cp);
+        const idc = /"target_collaboration_id":"(\d+)"/.exec(r.txt)?.[1] || /"id":"(\d+)"/.exec(r.txt)?.[1] || null;
+        await registrar(`convite:${l.ids.join(",").slice(0, 200)}`, r.code === 0 ? 200 : r.http, { quem: quem.nome, corpo: cp, code: r.code, message: r.message, cru: r.txt.slice(0, 3000) });
+        await db.from("tiktok_afiliados_envios").insert(l.ids.map((id) => ({ tipo: "convite", open_id: id, texto: l.message, dados: { nome: corpo.name, produtos: prods, fim, convite_id: idc }, ok: r.code === 0, resposta: String(r.message ?? r.http), enviado_por: quem.nome })));
+        if (r.code === 0 && idc) await db.from("tiktok_afiliados_convites").upsert({ id: idc, nome: corpo.name, status: "ONGOING", fim: new Date(fimTs * 1000).toISOString(), produtos: prods, criadores: l.ids, mensagem: l.message, criado_por: quem.nome });
+        resultado.push({ criadores: l.ids, ok: r.code === 0, id: idc, message: r.message });
+        if (r.code !== 0) { faltam.push(...lotes.slice(lotes.indexOf(l) + 1).flatMap((x) => x.ids)); break; }
+      }
+      const tudo = resultado.length > 0 && resultado.every((x) => x.ok) && !faltam.length;
+      return json({ modulo, enviado: resultado.some((x) => x.ok), tudo, resultado, faltam, message: resultado.find((x) => !x.ok)?.message ?? null }, resultado.some((x) => x.ok) ? 200 : 502);
     }
     if (modulo === "criador") {
       const id = (url.searchParams.get("id") || "").trim();
@@ -323,7 +450,7 @@ Deno.serve(async (req: Request) => {
       const bate = itens.filter((i) => i.nome.toLowerCase().includes(alvo) || i.nome.toLowerCase().includes("animal") || i.nome.toLowerCase().includes("estima"));
       return json({ modulo, http: r.http, code: r.code, message: r.message, total: itens.length, raizes, com_o_termo: bate.slice(0, 60) });
     }
-    return json({ erro: "modulo deve ser criadores | criador | ler | get | validar | conversas | mensagem | convite | categorias" }, 400);
+    return json({ erro: "modulo deve ser sync | amostra | criadores | criador | ler | get | validar | conversas | mensagem | convite | categorias" }, 400);
   } catch (e) {
     return json({ erro: (e as Error).message }, 500);
   }
