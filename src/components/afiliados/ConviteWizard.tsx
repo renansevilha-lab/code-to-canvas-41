@@ -70,7 +70,7 @@ export function ConviteWizard({ criadores: iniciais, onFechar }: { criadores: Cr
 
   return (
     <Dialog open onOpenChange={(o) => !o && !enviando && onFechar()}>
-      <DialogContent className="pm-ui gz-ui" style={{ maxWidth: "min(1120px, 96vw)", width: "96vw", maxHeight: "92vh", overflowY: "auto" }}>
+      <DialogContent className="pm-ui gz-ui" style={{ maxWidth: "min(1500px, 97vw)", width: "97vw", maxHeight: "94vh", overflowY: "auto", gridTemplateColumns: "minmax(0, 1fr)" }}>
         <DialogHeader>
           <DialogTitle>Convite com comissão para {criadores.length === 1 ? (criadores[0].nome || "@" + criadores[0].username) : `${criadores.length} criadores`}</DialogTitle>
           <DialogDescription>Colaboração direcionada do TikTok: o criador recebe na Central de Afiliados. Só produtos da Bumi com comissão aberta.</DialogDescription>
@@ -103,14 +103,33 @@ export function ConviteWizard({ criadores: iniciais, onFechar }: { criadores: Cr
         {passo === 1 && (
           prodQ.isLoading ? <Carregando texto="Carregando produtos da Bumi…" /> : prodQ.error ? <Erro texto={(prodQ.error as Error).message} /> : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-                <button type="button" className="gz-chip" onClick={() => setComissoes(Object.fromEntries(produtos.map((p) => [p.id, comissoes[p.id] ?? p.comissaoAberta])))}>Marcar todos ({produtos.length})</button>
-                <button type="button" className="gz-chip" onClick={() => setComissoes({})}>Desmarcar</button>
-                <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }} className="gz-nota">
-                  Comissão para os marcados
-                  <input value={todos} onChange={(e) => setTodos(e.target.value)} inputMode="decimal" placeholder="%" aria-label="Comissão para todos os marcados" style={campoPct} />
-                  <button type="button" className="gz-chip" disabled={!lerPct(todos)} onClick={() => { const v = lerPct(todos)!; setComissoes((m) => Object.fromEntries(Object.keys(m).map((k) => [k, v]))); }}>Aplicar</button>
-                </span>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 420px), 1fr))", gap: 12 }}>
+                <Caixa style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
+                  <b style={{ fontWeight: 600 }}>Comissão em massa</b>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                    {[10, 12, 15, 20].map((v) => <button key={v} type="button" className="gz-chip" style={{ height: 30 }} data-on={todos === String(v)} onClick={() => setTodos(String(v))}>{v}%</button>)}
+                    <input value={todos} onChange={(e) => setTodos(e.target.value)} inputMode="decimal" placeholder="outro %" aria-label="Comissão em massa" style={{ ...campoPct, width: 84 }} />
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <button type="button" className="gz-btn gz-btn--primary" style={{ height: 32 }} disabled={!lerPct(todos)}
+                      onClick={() => { const v = lerPct(todos)!; setComissoes(Object.fromEntries(produtos.map((p) => [p.id, v]))); }}>Aplicar a todos os {produtos.length} produtos</button>
+                    <button type="button" className="gz-btn gz-btn--outline" style={{ height: 32 }} disabled={!lerPct(todos) || !escolhidos.length}
+                      onClick={() => { const v = lerPct(todos)!; setComissoes((m) => Object.fromEntries(Object.keys(m).map((k) => [k, v]))); }}>Só aos marcados ({escolhidos.length})</button>
+                    <button type="button" className="gz-btn gz-btn--outline" style={{ height: 32 }} onClick={() => setComissoes(Object.fromEntries(produtos.map((p) => [p.id, comissoes[p.id] ?? p.comissaoAberta])))}>Marcar todos com a aberta</button>
+                    <button type="button" className="gz-btn gz-btn--text" style={{ height: 32 }} onClick={() => setComissoes({})}>Desmarcar</button>
+                  </div>
+                </Caixa>
+                <Caixa style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
+                  <b style={{ fontWeight: 600 }}>Campanha temporária: a comissão especial vale até</b>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                    <input type="date" value={fim} min={new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10)} onChange={(e) => setFim(e.target.value)} aria-label="Vale até" style={{ ...campo, height: 32 }} />
+                    {[7, 15, 30, 60].map((d) => {
+                      const v = new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+                      return <button key={d} type="button" className="gz-chip" style={{ height: 30 }} data-on={fim === v} onClick={() => setFim(v)}>{d} dias</button>;
+                    })}
+                  </div>
+                  <span className="gz-nota">No fim do prazo o convite encerra sozinho no TikTok. Depois disso o criador só recebe a comissão aberta do produto, se ela existir.</span>
+                </Caixa>
               </div>
               <Caixa style={{ overflowX: "auto" }}>
                 <table className="gz-table" style={{ minWidth: 900 }}>
