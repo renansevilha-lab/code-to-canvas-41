@@ -150,14 +150,16 @@ with ped as (
          max(enviado_em) filter (where tipo = 'convite' and ok) as convite_em
   from public.tiktok_afiliados_envios where open_id is not null group by open_id
 ), base as (
-  select c.open_id, c.username, c.nome, c.seguidores, c.nivel, c.vendas_brl, c.parte_pets, c.vendas_pets_brl, c.dados, true as no_ranking
+  select c.open_id, c.username, c.nome, c.seguidores, c.nivel::int as nivel, c.vendas_brl, c.parte_pets, c.vendas_pets_brl, c.dados, true as no_ranking
   from public.tiktok_afiliados_criadores c
   union all
-  select distinct on (a.open_id) a.open_id, a.username, a.nome, a.seguidores, null::int, a.vendas_brl, null::numeric, null::numeric,
-         jsonb_build_object('post', a.entrega_pct), false
-  from public.tiktok_afiliados_amostras a
-  where a.open_id is not null and not exists (select 1 from public.tiktok_afiliados_criadores c where c.open_id = a.open_id)
-  order by a.open_id, a.criado_em desc
+  select * from (
+    select distinct on (a.open_id) a.open_id, a.username, a.nome, a.seguidores, null::int as nivel, a.vendas_brl, null::numeric as parte_pets,
+           null::numeric as vendas_pets_brl, jsonb_build_object('post', a.entrega_pct) as dados, false as no_ranking
+    from public.tiktok_afiliados_amostras a
+    where a.open_id is not null and not exists (select 1 from public.tiktok_afiliados_criadores c where c.open_id = a.open_id)
+    order by a.open_id, a.criado_em desc
+  ) x
 )
 select b.*,
   coalesce(s.aprovado, false) as aprovado, s.aprovado_por, s.aprovado_em, s.obs,
@@ -200,7 +202,11 @@ vd as (
   select nullif(sum(venda), 0) as venda from public.view_margem_pedido_v2
   where marketplace = 'tiktok' and recebido_estimado is not null and data_pedido > now() - interval '120 days'
 ),
-aj as (select greatest(0, least(tx.taxa_pct, tx.taxa_pct - af.comissao / vd.venda)) as taxa_sem_af, tx.imp_pct, af.comissao / vd.venda as parte_af from tx, af, vd)
+aj as (
+  select greatest(0, least(tx.taxa_pct, tx.taxa_pct - coalesce(af.comissao / vd.venda, 0))) as taxa_sem_af, tx.imp_pct,
+         coalesce(af.comissao / vd.venda, 0) as parte_af
+  from tx, af, vd
+)
 select co.product_id, co.collab_id, co.titulo, co.imagem, co.comissao_pct as comissao_aberta_pct, co.status_produto,
        co.criadores_conteudo, co.criadores_vitrine, (co.titulo ilike '%bumi%') as bumi,
        m.sku_id, m.seller_sku, m.preco, m.cmv, m.vendas_30d, m.foto,
@@ -233,7 +239,10 @@ $$;
 revoke all on function public.tiktok_afiliados_painel() from public, anon;
 grant execute on function public.tiktok_afiliados_painel() to authenticated, service_role;
 
+-- Cron (jobid 210): tiktok-afiliados-sync 11,41 * * * * → POST tiktok-afiliados?modulo=sync (Bearer publicável).
+
 -- Rollback:
+-- select cron.unschedule('tiktok-afiliados-sync');
 -- drop function if exists public.tiktok_afiliados_painel();
 -- drop view if exists public.view_tiktok_afiliados_produtos, public.view_tiktok_afiliados_criadores;
 -- drop table if exists public.tiktok_afiliados_pedidos, public.tiktok_afiliados_convites, public.tiktok_afiliados_amostras,
