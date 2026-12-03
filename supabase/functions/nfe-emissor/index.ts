@@ -804,6 +804,33 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       if (!s.ok && Number(n.dados?.shopee?.tentativas ?? 0) + 1 >= 4) problemas.push(`${n.pedido_ref}: a Shopee não aceitou a nota do app (${s.upload}, ${s.status_nota})`);
     } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_shopee", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
+  // 2b) nota aceita, mas a Shopee não ofereceu coleta naquela hora (ex.: Entrega Rápida à noite: no_supported_pickup_address):
+  //     tenta confirmar o envio de novo, no máximo a cada 30 min e 10 vezes por pedido. A nota não é reenviada.
+  const { data: semColeta } = await db.from("nfe_emissao").select("id, pedido_ref, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").eq("canal", "shopee_bumi")
+    .like("dados->shopee->>envio", "sem coleta%").gte("criado_em", new Date(Date.now() - 3 * 86400_000).toISOString()).order("criado_em", { ascending: true }).limit(20);
+  let cEnvio: Awaited<ReturnType<typeof shopeeCtx>> | null = null;
+  for (const n of (semColeta ?? []) as any[]) {
+    if (!tempo()) break;
+    const sh = n.dados?.shopee ?? {};
+    if (Number(sh.envio_tentativas ?? 0) >= 10 || Date.now() - Date.parse(String(sh.envio_em ?? sh.em ?? 0)) < 30 * 60_000) continue;
+    if (!executar) { res.push({ pedido: n.pedido_ref, resultado: "tentaria_confirmar_envio" }); continue; }
+    try {
+      cEnvio ??= await shopeeCtx(BUMI_SHOP);
+      const par = await shopeeGet(cEnvio, "/api/v2/logistics/get_shipping_parameter", { order_sn: n.pedido_ref });
+      const coleta = par?.error ? null : escolherColetaShopee(par);
+      let envio = String(sh.envio);
+      if (coleta) {
+        const so = await shopeePost(cEnvio, "/api/v2/logistics/ship_order", { order_sn: n.pedido_ref, pickup: coleta });
+        envio = so?.error ? `confirmação recusada: ${so.error} ${so.message ?? ""}`.trim() : "envio confirmado";
+      } else if (par?.error && /not eligible|already|package/i.test(`${par.error} ${par.message ?? ""}`)) envio = "já agendado pela Shopee";
+      const tent = Number(sh.envio_tentativas ?? 0) + 1;
+      await db.from("nfe_emissao").update({ dados: { ...(n.dados ?? {}), shopee: { ...sh, envio, envio_tentativas: tent, envio_em: new Date().toISOString() } }, atualizado_em: new Date().toISOString() }).eq("id", n.id);
+      await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: n.pedido_ref, status_http: envio === "envio confirmado" ? 200 : 409, resultado: { so_envio: true, envio, tentativa: tent } });
+      res.push({ pedido: n.pedido_ref, resultado: "envio_de_novo", detalhe: envio });
+      if (/^sem coleta/.test(envio) && tent >= 10) problemas.push(`${n.pedido_ref}: nota aceita, mas a Shopee não ofereceu coleta em 10 tentativas — confirmar o envio no Seller Center`);
+      if (/^confirmação recusada/.test(envio)) problemas.push(`${n.pedido_ref}: nota aceita, mas a Shopee recusou a confirmação do envio (${envio})`);
+    } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_envio", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
+  }
   // 3) candidatos — "aprovado" é decidido pela SHOPEE, não pelo Tiny (decisão do dono, 02/dez/2026):
   //    pedido PAGO (READY_TO_SHIP/PROCESSED), sem cancelamento em andamento e pago há 10 min ou mais, sem nota válida na Shopee.
   //    O Tiny entra só como fonte de nome/endereço e itens (a Shopee não entrega o endereço em texto aos nossos apps) e
