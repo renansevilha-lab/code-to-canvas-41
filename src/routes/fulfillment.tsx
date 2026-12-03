@@ -36,6 +36,7 @@ import { PlanoAmazonDialog, PlanosAmazonLista, type ItemReposicao } from "@/comp
 import { MargemFullCell, chaveMargem, useMargemFull } from "@/components/fulfillment/MargemFull";
 import { arredondarCaixa, chaveCaixa, useCaixasAmazon } from "@/components/fulfillment/CaixaReposicao";
 import { TarefasTab } from "@/components/fulfillment/TarefasTab";
+import { QuadroTarefas } from "@/components/tarefas/QuadroTarefas";
 import { CabecalhoFulfillment, Migalhas, nomeConta, usePainelFulfillment, type Destino, type EmpF } from "@/components/fulfillment/ui/Cabecalho";
 import { ConfirmacaoPm, ETAPAS, QuadroEnvios, idxEtapa, type EnvioQ } from "@/components/fulfillment/ui/QuadroEnvios";
 import { ConferenciaTab } from "@/components/fulfillment/ui/Conferencia";
@@ -428,7 +429,11 @@ function FulfillmentPage() {
 
         {tab === "conferencia" && <ConferenciaTab emp={search.emp} mkt={mkt} onAbrirEnvio={abrirEnvio} />}
 
-        {tab === "tarefas" && <TarefasTab ativo />}
+        {tab === "tarefas" && (
+          <ProtecaoPacking antigo={<TarefasTab ativo />}>
+            <QuadroTarefas escopo="galpao" />
+          </ProtecaoPacking>
+        )}
       </div>
     </TooltipProvider>
   );

@@ -58,6 +58,8 @@ export function PerfilProvider({ children }: { children: ReactNode }) {
 
   const temAcesso = (slug: string) => {
     if (!perfil || !perfil.ativo) return false;
+    // "livre": tela aberta a qualquer pessoa com login ativo (ex.: Tarefas)
+    if (slug === "livre") return true;
     if (perfil.modulos.includes("todos")) return true;
     if (perfil.modulos.includes(slug)) return true;
     // "financeiro" é superconjunto de "devolucoes": quem tem o financeiro
@@ -104,6 +106,7 @@ const ROTA_MODULO: Array<[string, string]> = [
   ["/a-enviar", "galpao"],
   ["/processos", "galpao"],
   ["/rotinas", "galpao"],
+  ["/tarefas", "livre"],
   ["/registro-horas", "galpao"],
   ["/fulfillment", "galpao"],
   ["/estoque", "galpao"],

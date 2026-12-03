@@ -2,7 +2,7 @@ import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, Archive, ArchiveRestore, CalendarClock, Check, ChevronLeft, ChevronRight, ClipboardCheck,
-  ClipboardList, EyeOff, Eye, Camera, ImagePlus, ListChecks, Loader2, Package as PackageIcon, Plus, RefreshCw, Search, Trash2, User, X,
+  ClipboardList, EyeOff, Eye, Camera, ImagePlus, ListChecks, Loader2, Lock, Package as PackageIcon, Pencil, Plus, RefreshCw, Search, Trash2, User, X,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -27,6 +27,12 @@ import { supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY } from "@/inte
 import { usePerfil } from "@/hooks/usePerfil";
 import { FotosTarefa, apagarFotosTarefa, enviarFotosTarefa } from "./FotosTarefa";
 import { ProtecaoPacking } from "./ui/Packing";
+import { useAuth } from "@/hooks/useAuth";
+import { ConversaTarefa } from "@/components/tarefas/Conversa";
+import {
+  type ChecklistItem, type MembroEquipe, type StatusTarefa, type Tarefa, type TipoTarefa,
+  AREAS_PADRAO, ID_EQUIPE, corPessoa, sextaSP, solicitanteDe, somaDias, useEquipeTarefas, useEsquemaTarefas,
+} from "@/lib/tarefas";
 
 // ============================================================================
 // Fulfillment › Tarefas (06/out/2026, pedido do dono): quadro A fazer /
@@ -46,18 +52,8 @@ import { ProtecaoPacking } from "./ui/Packing";
 // view_inventario_produtos, view_inventario_filtros.
 // ============================================================================
 
-type Tipo = "contagem" | "organizacao" | "outro";
-type Status = "a_fazer" | "fazendo" | "feito";
-interface ChecklistItem { texto: string; feito: boolean }
-interface Tarefa {
-  id: string; tipo: Tipo; titulo: string; descricao: string | null; status: Status;
-  responsavel_id: string | null; responsavel: string | null; prazo: string | null;
-  checklist: ChecklistItem[]; contagem_cega: boolean;
-  criado_por: string | null; criado_em: string; concluido_em: string | null; concluido_por: string | null;
-  arquivado_em: string | null; ajuste_em: string | null; ajuste_por: string | null;
-  n_itens: number; n_contados: number; n_divergentes: number; unidades_divergentes: number; n_ajustados: number;
-  n_checklist: number; n_checklist_feitos: number; atrasada: boolean;
-}
+type Tipo = TipoTarefa;
+type Status = StatusTarefa;
 interface ItemTarefa {
   id: number; tarefa_id: string; sku: string; nome: string | null; fornecedor: string | null; ordem: number;
   qtd_sistema: number | null; qtd_contada: number | null; contado_em: string | null; contado_por: string | null;
@@ -80,7 +76,7 @@ const STATUS: { id: Status; label: string; cor: string; tint: string }[] = [
 const TIPOS: { id: Tipo; label: string; cls: string; cor: string }[] = [
   { id: "contagem", label: "Contagem de inventário", cls: "bg-violet-100 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300", cor: "#7A5CC7" },
   { id: "organizacao", label: "Organização de estoque", cls: "bg-sky-100 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300", cor: "#2F6FB0" },
-  { id: "outro", label: "Outra tarefa", cls: "bg-slate-100 text-slate-700 dark:bg-slate-800/50 dark:text-slate-300", cor: "#5C6470" },
+  { id: "outro", label: "Tarefa", cls: "bg-slate-100 text-slate-700 dark:bg-slate-800/50 dark:text-slate-300", cor: "#5C6470" },
 ];
 const tipoDe = (t: string) => TIPOS.find((x) => x.id === t) ?? TIPOS[2];
 const n = (x: unknown) => { const v = Number(x ?? 0); return Number.isFinite(v) ? v : 0; };
@@ -102,7 +98,7 @@ async function chamarEdge(modulo: string, body: Record<string, unknown>, extra =
   return j;
 }
 /** Aviso no Discord é melhor-esforço: falha não trava a tarefa. */
-function avisar(tarefaId: string, evento: "criada" | "concluida") {
+export function avisar(tarefaId: string, evento: "criada" | "concluida") {
   chamarEdge("avisar", { tarefa_id: tarefaId, evento }).catch(() => { /* silencioso */ });
 }
 
@@ -794,18 +790,101 @@ function EditorChecklist({ itens, onChange }: { itens: ChecklistItem[]; onChange
   );
 }
 
-function NovaTarefa({ onFechar, onCriada, criadoPor }: { onFechar: () => void; onCriada: (id: string) => void; criadoPor: string }) {
-  const equipeQ = useEquipe();
-  const [tipo, setTipo] = useState<Tipo>("contagem");
+// ─────────────────────────────────────────────────────────────────────────────
+// Peças comuns dos dois diálogos (03/dez/2026): pessoa por botão, área e atalhos de prazo
+
+/** O que o quadro já sabe ao abrir "Nova tarefa" (pessoa da raia, lembrete pessoal, área do Fulfillment…). */
+export interface InicialTarefa { tipo?: Tipo; resp?: string | null; area?: string | null; privada?: boolean; euId?: string | null }
+
+function EscolhaPessoa({ equipe, valor, onChange, euId }: { equipe: MembroEquipe[]; valor: string; onChange: (id: string) => void; euId?: string | null }) {
+  const pessoas = equipe.filter((m) => m.id !== ID_EQUIPE);
+  const ordenadas = euId ? [...pessoas.filter((m) => m.id === euId), ...pessoas.filter((m) => m.id !== euId)] : pessoas;
+  const botao = (id: string, rotulo: string, ini: string, cor: { bg: string; fg: string }) => (
+    <button key={id} type="button" aria-pressed={valor === id} onClick={() => onChange(id)}
+      className={cn("inline-flex items-center gap-2 h-10 rounded-full border pl-1.5 pr-3.5 text-sm font-semibold",
+        valor === id ? "border-primary bg-primary/10 text-primary" : "bg-card hover:bg-muted/50")}>
+      <span aria-hidden="true" className="inline-grid place-items-center rounded-full text-[11px] font-bold" style={{ width: 28, height: 28, background: cor.bg, color: cor.fg }}>{ini}</span>
+      {rotulo}
+    </button>
+  );
+  return (
+    <div className="flex flex-wrap gap-2">
+      {ordenadas.map((m) => botao(m.id, m.id === euId ? "Eu" : m.nome, iniciais(m.nome), corPessoa(m.id, equipe)))}
+      {botao("_sem", "Qualquer um da equipe", "EQ", corPessoa(null, equipe))}
+    </div>
+  );
+}
+
+const chipCls = (on: boolean) => cn("inline-flex items-center gap-1.5 h-8 rounded-full border px-3 text-[13px] font-medium whitespace-nowrap",
+  on ? "border-primary bg-primary/10 text-primary" : "bg-card hover:bg-muted/50");
+
+function AtalhosPrazo({ valor, onChange }: { valor: string; onChange: (iso: string) => void }) {
+  const hoje = hojeSP();
+  const atalhos: Array<[string, string]> = [["Sem prazo", ""], ["Hoje", hoje], ["Amanhã", somaDias(hoje, 1)], ["Sexta", sextaSP()]];
+  const vistos = new Set<string>();
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {atalhos.filter(([, iso]) => (vistos.has(iso) ? false : (vistos.add(iso), true))).map(([nome, iso]) => (
+        <button key={nome} type="button" aria-pressed={valor === iso} className={chipCls(valor === iso)} onClick={() => onChange(iso)}>{nome}</button>
+      ))}
+      <Input type="date" value={valor} onChange={(e) => onChange(e.target.value)} className="h-8 w-[150px] bg-card" aria-label="Escolher data" />
+    </div>
+  );
+}
+
+function EscolhaArea({ valor, onChange }: { valor: string; onChange: (a: string) => void }) {
+  const fora = !!valor && !AREAS_PADRAO.includes(valor);
+  const [outra, setOutra] = useState(fora);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {AREAS_PADRAO.map((a) => (
+        <button key={a} type="button" aria-pressed={valor === a} className={chipCls(valor === a)}
+          onClick={() => { setOutra(false); onChange(valor === a ? "" : a); }}>{a}</button>
+      ))}
+      {outra ? (
+        <Input autoFocus value={fora ? valor : ""} onChange={(e) => onChange(e.target.value)} maxLength={40} placeholder="Nome da área" className="h-8 w-[170px] bg-card" aria-label="Outra área" />
+      ) : (
+        <button type="button" className={chipCls(false)} onClick={() => { setOutra(true); onChange(""); }}><Plus className="h-3.5 w-3.5" /> Outra</button>
+      )}
+    </div>
+  );
+}
+
+function Marca({ id, titulo, dica, checked, onChange }: { id: string; titulo: string; dica: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label htmlFor={id} className="flex items-start gap-2.5 py-1.5 cursor-pointer">
+      <Checkbox id={id} checked={checked} onCheckedChange={(v) => onChange(!!v)} className="mt-0.5" />
+      <span className="flex flex-col">
+        <span className="text-sm font-semibold">{titulo}</span>
+        <span className="text-xs text-muted-foreground">{dica}</span>
+      </span>
+    </label>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Nova tarefa
+
+export function NovaTarefa({ onFechar, onCriada, criadoPor, inicial }: { onFechar: () => void; onCriada: (id: string, tipo: Tipo) => void; criadoPor: string; inicial?: InicialTarefa }) {
+  const equipeQ = useEquipeTarefas();
+  const equipe = equipeQ.data ?? [];
+  const esquema = useEsquemaTarefas();
+  const { user } = useAuth();
+  const [tipo, setTipo] = useState<Tipo>(inicial?.tipo ?? "contagem");
   const [titulo, setTitulo] = useState("");
   const [descricao, setDescricao] = useState("");
-  const [resp, setResp] = useState("_sem");
+  const [resp, setResp] = useState(inicial?.resp ?? "_sem");
   const [prazo, setPrazo] = useState("");
+  const [area, setArea] = useState(inicial?.area ?? "");
+  const [urgente, setUrgente] = useState(false);
+  const [privada, setPrivada] = useState(!!inicial?.privada);
+  const [avisarDiscord, setAvisarDiscord] = useState(true);
   const [cega, setCega] = useState(true);
   const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
   const [selecionados, setSelecionados] = useState<Map<string, ProdutoInv>>(new Map());
   const [fotos, setFotos] = useState<File[]>([]);
   const [salvando, setSalvando] = useState(false);
+  const podePrivada = esquema && !!user?.id && tipo !== "contagem";
 
   // título sugerido para a contagem: o fornecedor dominante da seleção
   const sugestao = useMemo(() => {
@@ -819,16 +898,21 @@ function NovaTarefa({ onFechar, onCriada, criadoPor }: { onFechar: () => void; o
 
   async function salvar() {
     const tituloFinal = (titulo.trim() || sugestao).trim();
-    if (!tituloFinal) { toast.error("Dê um título à tarefa"); return; }
+    if (!tituloFinal) { toast.error("Escreva o que precisa ser feito"); return; }
     if (tipo === "contagem" && selecionados.size === 0) { toast.error("Escolha ao menos um produto para contar"); return; }
     setSalvando(true);
     try {
-      const membro = equipeQ.data?.find((m) => m.id === resp);
+      const ehPrivada = podePrivada && privada;
+      const respFinal = ehPrivada ? (inicial?.euId ?? null) : resp === "_sem" ? null : resp;
+      const membro = equipe.find((m) => m.id === respFinal);
+      const novos = esquema
+        ? { area: area.trim() || (tipo !== "outro" ? "Galpão" : null), urgente, privada_de: ehPrivada ? user!.id : null, solicitante_id: inicial?.euId ?? null }
+        : {};
       const { data, error } = await supabaseExternal.from("fulfillment_tarefas").insert({
         tipo, titulo: tituloFinal, descricao: descricao.trim() || null,
         responsavel_id: membro?.id ?? null, responsavel: membro?.nome ?? null,
         prazo: prazo || null, checklist: tipo === "contagem" ? [] : checklist, contagem_cega: cega,
-        criado_por: criadoPor,
+        criado_por: criadoPor, ...novos,
       }).select("id").single();
       if (error) throw error;
       const id = (data as { id: string }).id;
@@ -844,9 +928,9 @@ function NovaTarefa({ onFechar, onCriada, criadoPor }: { onFechar: () => void; o
         try { await enviarFotosTarefa(id, fotos, criadoPor); }
         catch (e) { toast.warning("Tarefa criada, mas alguma foto não subiu", { description: (e as Error).message }); }
       }
-      avisar(id, "criada");
-      toast.success("Tarefa criada", { description: membro ? `Responsável: ${membro.nome}` : undefined });
-      onCriada(id);
+      if (!ehPrivada && avisarDiscord) avisar(id, "criada");
+      toast.success(ehPrivada ? "Lembrete criado" : "Tarefa criada", { description: !ehPrivada && membro ? `Com ${membro.nome}` : undefined });
+      onCriada(id, tipo);
     } catch (e) {
       toast.error("Não foi possível criar a tarefa", { description: (e as Error).message });
     } finally {
@@ -854,55 +938,61 @@ function NovaTarefa({ onFechar, onCriada, criadoPor }: { onFechar: () => void; o
     }
   }
 
+  const rotulo = "text-xs font-semibold text-muted-foreground";
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onFechar(); }}>
-      <DialogContent className="max-w-6xl w-[calc(100vw-1.5rem)] max-h-[94vh] overflow-y-auto overflow-x-hidden grid-cols-[minmax(0,1fr)]">
+      <DialogContent className={cn("w-[calc(100vw-1.5rem)] max-h-[94vh] overflow-y-auto overflow-x-hidden grid-cols-[minmax(0,1fr)]", tipo === "contagem" ? "max-w-6xl" : "max-w-2xl")}>
         <DialogHeader>
           <DialogTitle>Nova tarefa</DialogTitle>
-          <DialogDescription>Aparece no quadro de Tarefas e avisa no Discord (canal de fulfillment).</DialogDescription>
+          <DialogDescription>Aparece no quadro de quem recebe e no quadro da empresa.</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4 min-w-0">
-          <div className="grid gap-2 sm:grid-cols-3">
-            {TIPOS.map((t) => (
-              <button key={t.id} type="button" onClick={() => setTipo(t.id)}
-                className={cn("rounded-lg border px-3 py-2.5 text-left text-sm flex items-center gap-2",
-                  tipo === t.id ? "border-primary bg-primary/5 ring-1 ring-primary/40" : "hover:border-foreground/30")}>
-                {t.id === "contagem" ? <ClipboardCheck className="h-4 w-4" /> : t.id === "organizacao" ? <ListChecks className="h-4 w-4" /> : <ClipboardList className="h-4 w-4" />}
-                <span className="font-medium">{t.label}</span>
-              </button>
-            ))}
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="nt-titulo" className={rotulo}>O que precisa ser feito</label>
+            <Input id="nt-titulo" autoFocus value={titulo} onChange={(e) => setTitulo(e.target.value)} className="h-11 bg-card text-[15px]"
+              placeholder={sugestao || (tipo === "organizacao" ? "Ex.: reorganizar a prateleira B" : tipo === "contagem" ? "Título da contagem" : "Ex.: comprar fita adesiva transparente")} />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-[1fr_180px_160px]">
-            <div className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Título</span>
-              <Input value={titulo} onChange={(e) => setTitulo(e.target.value)} placeholder={sugestao || (tipo === "organizacao" ? "Ex.: Reorganizar prateleira B" : "Título da tarefa")} className="bg-card" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Responsável</span>
-              <Select value={resp} onValueChange={setResp}>
-                <SelectTrigger className="bg-card"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="_sem">Sem responsável</SelectItem>
-                  {(equipeQ.data ?? []).map((m) => <SelectItem key={m.id} value={m.id}>{m.nome}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Prazo</span>
-              <Input type="date" value={prazo} min={hojeSP()} onChange={(e) => setPrazo(e.target.value)} className="bg-card" />
+          <div className="flex flex-col gap-1.5">
+            <span className={rotulo}>Tipo</span>
+            <div className="flex flex-wrap gap-2">
+              {([["outro", "Tarefa"], ["contagem", "Contagem de estoque"], ["organizacao", "Organização"]] as const).map(([id, nome]) => (
+                <button key={id} type="button" aria-pressed={tipo === id} className={chipCls(tipo === id)} onClick={() => setTipo(id)}>
+                  {id === "contagem" ? <ClipboardCheck className="h-3.5 w-3.5" /> : id === "organizacao" ? <ListChecks className="h-3.5 w-3.5" /> : <ClipboardList className="h-3.5 w-3.5" />}
+                  {nome}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-muted-foreground">Descrição (opcional)</span>
-            <Textarea value={descricao} onChange={(e) => setDescricao(e.target.value)} rows={2} className="bg-card"
-              placeholder={tipo === "contagem" ? "Ex.: contar só a prateleira do galpão de cima" : "O que precisa ser feito"} />
+          {!(podePrivada && privada) && (
+            <div className="flex flex-col gap-1.5">
+              <span className={rotulo}>Para quem</span>
+              <EscolhaPessoa equipe={equipe} valor={resp} onChange={setResp} euId={inicial?.euId} />
+            </div>
+          )}
+
+          {esquema && (
+            <div className="flex flex-col gap-1.5">
+              <span className={rotulo}>Área{tipo !== "outro" && !area ? " (sem escolher, fica Galpão)" : ""}</span>
+              <EscolhaArea valor={area} onChange={setArea} />
+            </div>
+          )}
+
+          <div className="flex flex-col gap-1.5">
+            <span className={rotulo}>Prazo</span>
+            <AtalhosPrazo valor={prazo} onChange={setPrazo} />
           </div>
 
-          <div className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-muted-foreground">Fotos (opcional — ex.: como está a prateleira)</span>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="nt-desc" className={rotulo}>Descrição (opcional)</label>
+            <Textarea id="nt-desc" value={descricao} onChange={(e) => setDescricao(e.target.value)} rows={2} className="bg-card"
+              placeholder={tipo === "contagem" ? "Ex.: contar só a prateleira do galpão de cima" : "Detalhes, quantidade, modelo, onde comprar…"} />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className={rotulo}>Fotos (opcional)</span>
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm cursor-pointer hover:bg-muted/50">
                 <Camera className="h-4 w-4" /> Tirar foto
@@ -935,10 +1025,16 @@ function NovaTarefa({ onFechar, onCriada, criadoPor }: { onFechar: () => void; o
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              <span className="text-sm font-semibold">Checklist</span>
+              <span className="text-sm font-semibold">Lista de passos (opcional)</span>
               <EditorChecklist itens={checklist} onChange={setChecklist} />
             </div>
           )}
+
+          <div className="flex flex-col border-t pt-2">
+            {esquema && <Marca id="nt-urg" titulo="Urgente" dica="Sobe para o topo do quadro de quem recebe." checked={urgente} onChange={setUrgente} />}
+            {podePrivada && <Marca id="nt-priv" titulo="Só eu vejo" dica="Lembrete pessoal: não aparece no quadro da empresa nem avisa ninguém." checked={privada} onChange={setPrivada} />}
+            {!(podePrivada && privada) && <Marca id="nt-disc" titulo="Avisar no Discord" dica="Marca a pessoa no canal da equipe." checked={avisarDiscord} onChange={setAvisarDiscord} />}
+          </div>
         </div>
 
         <DialogFooter>
@@ -956,12 +1052,17 @@ function NovaTarefa({ onFechar, onCriada, criadoPor }: { onFechar: () => void; o
 // ─────────────────────────────────────────────────────────────────────────────
 // Detalhe da tarefa
 
-function DetalheTarefa({ id, onFechar }: { id: string; onFechar: () => void }) {
+export function DetalheTarefa({ id, onFechar, euId, euNome }: { id: string; onFechar: () => void; euId?: string | null; euNome?: string }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
-  const equipeQ = useEquipe();
+  const { user } = useAuth();
+  const equipeQ = useEquipeTarefas();
+  const equipe = equipeQ.data ?? [];
+  const esquema = useEsquemaTarefas();
+  const quem = euNome ?? perfil?.nome ?? "app";
   const [confirmarConcluir, setConfirmarConcluir] = useState(false);
   const [confirmarExcluir, setConfirmarExcluir] = useState(false);
+  const [editandoTitulo, setEditandoTitulo] = useState(false);
   const [salvando, setSalvando] = useState(false);
 
   const tQ = useQuery({
@@ -992,8 +1093,8 @@ function DetalheTarefa({ id, onFechar }: { id: string; onFechar: () => void }) {
 
   async function concluir() {
     setConfirmarConcluir(false);
-    const ok = await atualizar({ status: "feito", concluido_em: new Date().toISOString(), concluido_por: perfil?.nome ?? "app" }, "Tarefa concluída");
-    if (ok) avisar(id, "concluida");
+    const ok = await atualizar({ status: "feito", concluido_em: new Date().toISOString(), concluido_por: quem }, "Tarefa concluída");
+    if (ok && !t?.privada_de) avisar(id, "concluida");
   }
 
   async function excluir() {
@@ -1007,74 +1108,135 @@ function DetalheTarefa({ id, onFechar }: { id: string; onFechar: () => void }) {
   }
 
   const faltaContar = t?.tipo === "contagem" ? n(t.n_itens) - n(t.n_contados) : 0;
+  const pediu = t ? solicitanteDe(t, equipe) : null;
+  const hoje = hojeSP();
+  const rotulo = "text-[11px] font-medium text-muted-foreground";
+  const areas = t?.area && !AREAS_PADRAO.includes(t.area) ? [...AREAS_PADRAO, t.area] : AREAS_PADRAO;
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onFechar(); }}>
-      <DialogContent className="max-w-4xl w-[calc(100vw-1rem)] max-h-[94vh] overflow-y-auto p-4 sm:p-6">
+      <DialogContent className={cn("w-[calc(100vw-1rem)] max-h-[94vh] overflow-y-auto p-4 sm:p-6", t?.tipo === "contagem" ? "max-w-4xl" : "max-w-2xl")}>
         {!t ? (
           <div className="py-10 flex justify-center text-muted-foreground">
+            <DialogTitle className="sr-only">Tarefa</DialogTitle>
             {tQ.isLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Tarefa não encontrada."}
           </div>
         ) : (
           <>
             <DialogHeader className="text-left">
-              <span className={cn("self-start text-[10.5px] font-semibold px-2 py-0.5 rounded-full", tipoDe(t.tipo).cls)}>{tipoDe(t.tipo).label}</span>
-              <DialogTitle className="text-lg leading-snug pr-6">{t.titulo}</DialogTitle>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={cn("text-[10.5px] font-semibold px-2 py-0.5 rounded-full", tipoDe(t.tipo).cls)}>{tipoDe(t.tipo).label}</span>
+                {t.urgente && <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300">Urgente</span>}
+                {t.privada_de && <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground"><Lock className="h-3 w-3" /> Só eu vejo</span>}
+              </div>
+              {editandoTitulo && <DialogTitle className="sr-only">{t.titulo}</DialogTitle>}
+              {editandoTitulo ? (
+                <Input autoFocus defaultValue={t.titulo} maxLength={200} className="h-10 text-base font-semibold" aria-label="Título da tarefa"
+                  onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditandoTitulo(false); }}
+                  onBlur={(e) => { const v = e.target.value.trim(); setEditandoTitulo(false); if (v && v !== t.titulo) void atualizar({ titulo: v }); }} />
+              ) : (
+                <DialogTitle className="text-lg leading-snug pr-6 flex items-start gap-2">
+                  <span>{t.titulo}</span>
+                  <button type="button" className="mt-1 text-muted-foreground hover:text-foreground shrink-0" aria-label="Editar o título" onClick={() => setEditandoTitulo(true)}><Pencil className="h-3.5 w-3.5" /></button>
+                </DialogTitle>
+              )}
               <DialogDescription>
-                Criada por {t.criado_por ?? "—"} em {new Date(t.criado_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                {pediu ? `Pedido por ${pediu.nome}` : `Criada por ${t.criado_por ?? "—"}`} em {new Date(t.criado_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
                 {t.concluido_em ? ` · concluída por ${t.concluido_por ?? "—"}` : ""}
               </DialogDescription>
             </DialogHeader>
 
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">Responsável</span>
-                <Select value={t.responsavel_id ?? "_sem"} onValueChange={(v) => {
-                  const m = equipeQ.data?.find((x) => x.id === v);
-                  void atualizar({ responsavel_id: m?.id ?? null, responsavel: m?.nome ?? null });
-                }}>
-                  <SelectTrigger className="h-9 w-[170px]"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="_sem">Sem responsável</SelectItem>
-                    {(equipeQ.data ?? []).map((m) => <SelectItem key={m.id} value={m.id}>{m.nome}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">Prazo</span>
-                <Input type="date" className={cn("h-9 w-[160px]", t.atrasada && "border-red-400 text-red-700 dark:text-red-400")}
-                  defaultValue={t.prazo ?? ""} onBlur={(e) => { if ((e.target.value || null) !== t.prazo) void atualizar({ prazo: e.target.value || null }); }} />
-              </div>
-              <div className="flex flex-wrap gap-2 ml-auto">
-                {t.status === "a_fazer" && (
-                  <Button size="sm" variant="outline" disabled={salvando} onClick={() => void atualizar({ status: "fazendo", iniciado_em: new Date().toISOString() }, "Tarefa iniciada")}>Iniciar</Button>
-                )}
-                {t.status !== "feito" ? (
-                  <Button size="sm" disabled={salvando} className="gap-1.5" onClick={() => setConfirmarConcluir(true)}><Check className="h-4 w-4" /> Concluir</Button>
-                ) : (
-                  <Button size="sm" variant="outline" disabled={salvando} onClick={() => void atualizar({ status: "fazendo", concluido_em: null, concluido_por: null }, "Tarefa reaberta")}>Reabrir</Button>
-                )}
-                {t.arquivado_em ? (
-                  <Button size="sm" variant="ghost" className="gap-1.5" onClick={() => void atualizar({ arquivado_em: null, arquivado_por: null }, "Tarefa voltou ao quadro")}><ArchiveRestore className="h-4 w-4" /> Desarquivar</Button>
-                ) : (
-                  <Button size="sm" variant="ghost" className="gap-1.5" onClick={async () => { if (await atualizar({ arquivado_em: new Date().toISOString(), arquivado_por: perfil?.nome ?? "app" }, "Tarefa arquivada")) onFechar(); }}><Archive className="h-4 w-4" /> Arquivar</Button>
-                )}
-                <Button size="sm" variant="ghost" className="gap-1.5 text-destructive hover:text-destructive" onClick={() => setConfirmarExcluir(true)}><Trash2 className="h-4 w-4" /></Button>
-              </div>
+            <div className="flex flex-wrap gap-2">
+              {t.status === "a_fazer" && (
+                <Button size="sm" variant="outline" disabled={salvando} onClick={() => void atualizar({ status: "fazendo", iniciado_em: new Date().toISOString() }, "Tarefa iniciada")}>Começar</Button>
+              )}
+              {t.status === "fazendo" && (
+                <Button size="sm" variant="ghost" disabled={salvando} onClick={() => void atualizar({ status: "a_fazer" }, "Voltou para A fazer")}>Voltar para A fazer</Button>
+              )}
+              {t.status !== "feito" ? (
+                <Button size="sm" disabled={salvando} className="gap-1.5" onClick={() => setConfirmarConcluir(true)}><Check className="h-4 w-4" /> Concluir</Button>
+              ) : (
+                <Button size="sm" variant="outline" disabled={salvando} onClick={() => void atualizar({ status: "fazendo", concluido_em: null, concluido_por: null }, "Tarefa reaberta")}>Reabrir</Button>
+              )}
+              <div className="flex-1" />
+              {t.arquivado_em ? (
+                <Button size="sm" variant="ghost" className="gap-1.5" onClick={() => void atualizar({ arquivado_em: null, arquivado_por: null }, "Tarefa voltou ao quadro")}><ArchiveRestore className="h-4 w-4" /> Desarquivar</Button>
+              ) : (
+                <Button size="sm" variant="ghost" className="gap-1.5" onClick={async () => { if (await atualizar({ arquivado_em: new Date().toISOString(), arquivado_por: quem }, "Tarefa arquivada")) onFechar(); }}><Archive className="h-4 w-4" /> Arquivar</Button>
+              )}
+              <Button size="sm" variant="ghost" className="gap-1.5 text-destructive hover:text-destructive" aria-label="Excluir a tarefa" onClick={() => setConfirmarExcluir(true)}><Trash2 className="h-4 w-4" /></Button>
             </div>
 
-            {t.descricao && <p className="text-sm text-muted-foreground whitespace-pre-wrap rounded-md bg-muted/40 px-3 py-2">{t.descricao}</p>}
+            <div className="flex flex-wrap items-end gap-x-4 gap-y-3 rounded-lg border bg-muted/30 px-3 py-3">
+              {!t.privada_de && (
+                <div className="flex flex-col gap-1">
+                  <span className={rotulo}>Com quem</span>
+                  <Select value={t.responsavel_id ?? "_sem"} onValueChange={(v) => {
+                    const m = equipe.find((x) => x.id === v);
+                    void atualizar({ responsavel_id: m?.id ?? null, responsavel: m?.nome ?? null }, m ? `Passada para ${m.nome}` : "Ficou sem dono");
+                  }}>
+                    <SelectTrigger className="h-9 w-[190px] bg-card"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_sem">Qualquer um da equipe</SelectItem>
+                      {equipe.filter((m) => m.id !== ID_EQUIPE).map((m) => <SelectItem key={m.id} value={m.id}>{m.id === euId ? `${m.nome} (eu)` : m.nome}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              {esquema && (
+                <div className="flex flex-col gap-1">
+                  <span className={rotulo}>Área</span>
+                  <Select value={t.area ?? "_sem"} onValueChange={(v) => void atualizar({ area: v === "_sem" ? null : v })}>
+                    <SelectTrigger className="h-9 w-[190px] bg-card"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="_sem">Sem área</SelectItem>
+                      {areas.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <div className="flex flex-col gap-1">
+                <span className={rotulo}>Prazo</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Input key={t.prazo ?? "sem"} type="date" className={cn("h-9 w-[150px] bg-card", t.atrasada && "border-red-400 text-red-700 dark:text-red-400")}
+                    defaultValue={t.prazo ?? ""} onBlur={(e) => { if ((e.target.value || null) !== t.prazo) void atualizar({ prazo: e.target.value || null }); }} />
+                  {([["Hoje", hoje], ["Amanhã", somaDias(hoje, 1)], ["Sexta", sextaSP()]] as Array<[string, string]>).map(([nome, iso]) => (
+                    <button key={nome} type="button" className={chipCls(t.prazo === iso)} onClick={() => void atualizar({ prazo: iso })}>{nome}</button>
+                  ))}
+                  {t.prazo && <button type="button" className={chipCls(false)} onClick={() => void atualizar({ prazo: null })}>Tirar prazo</button>}
+                </div>
+              </div>
+              {esquema && (
+                <label className="flex items-center gap-2 h-9 text-sm">
+                  <Switch checked={!!t.urgente} onCheckedChange={(v) => void atualizar({ urgente: v })} /> Urgente
+                </label>
+              )}
+              {esquema && t.tipo !== "contagem" && user?.id && (!t.privada_de || t.privada_de === user.id) && (
+                <label className="flex items-center gap-2 h-9 text-sm" title="Lembrete pessoal: some do quadro da empresa">
+                  <Switch checked={!!t.privada_de} onCheckedChange={(v) => void atualizar({ privada_de: v ? user.id : null }, v ? "Agora só você vê" : "Voltou para o quadro da empresa")} /> Só eu vejo
+                </label>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="dt-desc" className={rotulo}>Descrição</label>
+              <Textarea id="dt-desc" key={`d-${t.id}-${t.descricao ?? ""}`} defaultValue={t.descricao ?? ""} rows={t.descricao ? Math.min(6, t.descricao.split("\n").length + 1) : 2} className="bg-card"
+                placeholder="Detalhes, quantidade, modelo, onde comprar…"
+                onBlur={(e) => { const v = e.target.value.trim() || null; if (v !== (t.descricao ?? null)) void atualizar({ descricao: v }); }} />
+            </div>
 
             {t.tipo === "contagem" ? (
               <Contagem tarefa={t} onMudou={recarregar} />
             ) : (
               <div className="flex flex-col gap-2">
-                <span className="text-sm font-semibold">Checklist</span>
+                <span className="text-sm font-semibold">Lista de passos</span>
                 <EditorChecklist itens={t.checklist ?? []} onChange={(c) => void atualizar({ checklist: c })} />
               </div>
             )}
 
-            <FotosTarefa tarefaId={t.id} autor={perfil?.nome ?? "app"} />
+            <FotosTarefa tarefaId={t.id} autor={quem} />
+
+            {esquema && <ConversaTarefa tarefa={t} equipe={equipe} euId={euId ?? null} euNome={quem} userId={user?.id ?? null} />}
 
             <AlertDialog open={confirmarConcluir} onOpenChange={setConfirmarConcluir}>
               <AlertDialogContent>
@@ -1087,7 +1249,7 @@ function DetalheTarefa({ id, onFechar }: { id: string; onFechar: () => void }) {
                     {t.tipo === "contagem"
                       ? "Concluir NÃO mexe no Tiny: o ajuste de estoque é um passo separado, com prévia, mais abaixo. "
                       : ""}
-                    Um aviso vai para o Discord.
+                    {t.privada_de ? "" : "Um aviso vai para o Discord."}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -1101,7 +1263,7 @@ function DetalheTarefa({ id, onFechar }: { id: string; onFechar: () => void }) {
                 <AlertDialogHeader>
                   <AlertDialogTitle>Excluir a tarefa?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    Apaga a tarefa, as contagens e as fotos dela. Não desfaz ajuste já lançado no Tiny. Para só tirar do quadro, use Arquivar.
+                    Apaga a tarefa, as contagens, a conversa e as fotos dela. Não desfaz ajuste já lançado no Tiny. Para só tirar do quadro, use Arquivar.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>

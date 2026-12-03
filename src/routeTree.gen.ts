@@ -57,6 +57,7 @@ import { Route as RiscoCancelamentoRouteImport } from './routes/risco-cancelamen
 import { Route as RotinasRouteImport } from './routes/rotinas'
 import { Route as SaudeMlRouteImport } from './routes/saude-ml'
 import { Route as SeparacaoRouteImport } from './routes/separacao'
+import { Route as TarefasRouteImport } from './routes/tarefas'
 import { Route as TendenciasRouteImport } from './routes/tendencias'
 import { Route as UsuariosRouteImport } from './routes/usuarios'
 import { Route as VendasRouteImport } from './routes/vendas'
@@ -305,6 +306,11 @@ const SeparacaoRoute = SeparacaoRouteImport.update({
   path: '/separacao',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TarefasRoute = TarefasRouteImport.update({
+  id: '/tarefas',
+  path: '/tarefas',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TendenciasRoute = TendenciasRouteImport.update({
   id: '/tendencias',
   path: '/tendencias',
@@ -390,6 +396,7 @@ export interface FileRoutesByFullPath {
   '/rotinas': typeof RotinasRoute
   '/saude-ml': typeof SaudeMlRoute
   '/separacao': typeof SeparacaoRoute
+  '/tarefas': typeof TarefasRoute
   '/tendencias': typeof TendenciasRoute
   '/usuarios': typeof UsuariosRoute
   '/vendas': typeof VendasRoute
@@ -447,6 +454,7 @@ export interface FileRoutesByTo {
   '/rotinas': typeof RotinasRoute
   '/saude-ml': typeof SaudeMlRoute
   '/separacao': typeof SeparacaoRoute
+  '/tarefas': typeof TarefasRoute
   '/tendencias': typeof TendenciasRoute
   '/usuarios': typeof UsuariosRoute
   '/vendas': typeof VendasRoute
@@ -505,6 +513,7 @@ export interface FileRoutesById {
   '/rotinas': typeof RotinasRoute
   '/saude-ml': typeof SaudeMlRoute
   '/separacao': typeof SeparacaoRoute
+  '/tarefas': typeof TarefasRoute
   '/tendencias': typeof TendenciasRoute
   '/usuarios': typeof UsuariosRoute
   '/vendas': typeof VendasRoute
@@ -564,6 +573,7 @@ export interface FileRouteTypes {
     | '/rotinas'
     | '/saude-ml'
     | '/separacao'
+    | '/tarefas'
     | '/tendencias'
     | '/usuarios'
     | '/vendas'
@@ -621,6 +631,7 @@ export interface FileRouteTypes {
     | '/rotinas'
     | '/saude-ml'
     | '/separacao'
+    | '/tarefas'
     | '/tendencias'
     | '/usuarios'
     | '/vendas'
@@ -678,6 +689,7 @@ export interface FileRouteTypes {
     | '/rotinas'
     | '/saude-ml'
     | '/separacao'
+    | '/tarefas'
     | '/tendencias'
     | '/usuarios'
     | '/vendas'
@@ -736,6 +748,7 @@ export interface RootRouteChildren {
   RotinasRoute: typeof RotinasRoute
   SaudeMlRoute: typeof SaudeMlRoute
   SeparacaoRoute: typeof SeparacaoRoute
+  TarefasRoute: typeof TarefasRoute
   TendenciasRoute: typeof TendenciasRoute
   UsuariosRoute: typeof UsuariosRoute
   VendasRoute: typeof VendasRoute
@@ -1083,6 +1096,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SeparacaoRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/tarefas': {
+      id: '/tarefas'
+      path: '/tarefas'
+      fullPath: '/tarefas'
+      preLoaderRoute: typeof TarefasRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tendencias': {
       id: '/tendencias'
       path: '/tendencias'
@@ -1184,6 +1204,7 @@ const rootRouteChildren: RootRouteChildren = {
   RotinasRoute: RotinasRoute,
   SaudeMlRoute: SaudeMlRoute,
   SeparacaoRoute: SeparacaoRoute,
+  TarefasRoute: TarefasRoute,
   TendenciasRoute: TendenciasRoute,
   UsuariosRoute: UsuariosRoute,
   VendasRoute: VendasRoute,

@@ -26,6 +26,7 @@ import {
   UsersRound,
   MessageCircle,
   Users,
+  ListChecks,
   ChevronDown,
   Sparkles,
   Wand2,
@@ -80,6 +81,7 @@ export const NAV_GROUPS: NavGroup[] = [
     cor: "#FBBF24",
     items: [
       { title: "Pedidos Integrados", url: "/pedidos-integrados", icon: Boxes, modulo: "separacao" },
+      { title: "Tarefas", url: "/tarefas", icon: ListChecks, modulo: "livre" },
       {
         title: "Separação", url: "/separacao", icon: PackageCheck, modulo: "galpao",
         abas: [
