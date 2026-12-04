@@ -461,6 +461,22 @@ async function logEscrita(etapa: string, status: number, resultado: unknown) {
 }
 
 // --------------------------------------------------------------------------- plano aprovado em 25/nov/2026 (temporário)
+// lances-03dez: só o hash da chave fica no código (o repositório é público)
+const LANCES_HASH = "97fc8aba6ed7af2ed4435051f21aac7d5049355055c312b1b765cbaf781e06b9";
+const LANCES_EXPIRA = Date.parse("2026-12-05T03:00:00Z");
+const LANCES_03DEZ: Mudanca[] = [
+  // Kit 2 Great Pets (77539496357087), empate 9,8
+  { tipo: "palavra", id: "166413060591074", campo: "lance", para: 0.55 }, // areia de mandioca · ampla (0,60)
+  { tipo: "palavra", id: "132918437352352", campo: "lance", para: 0.22 }, // areia para gatos · ampla (0,32)
+  { tipo: "palavra", id: "120756258211022", campo: "lance", para: 0.25 }, // areia de mandioca · exata (0,85)
+  { tipo: "palavra", id: "100705752910237", campo: "lance", para: 0.15 }, // areia higiênica · ampla (0,54)
+  { tipo: "palavra", id: "129350754233043", campo: "lance", para: 0.2 },  // areia higiênica · exata (0,75)
+  { tipo: "palavra", id: "98930691024140", campo: "lance", para: 0.3 },   // areia biodegradável · exata (0,60)
+  { tipo: "palavra", id: "74079945019329", campo: "lance", para: 0.22 },  // areia para gatos · exata (0,30)
+  // Dedeiras e Cremes Dentais (43614011095514), empate 5,1
+  { tipo: "alvo", id: "493663381858174", campo: "lance", para: 0.52 },    // substitutos (0,88)
+  { tipo: "alvo", id: "551294007066940", campo: "lance", para: 0.43 },    // correspondência ampla (0,75)
+];
 const PLANO_CHAVE = "plano-25nov-k8r2w";
 const PLANO_EXPIRA = Date.parse("2026-11-27T03:00:00Z");
 // prejuízo nos últimos 30 dias (retorno abaixo do empate pela margem do produto)
@@ -626,6 +642,24 @@ serve(async (req) => {
         if (restante() < 8000) break;
       }
       return json({ ok: true, confirmar, editar, criar });
+    }
+
+    if (modulo === "lances-03dez") {
+      // TEMPORÁRIO: o dono mandou baixar os lances da Kit 2 Great Pets e das Dedeiras
+      // (chat, 03/dez/2026). Lista fechada; sem &confirmar=1 = só prévia. Só BAIXA:
+      // item cujo lance de hoje já é menor ou igual ao novo fica de fora.
+      const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(u.searchParams.get("chave") || ""));
+      const hex = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      if (hex !== LANCES_HASH || Date.now() > LANCES_EXPIRA) return json({ ok: false, erro: "fora do ar" }, 403);
+      const c = cs.find((x) => x.conta === "ottz") ?? cs[0];
+      const confirmar = u.searchParams.get("confirmar") === "1";
+      const atuais = await lerAtuais(c, LANCES_03DEZ);
+      const vao = LANCES_03DEZ.filter((m) => { const a = atuais[`${m.tipo}:${m.id}`]; return a && Number(a.lance) > Number(m.para); });
+      const fora = LANCES_03DEZ.filter((m) => !vao.includes(m)).map((m) => ({ ...m, hoje: atuais[`${m.tipo}:${m.id}`]?.lance ?? null }));
+      if (!vao.length) return json({ ok: true, confirmar, nada_a_fazer: true, fora });
+      const r = await gestaoEditar(c, { mudancas: vao, confirmar }, { id: null, nome: "Renan (pedido no chat em 03/dez/2026)" });
+      const depois = confirmar ? await lerAtuais(c, LANCES_03DEZ) : null;
+      return json({ ok: true, confirmar, antes: atuais, editar: await r.json(), fora, depois });
     }
 
     if (modulo === "escrita-sonda") {
