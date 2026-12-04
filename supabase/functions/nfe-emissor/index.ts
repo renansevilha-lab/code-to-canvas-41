@@ -4,7 +4,8 @@ import forge from "npm:node-forge@1.3.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { lerXml, lista } from "../_shared/nfe.ts";
 import { gerarDanfe } from "../_shared/danfe.ts";
-import { type DadosNfe, type ItemNfe, dhBrasilia, eventoAssinado, lote, nfeAssinada } from "../_shared/nfe-xml.ts";
+import { type DadosNfe, type ItemNfe, dhBrasilia, eventoAssinado, lote, loteEventos, nfeAssinada } from "../_shared/nfe-xml.ts";
+import { DIST_URL, EVENTO_AN_URL, type DocDist, type EventoRecebido, type NotaRecebida, envelopeDist, interpretarDoc, lerRetDist, lerRetEventos } from "../_shared/nfe-dist.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -978,6 +979,155 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   return { ok: true, ligada, candidatos: cands.length, emitidas: emitidas.length, resultados: res };
 }
 
+// ---------- notas RECEBIDAS (emitidas contra a empresa) pela Receita: distribuição de DF-e + ciência da operação ----------
+// Fila por empresa em nfe_dist_estado (último NSU). A Receita só devolve 90 dias e pede 1 h de espera quando não há nada
+// novo (137), quando a fila acabou (ultNSU = maxNSU) ou quando o pedido foi indevido (656). Cada nota vira uma linha em
+// nfe_recebidas; a ciência (210210) é registrada sozinha nas notas novas e, depois dela, a Receita manda o XML completo
+// (procNFe), que vai ao bucket fiscal-xml (recebidas/AAAA-MM/<chave>.xml.gz).
+async function soapBancoEnvelope(e: Emitente, url: string, envelope: string) {
+  const c = abrirCert(e.apelido, e.cnpj);
+  const { data, error } = await admin().rpc("nfe_sefaz_post", { p_url: url, p_content_type: "application/soap+xml; charset=utf-8", p_corpo: envelope, p_cert: c.certPem, p_key: c.keyPem });
+  if (error) throw new Error(error.message);
+  if (!data?.ok && data?.erro) throw new Error(data.erro);
+  return { http: data.http as number, texto: String(data.texto ?? "") };
+}
+const UMA_HORA = 61 * 60_000;
+async function gzipTexto(t: string) { return new Uint8Array(await new Response(new Blob([t]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()); }
+
+/** Grava os documentos de uma página da distribuição. */
+async function gravarDocsRecebidos(em: Emitente, docs: DocDist[], cont: Record<string, number>) {
+  const db = admin(); const agora = new Date().toISOString();
+  const notas: { d: DocDist; n: NotaRecebida }[] = []; const eventos: EventoRecebido[] = [];
+  for (const d of docs) {
+    const i = interpretarDoc(d);
+    if (i?.nota?.chave) notas.push({ d, n: i.nota }); else if (i?.evento?.chave) eventos.push(i.evento); else cont.outros = (cont.outros ?? 0) + 1;
+  }
+  if (notas.length) {
+    const { data: ja } = await db.from("nfe_recebidas").select("chave, completo, situacao").in("chave", notas.map((x) => x.n.chave));
+    const existe = new Map((ja ?? []).map((r: any) => [r.chave, r]));
+    for (const { d, n } of notas) {
+      let xml_path: string | null = null;
+      if (n.completo) {
+        xml_path = `recebidas/${(n.dh_emi ?? agora).slice(0, 7)}/${n.chave}.xml.gz`;
+        const { error: eUp } = await db.storage.from("fiscal-xml").upload(xml_path, new Blob([await gzipTexto(d.xml)], { type: "application/gzip" }), { upsert: true });
+        if (eUp) { xml_path = null; cont.xml_erro = (cont.xml_erro ?? 0) + 1; } else cont.xml = (cont.xml ?? 0) + 1;
+      }
+      const velho: any = existe.get(n.chave);
+      const base = { emit_doc: n.emit_doc, emit_nome: n.emit_nome, emit_ie: n.emit_ie, dh_emi: n.dh_emi, tp_nf: n.tp_nf, valor: n.valor, prot_autorizacao: n.prot, atualizado_em: agora };
+      if (!velho) {
+        await db.from("nfe_recebidas").insert({
+          chave: n.chave, empresa: em.apelido, dest_cnpj: em.cnpj, ...base, situacao: n.situacao, nsu: d.nsu, completo: n.completo,
+          ciencia_estado: n.completo || n.situacao !== "autorizada" ? "nao_precisa" : "pendente",
+          xml_path, xml_em: xml_path ? agora : null,
+        });
+        cont.notas = (cont.notas ?? 0) + 1;
+      } else if (n.completo && !velho.completo) {
+        await db.from("nfe_recebidas").update({ ...base, completo: true, xml_path, xml_em: xml_path ? agora : null, nsu_xml: d.nsu }).eq("chave", n.chave);
+        cont.completadas = (cont.completadas ?? 0) + 1;
+      } else if (n.situacao !== "autorizada" && velho.situacao === "autorizada") {
+        await db.from("nfe_recebidas").update({ situacao: n.situacao, atualizado_em: agora }).eq("chave", n.chave);
+      }
+    }
+  }
+  for (const ev of eventos) {
+    cont.eventos = (cont.eventos ?? 0) + 1;
+    if (ev.tp_evento === "110111") {
+      await db.from("nfe_recebidas").update({ situacao: "cancelada", atualizado_em: agora }).eq("chave", ev.chave);
+      await db.from("nfe_recebidas").update({ ciencia_estado: "nao_precisa" }).eq("chave", ev.chave).in("ciencia_estado", ["pendente", "erro", "incerto"]);
+    } else if (["210200", "210210", "210220", "210240"].includes(ev.tp_evento)) {
+      // manifestação já registrada (por nós ou por outro sistema, ex. o Tiny): a ciência não precisa ser mandada de novo
+      await db.from("nfe_recebidas").update({ manifestacao: ev.tp_evento, manifestacao_em: ev.dh_evento, atualizado_em: agora }).eq("chave", ev.chave);
+      await db.from("nfe_recebidas").update({ ciencia_estado: "ok", ciencia_protocolo: ev.prot, ciencia_em: ev.dh_evento })
+        .eq("chave", ev.chave).in("ciencia_estado", ["pendente", "erro", "incerto", "enviando"]);
+    }
+  }
+}
+
+/** Lê a fila da Receita de uma empresa até acabar o tempo ou a Receita pedir para esperar. */
+async function distEmpresa(st: any, inicio: number, orcamento: number) {
+  const db = admin(); const em = await emitenteDe({ apelido: st.empresa });
+  const cont: Record<string, number> = {}; let ult = Number(st.ult_nsu ?? 0); let paginas = 0;
+  let cStat: string | null = null; let xMotivo: string | null = null; let proxima = new Date(Date.now() + UMA_HORA);
+  try {
+    while (Date.now() - inicio < orcamento) {
+      const resp = await soapBancoEnvelope(em, DIST_URL, envelopeDist({ ambiente: 1, cUF: "35", cnpj: em.cnpj, ultNsu: ult }));
+      const ret = await lerRetDist(resp.texto); paginas++; cStat = ret.cStat; xMotivo = ret.xMotivo;
+      if (ret.cStat === "138") {
+        await gravarDocsRecebidos(em, ret.docs, cont);
+        ult = Math.max(ult, ret.ultNsu);
+        await db.from("nfe_dist_estado").update({ ult_nsu: ult, max_nsu: ret.maxNsu, ultimo_cstat: cStat, ultimo_motivo: xMotivo, consultado_em: new Date().toISOString() }).eq("empresa", st.empresa);
+        if (ret.ultNsu >= ret.maxNsu) { proxima = new Date(Date.now() + UMA_HORA); break; } // fila acabou: 1 h
+        proxima = new Date(); continue; // ainda tem: próxima rodada pode seguir
+      }
+      if ((ret.cStat === "137" || ret.cStat === "656") && ret.ultNsu > ult) ult = ret.ultNsu;
+      if (ret.cStat !== "137" && ret.cStat !== "656") proxima = new Date(Date.now() + 15 * 60_000);
+      if (!ret.cStat) xMotivo = `resposta sem situação (HTTP ${resp.http}): ${resp.texto.slice(0, 200)}`;
+      break;
+    }
+  } catch (e) {
+    xMotivo = String((e as Error).message ?? e).slice(0, 300); cStat = "erro"; proxima = new Date(Date.now() + 15 * 60_000);
+  }
+  await db.from("nfe_dist_estado").update({ ult_nsu: ult, ultimo_cstat: cStat, ultimo_motivo: xMotivo, proxima_em: proxima.toISOString(), consultado_em: new Date().toISOString() }).eq("empresa", st.empresa);
+  return { empresa: st.empresa, paginas, cStat, xMotivo, ult_nsu: ult, proxima_em: proxima.toISOString(), ...cont };
+}
+
+/** Registra a ciência da operação (210210) nas notas novas da empresa, até 20 por lote. Mandar de novo uma que já tem
+ *  ciência só volta 573 (duplicidade) — por isso sem resposta ("incerto") pode ser tentada outra vez. */
+async function cienciaEmpresa(empresa: string, max = 20) {
+  const db = admin(); const em = await emitenteDe({ apelido: empresa }); const agora = new Date();
+  const { data: fila } = await db.from("nfe_recebidas").select("chave, ciencia_tentativas")
+    .eq("empresa", empresa).eq("situacao", "autorizada")
+    .or(`ciencia_estado.eq.pendente,and(ciencia_estado.in.(erro,incerto),ciencia_tentativas.lt.3,atualizado_em.lt.${new Date(Date.now() - 3_600_000).toISOString()})`)
+    .order("dh_emi", { ascending: true }).limit(Math.min(max, 20));
+  if (!fila?.length) return { empresa, enviadas: 0 };
+  const a = assinadorDe(em); const eventos: string[] = [];
+  for (const f of fila) eventos.push((await eventoAssinado({ tipo: "ciencia", chave: f.chave, cnpj: em.cnpj, ambiente: 1 }, a)).evento);
+  const chaves = fila.map((f: any) => f.chave);
+  for (const f of fila) await db.from("nfe_recebidas").update({ ciencia_estado: "enviando", ciencia_tentativas: Number(f.ciencia_tentativas ?? 0) + 1, atualizado_em: agora.toISOString() }).eq("chave", f.chave);
+  let ret: ReturnType<typeof lerRetEventos>;
+  try {
+    const r = await soapBanco(em, EVENTO_AN_URL, "NFeRecepcaoEvento4", "nfeRecepcaoEvento", loteEventos(eventos));
+    ret = lerRetEventos(r.texto);
+    if (!ret.eventos.length) throw new Error(`sem retorno dos eventos (${ret.cStat ?? "?"} ${ret.xMotivo ?? r.texto.slice(0, 200)})`);
+  } catch (e) {
+    await db.from("nfe_recebidas").update({ ciencia_estado: "incerto", ciencia_erro: String((e as Error).message ?? e).slice(0, 300) }).in("chave", chaves);
+    return { empresa, enviadas: chaves.length, erro: String((e as Error).message ?? e).slice(0, 300) };
+  }
+  const res = { empresa, enviadas: chaves.length, ok: 0, erro: 0, motivos: [] as string[] };
+  const vistos = new Set<string>();
+  for (const ev of ret.eventos) {
+    if (!ev.chave) continue; vistos.add(ev.chave);
+    const certo = ev.cStat === "135" || ev.cStat === "136" || ev.cStat === "573";
+    if (certo) { res.ok++; await db.from("nfe_recebidas").update({ ciencia_estado: "ok", ciencia_protocolo: ev.nProt, ciencia_em: ev.dh ?? agora.toISOString(), ciencia_erro: null }).eq("chave", ev.chave); }
+    else {
+      res.erro++; res.motivos.push(`${ev.cStat} ${ev.xMotivo}`);
+      // nota cancelada/denegada ou empresa que não é a destinatária: ciência não cabe, não tentar de novo
+      const definitivo = ["650", "651", "655", "690"].includes(String(ev.cStat)) || /cancelad|denegad|destinat/i.test(ev.xMotivo ?? "");
+      await db.from("nfe_recebidas").update({ ciencia_estado: definitivo ? "nao_cabe" : "erro", ciencia_erro: `${ev.cStat} ${ev.xMotivo}`.slice(0, 300) }).eq("chave", ev.chave);
+    }
+  }
+  const semResposta = chaves.filter((c: string) => !vistos.has(c));
+  if (semResposta.length) await db.from("nfe_recebidas").update({ ciencia_estado: "incerto", ciencia_erro: "o lote não trouxe resposta desta nota" }).in("chave", semResposta);
+  res.motivos = [...new Set(res.motivos)].slice(0, 5);
+  return res;
+}
+
+/** Rotina do cron: ciência das pendentes e leitura da fila de cada empresa ligada. */
+async function rotinaRecebidas(o: { empresa?: string | null; forcar?: boolean; so?: string | null }) {
+  const inicio = Date.now(); const db = admin();
+  const { data: estados, error } = await db.from("nfe_dist_estado").select("*").eq("ativo", true).order("empresa");
+  if (error) throw new Error("não consegui ler nfe_dist_estado: " + error.message);
+  const dist: unknown[] = []; const ciencia: unknown[] = [];
+  for (const st of estados ?? []) {
+    if (o.empresa && st.empresa !== o.empresa) continue;
+    if (o.so !== "dist" && st.ciencia_auto) { try { ciencia.push(await cienciaEmpresa(st.empresa)); } catch (e) { ciencia.push({ empresa: st.empresa, erro: String((e as Error).message ?? e).slice(0, 300) }); } }
+    if (o.so !== "ciencia" && (o.forcar || !st.proxima_em || Date.parse(st.proxima_em) <= Date.now()) && Date.now() - inicio < 30_000) {
+      dist.push(await distEmpresa(st, Date.now(), 35_000 - (Date.now() - inicio)));
+    }
+  }
+  return { ok: true, dist, ciencia, ms: Date.now() - inicio };
+}
+
 /** login de usuário com um módulo do app (tem_modulo). */
 async function usuarioComModulo(req: Request, modulo: string): Promise<{ ok: boolean; id?: string; erro?: string; status?: number }> {
   const auth = req.headers.get("Authorization") ?? "";
@@ -1140,6 +1290,12 @@ Deno.serve(async (req) => {
     // Rotina automática (cron): nota pelo app para pedido APROVADO da Shopee Bumi. Só executa a regra fixa;
     // desligada por nfe_emitente.config.auto_ativo. &dry=1 = só mostra o que faria (não emite, não grava).
     try { return json(await rotinaAutoBumi(u.searchParams.get("dry") !== "1", Date.now())); }
+    catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
+  }
+  if (modulo === "recebidas") {
+    // Notas emitidas CONTRA a empresa, pela Receita (distribuição de DF-e) + ciência automática. Só executa a regra fixa
+    // (cron). &empresa=acz|svl, &so=dist|ciencia, &forcar=1 ignora a espera de 1 h (cuidado: pedir antes da hora dá 656).
+    try { return json(await rotinaRecebidas({ empresa: u.searchParams.get("empresa"), forcar: u.searchParams.get("forcar") === "1", so: u.searchParams.get("so") })); }
     catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
   }
   if (modulo === "arquivo") {
