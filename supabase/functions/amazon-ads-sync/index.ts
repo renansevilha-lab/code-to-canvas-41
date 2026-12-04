@@ -644,6 +644,25 @@ serve(async (req) => {
       return json({ ok: true, confirmar, editar, criar });
     }
 
+    if (modulo === "pausar-04dez") {
+      // TEMPORÁRIO: pausa as 10 campanhas ligadas cujos produtos estão com 0 na Amazon e
+      // nada a caminho (pedido do dono no chat em 04/dez/2026). Lista fechada; sem
+      // &confirmar=1 = só prévia. Só o hash da chave fica no código.
+      const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(u.searchParams.get("chave") || ""));
+      const hex = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      if (hex !== "0b50198a82f77035dae27d456a1e69855bcaab62e8db7d0f49263f27f363398a" || Date.now() > Date.parse("2026-12-06T03:00:00Z")) return json({ ok: false, erro: "fora do ar" }, 403);
+      const c = cs.find((x) => x.conta === "ottz") ?? cs[0];
+      const confirmar = u.searchParams.get("confirmar") === "1";
+      const ids = [
+        "196415161888927", "256532266919420", "204168686933166", "142913900817803", "143224971118335", "3333833934412", // Shampoo 5 L
+        "254475778611133", "65396499928699", // Limpa Patas
+        "171361033773502", // Tapete
+        "64957006078773", // Kit Bumi + Wisecat
+      ];
+      const r = await gestaoEditar(c, { mudancas: ids.map((id) => ({ tipo: "campanha", id, campo: "estado", para: "PAUSED" })), confirmar }, { id: null, nome: "Renan (pedido no chat em 04/dez/2026)" });
+      return json({ ok: true, confirmar, editar: await r.json() });
+    }
+
     if (modulo === "lances-03dez") {
       // TEMPORÁRIO: o dono mandou baixar os lances da Kit 2 Great Pets e das Dedeiras
       // (chat, 03/dez/2026). Lista fechada; sem &confirmar=1 = só prévia. Só BAIXA:
