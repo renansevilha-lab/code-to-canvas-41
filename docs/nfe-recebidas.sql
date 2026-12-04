@@ -72,6 +72,9 @@ create table if not exists public.nfe_recebidas (
   ciencia_tentativas int not null default 0,
   ciencia_protocolo text, ciencia_em timestamptz, ciencia_erro text,
   manifestacao text, manifestacao_em timestamptz,  -- último evento do destinatário visto (210200/210210/210220/210240)
+  -- tela (Compras › Notas de entrada): nota que só está na Receita pode ser ligada a uma ordem ou marcada 'não é compra'
+  ordem_tiny_id bigint, ligada_por text, ligada_em timestamptz,
+  nao_compra_em timestamptz, nao_compra_por text,
   criado_em timestamptz not null default now(),
   atualizado_em timestamptz not null default now()
 );
@@ -81,12 +84,17 @@ create index if not exists nfe_recebidas_ciencia on public.nfe_recebidas (empres
 alter table public.nfe_recebidas enable row level security;
 create policy ler on public.nfe_recebidas for select to authenticated using ((select tem_modulo('financeiro')) or (select tem_modulo('galpao')));
 grant select on public.nfe_recebidas to authenticated;
+-- a tela só escreve a ligação com a ordem e o 'não é compra'; o resto é do servidor
+create policy tela_ligar on public.nfe_recebidas for update to authenticated
+  using ((select tem_modulo('financeiro')) or (select tem_modulo('galpao')))
+  with check ((select tem_modulo('financeiro')) or (select tem_modulo('galpao')));
+grant update (ordem_tiny_id, ligada_por, ligada_em, nao_compra_em, nao_compra_por) on public.nfe_recebidas to authenticated;
 grant all on public.nfe_recebidas to service_role;
 
 -- 4) leitura para as telas: nota recebida × nota de entrada do Tiny (pela chave) e se é de marketplace/frete
 create or replace view public.view_nfe_recebidas with (security_invoker = true) as
 select r.*,
-       c.tiny_id as nf_entrada_tiny_id, c.ordem_tiny_id, c.ignorar as nf_entrada_ignorar,
+       c.tiny_id as nf_entrada_tiny_id, c.ordem_tiny_id as nf_entrada_ordem_tiny_id, c.ignorar as nf_entrada_ignorar,
        (r.emit_nome ~* '(EBAZAR|MERCADO ?LIVRE|SHOPEE|SHPS|SHPX|SPX|AMAZON|TIKTOK)') as de_marketplace
 from public.nfe_recebidas r
 left join public.compras_nf_entrada c on c.chave_acesso = r.chave;

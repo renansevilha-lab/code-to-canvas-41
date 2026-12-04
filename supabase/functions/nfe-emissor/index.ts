@@ -1301,7 +1301,9 @@ Deno.serve(async (req) => {
   if (modulo === "arquivo") {
     // XML ou DANFE (PDF) de uma nota — para a aba Notas fiscais. Exige login com o módulo financeiro.
     // id=<uuid> = nota emitida pelo app (nfe_emissao); chave=<44 dígitos> = nota do Tiny guardada no espelho (fiscal_nfe).
-    const quem = await usuarioComModulo(req, "financeiro");
+    // financeiro (aba Notas fiscais) ou galpao (Compras › Notas de entrada)
+    let quem = await usuarioComModulo(req, "financeiro");
+    if (!quem.ok && quem.status === 403) quem = await usuarioComModulo(req, "galpao");
     if (!quem.ok) return json({ erro: quem.erro }, quem.status);
     try {
       const id = (u.searchParams.get("id") ?? "").trim(); const chave = (u.searchParams.get("chave") ?? "").replace(/\D/g, "");
@@ -1314,8 +1316,11 @@ Deno.serve(async (req) => {
         xml = await arq.text(); nome = String(nf.chave ?? `${nf.serie}-${nf.numero}`);
       } else if (chave.length === 44) {
         const { data: nf } = await admin().from("fiscal_nfe").select("chave, xml_path").eq("chave", chave).maybeSingle();
-        if (!nf?.xml_path) return json({ erro: "o XML desta nota ainda não foi importado do Tiny" }, 404);
-        xml = await xmlDoBucket(nf.xml_path); nome = chave;
+        // nota recebida pela Receita (distribuição de DF-e): o XML completo chega depois da ciência
+        const rec = nf?.xml_path ? null : (await admin().from("nfe_recebidas").select("xml_path").eq("chave", chave).maybeSingle()).data;
+        const path = nf?.xml_path ?? rec?.xml_path;
+        if (!path) return json({ erro: "o XML completo desta nota ainda não chegou (nem do Tiny nem da Receita)" }, 404);
+        xml = await xmlDoBucket(path); nome = chave;
       } else return json({ erro: "informe o id ou a chave da nota" }, 400);
       if (u.searchParams.get("tipo") === "danfe") {
         const pdf = await gerarDanfe(xml);
