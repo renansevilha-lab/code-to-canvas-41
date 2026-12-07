@@ -27,6 +27,9 @@ export type MesCredito = {
   mes: string; em_andamento: boolean; faturamento: number; devolucoes: number; devolucoes_notas: number;
   icms: Conta; pis: Conta; cofins: Conta;
   destino: { debitos: number; devolucoes: number; recolher: number };
+  /** diferencial de alíquota e fundo de pobreza, cada um à parte (destino = a soma dos dois) */
+  difal?: { debitos: number; devolucoes: number; recolher: number };
+  fcp?: { debitos: number; devolucoes: number; recolher: number };
   pis_cofins_base: { vendas_sem_icms: number; a_zero: number; destacado_nas_notas: number };
   compras: Compra[]; declarado: Declarado | null;
 };
@@ -181,17 +184,23 @@ export function CreditosImpostos({ empresa, dados }: { empresa: string; dados: R
                   <LinhaConta nome="ICMS" c={m.icms} />
                   <LinhaConta nome="PIS" c={m.pis} />
                   <LinhaConta nome="COFINS" c={m.cofins} />
-                  <tr>
-                    <td style={{ fontWeight: 600 }}>Diferencial + fundo de pobreza</td>
-                    <td className="r">—</td><td className="r">{brl(m.destino.debitos)}</td><td className="r">—</td>
-                    <td className="r">{brl(m.destino.devolucoes)}</td><td className="r" style={{ fontWeight: 600 }}>{brl(m.destino.recolher)}</td><td className="r">—</td>
-                  </tr>
+                  {(m.difal && m.fcp
+                    ? [{ nome: "Diferencial de alíquota", x: m.difal }, { nome: "Fundo de pobreza", x: m.fcp }]
+                    : [{ nome: "Diferencial + fundo de pobreza", x: m.destino }]
+                  ).map((l) => (
+                    <tr key={l.nome}>
+                      <td style={{ fontWeight: 600 }}>{l.nome}</td>
+                      <td className="r">—</td><td className="r">{brl(l.x.debitos)}</td><td className="r">—</td>
+                      <td className="r">{brl(l.x.devolucoes)}</td><td className="r" style={{ fontWeight: 600 }}>{brl(l.x.recolher)}</td><td className="r">—</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
             {d && (
               <span className="gz-nota">
                 Declarado pela contabilidade neste mês: ICMS débitos {brl(d.icms_debitos)}, créditos {brl(d.icms_creditos)}, a recolher {brl(d.icms_recolher)}, saldo {brl(d.icms_saldo_credor)} ·
+                diferencial {brl(d.difal_recolher)} e fundo de pobreza {brl(d.fcp_recolher)} a recolher ·
                 PIS {brl(d.pis_apurado)} e COFINS {brl(d.cofins_apurado)} apurados, saldo {brl(d.pis_saldo_credor)} e {brl(d.cofins_saldo_credor)}. O mês seguinte parte do saldo declarado.
               </span>
             )}

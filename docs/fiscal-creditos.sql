@@ -114,11 +114,13 @@ begin
     -- vendas (débitos) e devoluções de venda (créditos): cabeçalho para ICMS e destino, itens para PIS/COFINS
     select
       coalesce(sum(v_icms) filter (where tp_nf = 1 and fin_nfe = 1), 0) icms,
-      coalesce(sum(coalesce(v_difal, 0) + coalesce(v_fcp, 0)) filter (where tp_nf = 1 and fin_nfe = 1), 0) destino,
+      coalesce(sum(coalesce(v_difal, 0)) filter (where tp_nf = 1 and fin_nfe = 1), 0) difal,
+      coalesce(sum(coalesce(v_fcp, 0)) filter (where tp_nf = 1 and fin_nfe = 1), 0) fcp,
       coalesce(sum(v_nf) filter (where tp_nf = 1 and fin_nfe = 1), 0) fat,
       coalesce(sum(coalesce(v_pis, 0) + coalesce(v_cofins, 0)) filter (where tp_nf = 1 and fin_nfe = 1), 0) pc_notas,
       coalesce(sum(v_icms) filter (where tp_nf = 0 and fin_nfe = 4), 0) dev_icms,
-      coalesce(sum(coalesce(v_difal, 0) + coalesce(v_fcp, 0)) filter (where tp_nf = 0 and fin_nfe = 4), 0) dev_destino,
+      coalesce(sum(coalesce(v_difal, 0)) filter (where tp_nf = 0 and fin_nfe = 4), 0) dev_difal,
+      coalesce(sum(coalesce(v_fcp, 0)) filter (where tp_nf = 0 and fin_nfe = 4), 0) dev_fcp,
       coalesce(sum(v_nf) filter (where tp_nf = 0 and fin_nfe = 4), 0) dev,
       count(*) filter (where tp_nf = 0 and fin_nfe = 4) dev_n
     into v
@@ -198,7 +200,11 @@ begin
       'icms', jsonb_build_object('saldo_anterior', round(a_icms, 2), 'debitos', round(v.icms, 2),
         'credito_compras', round(x_icms, 2), 'credito_devolucoes', round(v.dev_icms, 2),
         'recolher', round(greatest(-s_icms, 0), 2), 'saldo_credor', round(greatest(s_icms, 0), 2)),
-      'destino', jsonb_build_object('debitos', round(v.destino, 2), 'devolucoes', round(v.dev_destino, 2), 'recolher', round(greatest(v.destino - v.dev_destino, 0), 2)),
+      -- diferencial de aliquota (ICMS do estado de destino) e fundo de pobreza: cada um a parte; destino = a soma dos dois
+      'difal', jsonb_build_object('debitos', round(v.difal, 2), 'devolucoes', round(v.dev_difal, 2), 'recolher', round(greatest(v.difal - v.dev_difal, 0), 2)),
+      'fcp', jsonb_build_object('debitos', round(v.fcp, 2), 'devolucoes', round(v.dev_fcp, 2), 'recolher', round(greatest(v.fcp - v.dev_fcp, 0), 2)),
+      'destino', jsonb_build_object('debitos', round(v.difal + v.fcp, 2), 'devolucoes', round(v.dev_difal + v.dev_fcp, 2),
+        'recolher', round(greatest(v.difal - v.dev_difal, 0), 2) + round(greatest(v.fcp - v.dev_fcp, 0), 2)),
       'pis', jsonb_build_object('saldo_anterior', round(a_pis, 2), 'debitos', round((dv.base - dv.base_zero) * k_pis, 2),
         'credito_compras', round(x_pis, 2), 'credito_devolucoes', round(dv.dev_base * k_pis, 2),
         'recolher', round(greatest(-s_pis, 0), 2), 'saldo_credor', round(greatest(s_pis, 0), 2)),

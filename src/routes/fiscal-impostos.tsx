@@ -152,7 +152,7 @@ function SecaoEmpresa({ e, r, fator }: { e: Empresa; r: Resp; fator: number | nu
                       <tr>
                         <th>Mês</th><th className="r">Faturamento</th><th className="r">Devoluções</th><th className="r">Compras</th>
                         <th className="r">ICMS das vendas</th><th className="r">Créditos de ICMS</th><th className="r">ICMS a recolher</th>
-                        <th className="r">Diferencial + fundo</th><th className="r">PIS/COFINS das vendas</th><th className="r">Créditos PIS/COFINS est.</th><th className="r">PIS/COFINS a recolher</th>
+                        <th className="r">Diferencial de alíquota</th><th className="r">Fundo de pobreza</th><th className="r">PIS/COFINS das vendas</th><th className="r">Créditos PIS/COFINS est.</th><th className="r">PIS/COFINS a recolher</th>
                         <th className="r">Total est.</th><th className="r">% da receita</th>
                       </tr>
                     </thead>
@@ -160,7 +160,7 @@ function SecaoEmpresa({ e, r, fator }: { e: Empresa; r: Resp; fator: number | nu
                       {meses.filter((m) => m.faturamento > 0 && (!desdeCred || m.mes < desdeCred)).map((m) => {
                         const a = apuracaoReal(m);
                         // mês sem nenhum imposto destacado nas vendas = a empresa ainda estava no Simples
-                        if (a.debitos === 0) return <tr key={m.mes}><td style={{ fontWeight: 600 }}>{rotuloMes(m.mes)}</td><td className="r">{brl(m.faturamento)}</td><td className="r">{brl(m.devolucoes)}</td><td className="r">{brl(m.compras)}</td><td colSpan={9} className="gz-nota">sem imposto destacado nas notas (empresa no Simples na época)</td></tr>;
+                        if (a.debitos === 0) return <tr key={m.mes}><td style={{ fontWeight: 600 }}>{rotuloMes(m.mes)}</td><td className="r">{brl(m.faturamento)}</td><td className="r">{brl(m.devolucoes)}</td><td className="r">{brl(m.compras)}</td><td colSpan={10} className="gz-nota">sem imposto destacado nas notas (empresa no Simples na época)</td></tr>;
                         const cred = (v: number) => (v < 0 ? <span style={{ color: "#16A34A" }} title="Saldo credor">{brl(v)}</span> : brl(v));
                         return (
                           <tr key={m.mes}>
@@ -168,7 +168,7 @@ function SecaoEmpresa({ e, r, fator }: { e: Empresa; r: Resp; fator: number | nu
                             <td className="r">{brl(m.faturamento)}</td><td className="r">{brl(m.devolucoes)}</td>
                             <td className="r" title={`${m.compras_notas} notas de compra`}>{brl(m.compras)}</td>
                             <td className="r">{brl(m.icms)}</td><td className="r">{brl(m.dev_icms + m.compras_icms)}</td><td className="r">{cred(a.icms)}</td>
-                            <td className="r">{brl(a.destino)}</td>
+                            <td className="r">{brl(m.difal)}</td><td className="r">{brl(m.fcp)}</td>
                             <td className="r">{brl(m.pis + m.cofins)}</td><td className="r">{brl(m.dev_pis_cofins + m.compras_pis_cofins_estimado)}</td><td className="r">{cred(a.pisCofins)}</td>
                             <td className="r" style={{ fontWeight: 600 }}>{brl(a.total)}</td>
                             <td className="r">{pct(a.total, m.faturamento - m.devolucoes)}</td>
