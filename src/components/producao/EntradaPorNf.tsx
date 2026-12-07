@@ -3,7 +3,7 @@
 // uma entrada em producao_entrada (farinha = um registro por big bag; saco/etiqueta = um registro), com a
 // NF guardada (número, série, chave, CNPJ, NCM, CFOP). O de-para "linha da nota → matéria-prima" fica
 // lembrado neste navegador por fornecedor + descrição. Nada vai ao Tiny.
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -55,7 +55,14 @@ function qtdSugerida(it: ItemXml, unidade: "kg" | "un", fatorLembrado?: number):
   return q;
 }
 
-export function EntradaPorNf({ aberto, onFechar }: { aberto: boolean; onFechar: () => void }) {
+/** Nota que já vem escolhida (Compras › Notas de entrada › "Dar entrada como matéria-prima", 07/dez/2026):
+ *  uma NF do espelho do Tiny ou o XML completo de uma nota lida da Receita. */
+export type NotaParaEntrada =
+  | { tipo: "tiny"; nota: { tiny_id: number; numero: string | null; serie: string | null; chave_acesso: string | null; data_emissao: string | null;
+      fornecedor_nome: string | null; fornecedor_cnpj: string | null; valor: number | null; valor_frete: number | null; itens_qtd: number | null } }
+  | { tipo: "xml"; texto: string };
+
+export function EntradaPorNf({ aberto, onFechar, inicial }: { aberto: boolean; onFechar: () => void; inicial?: NotaParaEntrada | null }) {
   const qc = useQueryClient();
   const insumos = useInsumos();
   const [origem, setOrigem] = useState<Origem>("xml");
@@ -70,6 +77,17 @@ export function EntradaPorNf({ aberto, onFechar }: { aberto: boolean; onFechar: 
   const [lendo, setLendo] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const arquivo = useRef<HTMLInputElement>(null);
+
+  // Abre já com a nota escolhida: espera as matérias-primas carregarem (o palpite "linha → matéria-prima" usa a lista).
+  const inicialLida = useRef<NotaParaEntrada | null>(null);
+  useEffect(() => {
+    if (!aberto) { inicialLida.current = null; return; }
+    if (!inicial || !insumos.data || inicialLida.current === inicial) return;
+    inicialLida.current = inicial;
+    if (inicial.tipo === "tiny") { setOrigem("tiny"); void lerTiny({ ...inicial.nota, numero: inicial.nota.numero ?? "" }); }
+    else { setOrigem("xml"); try { montar(parseNfe(inicial.texto)); } catch (e) { toast.error((e as Error).message); } }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aberto, inicial, insumos.data]);
 
   const lista = (insumos.data ?? []).filter((i) => i.ativo && i.tipo !== "produto");
   const porId = useMemo(() => new Map((insumos.data ?? []).map((i) => [String(i.id), i])), [insumos.data]);

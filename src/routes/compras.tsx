@@ -319,7 +319,8 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
       const de = d.toISOString().slice(0, 10);
       const base = () => supabaseExternal.from("view_compras_notas_entrada")
         .select("tiny_id", { count: "exact", head: true }).eq("ignorar", false).gte("data_emissao", de);
-      const [t, s] = await Promise.all([base(), base().is("ordem_tiny_id", null)]);
+      // "Sem ordem" não conta nota que já entrou como matéria-prima na Produção (07/dez/2026).
+      const [t, s] = await Promise.all([base(), base().is("ordem_tiny_id", null).eq("materia_prima", false)]);
       if (t.error) throw t.error;
       return { total: t.count ?? 0, sem: s.count ?? 0 };
     },

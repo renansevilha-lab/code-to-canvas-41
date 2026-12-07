@@ -10,6 +10,14 @@
 // pendente → registrada → XML completo), filtro de origem e cartões "Pede ação". Nota que
 // só está na Receita pode ser ligada a uma ordem ou marcada "não é compra" (gravado em
 // nfe_recebidas). Sem a tabela (antes de ela existir) a aba funciona como antes.
+//
+// 07/dez/2026 (pedido do dono: "identificadores para marcar se o estoque já foi lançado, se as
+// contas foram lançadas e etc."): cada nota ganha um DESTINO (ordem de compra · matéria-prima
+// da Produção · não é compra · sem destino) e as ETAPAS da compra — recebido, estoque no Tiny,
+// contas a pagar e custo —, lidas de view_compras_nota_controle (entradas de matéria-prima pela
+// chave/número+CNPJ, contas do Tiny casadas pela NF, marcações manuais em compras_nota_controle)
+// e da própria ordem. Filtro "Pendências" (sem destino ou etapa em aberto) e "Dar entrada como
+// matéria-prima" direto da nota (abre a entrada da Produção já com a NF).
 import { Fragment, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -21,10 +29,46 @@ import { abrirArquivoNota, chamarEmissor } from "@/lib/fiscal";
 import { parseNfe } from "@/lib/nfe";
 import { Spinner } from "@/components/separacao/ui/kit";
 import { Copiavel } from "@/components/devolucoes/Copiavel";
-import { type NotaEntrada, type OrdemQuadro, SIT_NF, diaHora, diaMes, fornecedorDe, hojeBRT, num, rotuloOrdem } from "./defs";
+import { EntradaPorNf, type NotaParaEntrada } from "@/components/producao/EntradaPorNf";
+import { type NotaEntrada, type OrdemQuadro, SIT_NF, diaHora, diaMes, fornecedorDe, grupoDe, hojeBRT, num, rotuloOrdem } from "./defs";
 import { BotaoR, Busca, Pilulas, SeloR, cartaoR, mini, tnum } from "./pecas";
 
-type Filtro = "todas" | "sem" | "ligadas" | "nao";
+type Filtro = "todas" | "pend" | "sem" | "ligadas" | "mp" | "nao";
+
+/** Uma linha de view_compras_nota_controle (chave_ref = chave de acesso ou tiny:<id>). */
+interface Controle {
+  chave_ref: string;
+  dia: string | null;
+  mp_bags: number | null;
+  mp_kg: number | null;
+  mp_valor: number | null;
+  mp_custo_kg: number | null;
+  mp_recebido_em: string | null;
+  mp_insumos: string | null;
+  cp_parcelas: number | null;
+  cp_valor: number | null;
+  cp_pago: number | null;
+  cp_abertas: number | null;
+  cp_proximo_vencimento: string | null;
+  estoque_lancado_em: string | null;
+  estoque_lancado_por: string | null;
+  contas_lancadas_em: string | null;
+  contas_lancadas_por: string | null;
+}
+
+type Destino = "ordem" | "mp" | "nao" | "sem";
+type EstadoEtapa = "ok" | "pend" | "na";
+interface EtapaNota {
+  k: "receb" | "estoque" | "contas" | "custo";
+  nome: string;
+  estado: EstadoEtapa;
+  texto: string;
+  /** Etapa que dá para marcar à mão nesta nota (grava em compras_nota_controle). */
+  manual?: "estoque" | "contas";
+  marcadaManual?: boolean;
+}
+const COR_ETAPA: Record<EstadoEtapa, string> = { ok: "var(--pm-g)", pend: "var(--pm-am)", na: "var(--pm-t3)" };
+const SIMBOLO_ETAPA: Record<EstadoEtapa, string> = { ok: "✓", pend: "●", na: "—" };
 type Janela = "7" | "30" | "90" | "365";
 type Origem = "toda" | "receita" | "semxml";
 type Tom = "a" | "r" | "g" | "n" | "z";
@@ -107,8 +151,30 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
   const [aberta, setAberta] = useState<string | null>(null);
   const [ligando, setLigando] = useState<string | null>(null);
   const [limite, setLimite] = useState(POR_PAGINA);
+  const [entradaMp, setEntradaMp] = useState<NotaParaEntrada | null>(null);
+  const [salvandoEtapa, setSalvandoEtapa] = useState<string | null>(null);
 
   const de = desde(Number(janela));
+
+  // Destino e etapas de cada nota (matéria-prima, contas do Tiny, marcações manuais). Sem a view = sem as etapas.
+  const controleQ = useQuery({
+    queryKey: ["compras", "notas-controle", de],
+    queryFn: async (): Promise<Map<string, Controle> | null> => {
+      const out = new Map<string, Controle>();
+      for (let ini = 0; ; ini += 1000) {
+        const { data, error } = await supabaseExternal
+          .from("view_compras_nota_controle" as never).select("*")
+          .gte("dia", de).order("dia", { ascending: false }).range(ini, ini + 999);
+        if (error) {
+          if (/does not exist|schema cache|PGRST205|42P01/i.test(`${error.code} ${error.message}`)) return null;
+          throw error;
+        }
+        for (const c of (data ?? []) as unknown as Controle[]) out.set(c.chave_ref, c);
+        if (!data || (data as unknown[]).length < 1000) break;
+      }
+      return out;
+    },
+  });
 
   // Notas válidas da janela (poucas dezenas por mês) — filtro e busca no navegador.
   const notasQ = useQuery({
@@ -240,11 +306,107 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
   const semXml = (l: Linha) => !!l.rec && !l.rec.completo && l.rec.situacao === "autorizada";
   const passaOrigem = (l: Linha) => origem === "toda" || (origem === "receita" && l.tipo === "rec") || (origem === "semxml" && semXml(l));
 
+  // ---- destino e etapas da compra -------------------------------------------------------
+  const controle = controleQ.data ?? null;
+  const chaveRef = (l: Linha) => (l.tipo === "tiny" ? l.n.chave_acesso || `tiny:${l.n.tiny_id}` : l.rec.chave);
+  const ctlDe = (l: Linha): Controle | null => controle?.get(chaveRef(l)) ?? null;
+
+  function situacao(l: Linha): { destino: Destino; etapas: EtapaNota[]; pendente: boolean } {
+    const ctl = ctlDe(l);
+    const nc = naoCompra(l);
+    const ordemId = ordemDe(l);
+    const ordem = ordemId != null ? ordemPorId.get(ordemId) : undefined;
+    const fechada = !!ordem && grupoDe(ordem) === "fechada"; // fechada no Tiny antes do app ter as etapas
+
+    // Contas a pagar: do Tiny casadas pela NF > marcadas na ordem > marcadas à mão nesta nota
+    const contasLancadasOrdem = ordem?.contas_lancadas_em ?? (l.tipo === "tiny" ? l.n.contas_lancadas_em : null);
+    const contas: EtapaNota = ctl?.cp_parcelas
+      ? { k: "contas", nome: "Contas", estado: "ok",
+          texto: `${ctl.cp_parcelas} ${ctl.cp_parcelas === 1 ? "parcela" : "parcelas"} no contas a pagar do Tiny · ${formatBRL(num(ctl.cp_valor))}`
+            + (num(ctl.cp_abertas) > 0 ? ` · ${ctl.cp_abertas} em aberto${ctl.cp_proximo_vencimento ? `, próxima ${diaMes(ctl.cp_proximo_vencimento)}` : ""}` : " · pagas") }
+      : contasLancadasOrdem
+        ? { k: "contas", nome: "Contas", estado: "ok", texto: `lançadas na ordem em ${diaMes(contasLancadasOrdem)}` }
+        : ctl?.contas_lancadas_em
+          ? { k: "contas", nome: "Contas", estado: "ok", texto: `marcado por ${ctl.contas_lancadas_por ?? "alguém"} em ${diaHora(ctl.contas_lancadas_em)}`, manual: "contas", marcadaManual: true }
+          : fechada
+            ? { k: "contas", nome: "Contas", estado: "na", texto: "ordem fechada no Tiny antes do app" }
+            : { k: "contas", nome: "Contas", estado: "pend", texto: "não achei a conta desta nota no contas a pagar do Tiny", manual: "contas" };
+
+    if (nc) return { destino: "nao", etapas: [{ ...contas, estado: contas.estado === "pend" ? "na" : contas.estado }], pendente: false };
+
+    if (ordemId != null) {
+      const kanban = (l.tipo === "tiny" ? l.n.kanban_status : null) ?? ordem?.kanban_status ?? null;
+      const recebidoEm = ordem?.recebido_em ?? (l.tipo === "tiny" ? l.n.recebido_em : null);
+      const receb: EtapaNota = kanban === "concluida" ? { k: "receb", nome: "Recebido", estado: "ok", texto: `carga conferida${recebidoEm ? ` em ${diaMes(recebidoEm)}` : ""}` }
+        : kanban === "divergente" ? { k: "receb", nome: "Recebido", estado: "pend", texto: "conferida com divergência · resolver na ordem" }
+          : kanban === "conferencia" ? { k: "receb", nome: "Recebido", estado: "pend", texto: "conferindo a carga" }
+            : { k: "receb", nome: "Recebido", estado: "pend", texto: "aguardando a carga chegar" };
+      const estoqueEm = ordem?.estoque_lancado_em ?? (l.tipo === "tiny" ? l.n.estoque_lancado_em : null);
+      const estoque: EtapaNota = estoqueEm ? { k: "estoque", nome: "Estoque", estado: "ok", texto: `lançado no Tiny em ${diaMes(estoqueEm)}${ordem?.estoque_lancado_por ? ` por ${ordem.estoque_lancado_por}` : ""}` }
+        : fechada ? { k: "estoque", nome: "Estoque", estado: "na", texto: "ordem fechada no Tiny antes do app" }
+          : { k: "estoque", nome: "Estoque", estado: "pend", texto: "lançar o estoque no Tiny (dentro da ordem)" };
+      const custo: EtapaNota = ordem?.custo_em ? { k: "custo", nome: "Custo", estado: "ok", texto: `formado em ${diaMes(ordem.custo_em)}${ordem.custo_por ? ` por ${ordem.custo_por}` : ""}` }
+        : fechada || !ordem ? { k: "custo", nome: "Custo", estado: "na", texto: fechada ? "ordem fechada no Tiny antes do app" : "—" }
+          : { k: "custo", nome: "Custo", estado: "pend", texto: "formar o custo do produto (dentro da ordem)" };
+      const etapas = [receb, estoque, { ...contas, manual: undefined }, custo];
+      return { destino: "ordem", etapas, pendente: etapas.some((e) => e.estado === "pend") };
+    }
+
+    if (ctl?.mp_bags) {
+      const etapas: EtapaNota[] = [
+        { k: "receb", nome: "Recebido", estado: "ok", texto: `${ctl.mp_bags} ${ctl.mp_bags === 1 ? "entrada" : "entradas"} na Produção${ctl.mp_recebido_em ? ` em ${diaMes(ctl.mp_recebido_em)}` : ""} · ${formatNumber(num(ctl.mp_kg))} ${num(ctl.mp_kg) > 50 ? "kg" : "un"}` },
+        { k: "estoque", nome: "Estoque", estado: "na", texto: "matéria-prima fica no sistema (Produção › Entradas), não vai ao Tiny" },
+        contas,
+        ctl.mp_custo_kg ? { k: "custo", nome: "Custo", estado: "ok", texto: `${formatBRL(num(ctl.mp_custo_kg))} por ${num(ctl.mp_kg) > 50 ? "kg" : "un"} · ${formatBRL(num(ctl.mp_valor))} no total` }
+          : { k: "custo", nome: "Custo", estado: "pend", texto: "entrada sem custo · corrigir em Produção › Entradas" },
+      ];
+      return { destino: "mp", etapas, pendente: etapas.some((e) => e.estado === "pend") };
+    }
+
+    // Sem destino: falta dizer o que é a nota; estoque e contas dá para marcar à mão
+    const etapas: EtapaNota[] = [
+      { k: "receb", nome: "Recebido", estado: "na", texto: "ligue a uma ordem ou dê entrada como matéria-prima" },
+      ctl?.estoque_lancado_em
+        ? { k: "estoque", nome: "Estoque", estado: "ok", texto: `marcado por ${ctl.estoque_lancado_por ?? "alguém"} em ${diaHora(ctl.estoque_lancado_em)}`, manual: "estoque", marcadaManual: true }
+        : { k: "estoque", nome: "Estoque", estado: "pend", texto: "estoque desta nota não marcado como lançado no Tiny", manual: "estoque" },
+      contas,
+      { k: "custo", nome: "Custo", estado: "na", texto: "—" },
+    ];
+    return { destino: "sem", etapas, pendente: true };
+  }
+  const sitPorId = new Map(linhas.map((l) => [l.id, situacao(l)]));
+  const sit = (l: Linha) => sitPorId.get(l.id) as ReturnType<typeof situacao>;
+
+  async function marcarEtapa(l: Linha, campo: "estoque" | "contas", marcar: boolean) {
+    const ref = chaveRef(l);
+    setSalvandoEtapa(`${l.id}:${campo}`);
+    const agora = new Date().toISOString();
+    const valores = campo === "estoque"
+      ? { estoque_lancado_em: marcar ? agora : null, estoque_lancado_por: marcar ? autor : null }
+      : { contas_lancadas_em: marcar ? agora : null, contas_lancadas_por: marcar ? autor : null };
+    const { error } = await supabaseExternal.from("compras_nota_controle" as never)
+      .upsert({ chave_ref: ref, ...valores, atualizado_em: agora } as never, { onConflict: "chave_ref" });
+    setSalvandoEtapa(null);
+    if (error) { toast.error("Não consegui salvar", { description: error.message }); return; }
+    toast.success(campo === "estoque" ? (marcar ? "Estoque marcado como lançado" : "Marcação do estoque desfeita") : (marcar ? "Contas marcadas como lançadas" : "Marcação das contas desfeita"));
+    void qc.invalidateQueries({ queryKey: ["compras", "notas-controle"] });
+  }
+
+  async function darEntradaMp(l: Linha) {
+    if (l.tipo === "tiny") { setEntradaMp({ tipo: "tiny", nota: l.n }); return; }
+    if (!l.rec.completo) { toast.error("O XML completo desta nota ainda não chegou da Receita", { description: "Dá para subir o arquivo XML em Produção › Entradas › Entrada pela NF." }); return; }
+    const r = await chamarEmissor({ modulo: "arquivo", tipo: "xml", chave: l.rec.chave });
+    if (!r || !r.ok) { toast.error("Não consegui ler o XML desta nota"); return; }
+    setEntradaMp({ tipo: "xml", texto: await r.text() });
+  }
+
   const vivasOrigem = linhas.filter(passaOrigem);
   const cont = {
     todas: vivasOrigem.filter((l) => !naoCompra(l)).length,
-    sem: vivasOrigem.filter((l) => !naoCompra(l) && !ordemDe(l)).length,
-    ligadas: vivasOrigem.filter((l) => !naoCompra(l) && !!ordemDe(l)).length,
+    pend: vivasOrigem.filter((l) => sit(l).pendente).length,
+    sem: vivasOrigem.filter((l) => sit(l).destino === "sem").length,
+    ligadas: vivasOrigem.filter((l) => sit(l).destino === "ordem").length,
+    mp: vivasOrigem.filter((l) => sit(l).destino === "mp").length,
     nao: vivasOrigem.filter((l) => naoCompra(l)).length,
   };
   const vivas = linhas.filter((l) => !naoCompra(l));
@@ -262,8 +424,10 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
   const lista = linhas.filter((l) => {
     if (!passaOrigem(l)) return false;
     if (filtro === "nao" ? !naoCompra(l) : naoCompra(l)) return false;
-    if (filtro === "sem" && ordemDe(l)) return false;
-    if (filtro === "ligadas" && !ordemDe(l)) return false;
+    if (filtro === "pend" && !sit(l).pendente) return false;
+    if (filtro === "sem" && sit(l).destino !== "sem") return false;
+    if (filtro === "ligadas" && sit(l).destino !== "ordem") return false;
+    if (filtro === "mp" && sit(l).destino !== "mp") return false;
     if (!q) return true;
     const txt = l.tipo === "tiny"
       ? `${l.n.numero ?? ""} ${l.n.fornecedor_nome ?? ""} ${l.n.chave_acesso ?? ""} ${l.n.ordem_numero ?? ""}`
@@ -275,6 +439,8 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
   const recarregar = () => {
     void qc.invalidateQueries({ queryKey: ["compras", "notas"] });
     void qc.invalidateQueries({ queryKey: ["compras", "notas-receita"] });
+    void qc.invalidateQueries({ queryKey: ["compras", "notas-controle"] });
+    void qc.invalidateQueries({ queryKey: ["compras", "notas-n"] });
     void qc.invalidateQueries({ queryKey: ["compras", "quadro"] });
   };
 
@@ -334,7 +500,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {temReceita && (contOrigem.pendente + contOrigem.erro + contOrigem.receita + cont.sem > 0) && (
+      {(contOrigem.pendente + contOrigem.erro + contOrigem.receita + cont.sem + cont.pend > 0) && (
         <section aria-label="Pede ação" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           {contOrigem.pendente > 0 && (
             <button type="button" className="pm-hv" style={cartaoAcao} onClick={() => { setOrigem("semxml"); setFiltro("todas"); setLimite(POR_PAGINA); }}>
@@ -359,9 +525,16 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
           )}
           {cont.sem > 0 && (
             <button type="button" className="pm-hv" style={cartaoAcao} onClick={() => { setFiltro("sem"); setLimite(POR_PAGINA); }}>
-              <span style={kickerAcao("var(--pm-am)")}>Sem ordem</span>
+              <span style={kickerAcao("var(--pm-am)")}>Sem destino</span>
               <span style={{ fontSize: 20, fontWeight: 700 }}>{notas(cont.sem)}</span>
-              <span style={mini}>Ligar a uma ordem ou marcar “não é compra”</span>
+              <span style={mini}>Ligar a uma ordem, dar entrada como matéria-prima ou marcar “não é compra”</span>
+            </button>
+          )}
+          {cont.pend - cont.sem > 0 && (
+            <button type="button" className="pm-hv" style={cartaoAcao} onClick={() => { setFiltro("pend"); setLimite(POR_PAGINA); }}>
+              <span style={kickerAcao("var(--pm-am)")}>Etapas em aberto</span>
+              <span style={{ fontSize: 20, fontWeight: 700 }}>{notas(cont.pend - cont.sem)}</span>
+              <span style={mini}>Com destino, mas falta conferir, lançar estoque, lançar contas ou formar custo</span>
             </button>
           )}
         </section>
@@ -380,8 +553,9 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--pm-b)", flexWrap: "wrap" }}>
           <Pilulas<Filtro> valor={filtro} onValor={(v) => { setFiltro(v); setLimite(POR_PAGINA); }} ops={[
-            { id: "todas", nome: `Todas ${cont.todas}` }, { id: "sem", nome: `Sem ordem ${cont.sem}` },
-            { id: "ligadas", nome: `Ligadas a ordem ${cont.ligadas}` }, { id: "nao", nome: `Não é compra ${cont.nao}` },
+            { id: "todas", nome: `Todas ${cont.todas}` }, { id: "pend", nome: `Pendências ${cont.pend}` },
+            { id: "sem", nome: `Sem destino ${cont.sem}` }, { id: "ligadas", nome: `Ordem de compra ${cont.ligadas}` },
+            { id: "mp", nome: `Matéria-prima ${cont.mp}` }, { id: "nao", nome: `Não é compra ${cont.nao}` },
           ]} />
           {temReceita && (
             <Pilulas<Origem> valor={origem} onValor={(v) => { setOrigem(v); setLimite(POR_PAGINA); }} ops={[
@@ -413,7 +587,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                   <th style={cab}>Emissão</th><th style={cab}>Nota</th><th style={cab}>Fornecedor</th>
                   <th style={{ ...cab, textAlign: "right" }}>Valor</th>
                   <th style={cab}>Origem</th>{temReceita && <th style={cab}>Receita</th>}
-                  <th style={cab}>Ordem / entrada</th><th style={cab}>Etapa</th><th style={cab} />
+                  <th style={cab}>Destino</th><th style={cab} title="Recebido · Estoque no Tiny · Contas a pagar · Custo">Etapas</th><th style={cab} />
                 </tr>
               </thead>
               <tbody>
@@ -424,6 +598,8 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                   const ordem = ordemId != null ? ordemPorId.get(ordemId) : undefined;
                   const kanban = (l.tipo === "tiny" ? l.n.kanban_status : null) ?? ordem?.kanban_status ?? null;
                   const st = kanban ? ROTULO_STATUS[kanban] : null;
+                  const s = sit(l);
+                  const ctl = ctlDe(l);
                   const exp = aberta === l.id;
                   const numero = l.tipo === "tiny" ? semZeros(l.n.numero) : numeroDaChave(l.rec.chave);
                   const serie = l.tipo === "tiny" ? l.n.serie : serieDaChave(l.rec.chave);
@@ -461,10 +637,13 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                         )}
                         <td style={cel}>
                           {nc ? <SeloR tom="n">não é compra</SeloR>
-                            : rotuloOrdemL ? <SeloR tom="z">{rotuloOrdemL}</SeloR>
-                              : <SeloR tom="a">sem ordem</SeloR>}
+                            : rotuloOrdemL ? <SeloR tom="z" title={st ? `Ordem: ${st.nome}` : undefined}>{rotuloOrdemL}</SeloR>
+                              : s.destino === "mp" ? <SeloR tom="g" title={ctl?.mp_insumos ?? undefined}>matéria-prima · {ctl?.mp_bags} {ctl?.mp_bags === 1 ? "entrada" : "entradas"}</SeloR>
+                                : <SeloR tom="a">sem destino</SeloR>}
                         </td>
-                        <td style={cel}>{st ? <SeloR tom={st.tom}>{st.nome}</SeloR> : <span style={mini}>—</span>}</td>
+                        <td style={cel}>
+                          {controle == null && !nc ? <span style={mini}>{st ? st.nome : "—"}</span> : <EtapasMini etapas={s.etapas} />}
+                        </td>
                         <td style={{ ...cel, textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                           {nc ? (
                             <BotaoR pequeno onClick={() => void marcarNaoCompra(l, false)}>Voltar à lista</BotaoR>
@@ -472,8 +651,10 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                             <BotaoR pequeno onClick={() => onAbrirOrdem(ordemId)}>Abrir ›</BotaoR>
                           ) : l.tipo === "rec" && errosDemais(l.rec) ? (
                             <BotaoR pequeno onClick={() => setAberta(l.id)}>Ver o erro</BotaoR>
+                          ) : s.destino === "mp" ? (
+                            <BotaoR pequeno onClick={() => setAberta(exp ? null : l.id)}>Ver etapas</BotaoR>
                           ) : (
-                            <BotaoR pequeno tom="primario" onClick={() => setLigando(ligando === l.id ? null : l.id)}>Ligar a uma ordem</BotaoR>
+                            <BotaoR pequeno tom="primario" onClick={() => setLigando(ligando === l.id ? null : l.id)}>Dar destino</BotaoR>
                           )}
                         </td>
                       </tr>
@@ -482,7 +663,12 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                           <td colSpan={temReceita ? 10 : 9} style={{ padding: "12px 16px 16px 44px", borderBottom: "1px solid var(--pm-b)", background: "var(--pm-s2)" }}>
                             {ligando === l.id && (
                               <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: exp ? 14 : 0 }}>
-                                <b>Ligar a nota {numero} a qual ordem?</b>
+                                <b>Qual o destino da nota {numero}?</b>
+                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                  <span style={mini}>É matéria-prima da Produção (farinha, saco, etiqueta)?</span>
+                                  <BotaoR pequeno tom="primario" onClick={() => void darEntradaMp(l)} title="Abre a entrada de matéria-prima da Produção já com esta nota">Dar entrada como matéria-prima</BotaoR>
+                                </div>
+                                <span style={mini}>Ou ligue a uma ordem de compra:</span>
                                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                                   {candidatas(l).map((o) => (
                                     <BotaoR key={o.tiny_id} pequeno onClick={() => void ligar(l, o.tiny_id)}>
@@ -509,6 +695,10 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                                   {sitTiny && <span>No Tiny: {sitTiny}</span>}
                                 </div>
 
+                                {controle != null && (
+                                  <EtapasCompra destino={s.destino} etapas={s.etapas} salvando={salvandoEtapa?.startsWith(`${l.id}:`) ? salvandoEtapa.slice(l.id.length + 1) : null}
+                                    onMarcar={(campo, marcar) => void marcarEtapa(l, campo, marcar)} />
+                                )}
                                 {rec && <EtapasReceita rec={rec} />}
 
                                 {l.tipo === "tiny" ? (
@@ -539,6 +729,12 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
                                   )}
                                   {!nc && l.tipo === "tiny" && l.n.ordem_tiny_id && !l.n.ligada_pelo_app && <BotaoR pequeno onClick={() => void ligar(l, null)}>Desligar da ordem</BotaoR>}
                                   {!nc && l.tipo === "rec" && l.rec.ordem_tiny_id && <BotaoR pequeno onClick={() => void ligar(l, null)}>Desligar da ordem</BotaoR>}
+                                  {!nc && !ordemId && s.destino === "sem" && ligando !== l.id && (
+                                    <BotaoR pequeno onClick={() => void darEntradaMp(l)}>Dar entrada como matéria-prima</BotaoR>
+                                  )}
+                                  {!nc && !ordemId && s.destino === "sem" && ligando !== l.id && (
+                                    <BotaoR pequeno onClick={() => setLigando(l.id)}>Ligar a uma ordem</BotaoR>
+                                  )}
                                   {!nc && !ordemId && ligando !== l.id && <BotaoR pequeno onClick={() => void marcarNaoCompra(l, true)}>Não é compra</BotaoR>}
                                 </div>
                               </div>
@@ -555,6 +751,11 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
         )}
         {lista.length > limite && (
           <div style={{ padding: "10px 16px" }}><BotaoR pequeno onClick={() => setLimite((x) => x + POR_PAGINA)}>Ver mais ({lista.length - limite})</BotaoR></div>
+        )}
+        {lista.length > 0 && controle != null && (
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", padding: "12px 16px 0", ...mini }}>
+            <span><b style={{ color: "var(--pm-t)" }}>Etapas:</b> Recebido · Estoque no Tiny · Contas a pagar · Custo — <span style={{ color: COR_ETAPA.ok }}>✓ feito</span> · <span style={{ color: COR_ETAPA.pend }}>● pendente</span> · — não se aplica. Contas casadas sozinhas com o contas a pagar do Tiny pelo número da NF; quando não acha, marque à mão na nota.</span>
+          </div>
         )}
         {temReceita && lista.length > 0 && (
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", padding: "12px 16px", borderTop: "1px solid var(--pm-b)", ...mini }}>
@@ -598,6 +799,50 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
           )}
         </section>
       )}
+
+      <EntradaPorNf aberto={entradaMp != null} inicial={entradaMp} onFechar={() => { setEntradaMp(null); setLigando(null); recarregar(); }} />
+    </div>
+  );
+}
+
+/** Faixa compacta das 4 etapas na linha da tabela (✓ feito · ● pendente · — não se aplica). */
+function EtapasMini({ etapas }: { etapas: EtapaNota[] }) {
+  return (
+    <span style={{ display: "inline-flex", gap: 8, whiteSpace: "nowrap" }}>
+      {etapas.map((e) => (
+        <span key={e.k} title={`${e.nome}: ${e.texto}`} style={{ fontSize: 11, fontWeight: 600, color: COR_ETAPA[e.estado] }}>
+          {SIMBOLO_ETAPA[e.estado]} {e.nome}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** Etapas da compra na linha aberta, com o que falta e os botões de marcar à mão. */
+function EtapasCompra({ destino, etapas, salvando, onMarcar }: {
+  destino: Destino; etapas: EtapaNota[]; salvando: string | null; onMarcar: (campo: "estoque" | "contas", marcar: boolean) => void;
+}) {
+  const titulo = destino === "ordem" ? "Etapas da compra (pela ordem)" : destino === "mp" ? "Etapas da compra (matéria-prima)"
+    : destino === "nao" ? "Não é compra" : "Etapas da compra (nota ainda sem destino)";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 980 }}>
+      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".05em", textTransform: "uppercase", color: "var(--pm-t3)" }}>{titulo}</span>
+      <div style={{ display: "flex", flexWrap: "wrap", border: "1px solid var(--pm-b)", borderRadius: 14, background: "var(--pm-s)", overflow: "hidden" }}>
+        {etapas.map((e, i) => (
+          <div key={e.k} style={{ flex: "1 1 210px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: 4, borderRight: i < etapas.length - 1 ? "1px solid var(--pm-b)" : undefined }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: COR_ETAPA[e.estado] }}>{SIMBOLO_ETAPA[e.estado]} {e.nome}</span>
+            <span style={{ ...mini, overflowWrap: "anywhere" }}>{e.texto}</span>
+            {e.manual && (
+              <span>
+                <BotaoR pequeno disabled={salvando === e.manual} onClick={() => onMarcar(e.manual as "estoque" | "contas", !e.marcadaManual)}
+                  title={e.marcadaManual ? "Desfaz a marcação" : e.manual === "estoque" ? "Marca que o estoque desta nota já foi lançado no Tiny" : "Marca que as contas desta nota já foram lançadas"}>
+                  {salvando === e.manual ? "Salvando…" : e.marcadaManual ? "Desfazer" : e.manual === "estoque" ? "Já lancei o estoque" : "Já lancei as contas"}
+                </BotaoR>
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

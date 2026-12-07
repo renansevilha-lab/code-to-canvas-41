@@ -253,4 +253,6 @@ export interface NotaEntrada {
   recebido_em: string | null;
   estoque_lancado_em: string | null;
   contas_lancadas_em: string | null;
+  /** A nota já entrou como matéria-prima na Produção (producao_entrada pela chave ou número + CNPJ). */
+  materia_prima?: boolean;
 }
