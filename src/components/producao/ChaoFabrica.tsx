@@ -90,7 +90,7 @@ export function ChaoFabrica({ id, onVoltar }: { id: number; onVoltar: () => void
           </div>
         </div>
         <div style={{ fontSize: 12.5, color: "var(--pm-t3)", marginTop: 6 }}>
-          Big bag {l.big_bag} · {l.embalagem} · {fechado ? `produção ${periodoBR(l.inicio_em, l.fim_em)}` : `começou ${horaBR(l.inicio_em)}`}
+          Big bag {l.big_bag}{l.big_bag2 ? ` + ${l.big_bag2}` : ""} · {l.embalagem} · {fechado ? `produção ${periodoBR(l.inicio_em, l.fim_em)}` : `começou ${horaBR(l.inicio_em)}`}
         </div>
         {opLote && (
           <div style={{ marginTop: 8, padding: 10, borderRadius: 9, border: `1px solid ${opLote.prioridade === "urgente" ? "var(--pm-r)" : "var(--pm-bs)"}`, fontSize: 13 }}>
@@ -281,6 +281,7 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
   const [embs, setEmbs] = useState("");
   const [etiq, setEtiq] = useState("");
   const [bagAcabou, setBagAcabou] = useState(false);
+  const [bag2Acabou, setBag2Acabou] = useState(false); // 07/dez: 2º big bag (ficha com 2 farinhas)
   // Pacotes do componente da mistura (16640: tofu 16080). null = acompanha o padrão da receita até alguém digitar.
   const [pacotes, setPacotes] = useState<string | null>(null);
   const [obs, setObs] = useState("");
@@ -294,7 +295,7 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
   if (aberto && abriuPara !== lote.id) {
     setAbriuPara(lote.id);
     setBoas(String(lote.boas)); setRefugo(String(lote.refugo)); setEmbs(String(lote.envasados));
-    setEtiq(lote.precisa_etiqueta ? String(lote.envasados) : "0"); setBagAcabou(false); setPacotes(null); setObs("");
+    setEtiq(lote.precisa_etiqueta ? String(lote.envasados) : "0"); setBagAcabou(false); setBag2Acabou(false); setPacotes(null); setObs("");
     setFardos(Object.fromEntries(tamanhos.map((s) => [s, String(lote.fardos?.[String(s)] ?? 0)])));
   }
   if (!aberto && abriuPara !== null) setAbriuPara(null);
@@ -308,7 +309,11 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
   const mistura = !!(lote.mistura_un_kg && lote.mistura_farinha_kg);
   const pacotesPadrao = mistura ? Math.round((n(boas) + n(refugo)) * (lote.mistura_un_por_saco ?? 0)) : 0;
   const pacotesN = pacotes == null ? pacotesPadrao : n(pacotes);
-  const farinhaKg = mistura ? pacotesN * (lote.mistura_farinha_kg ?? 0) : (n(boas) + n(refugo)) * lote.consumo_padrao_kg;
+  // Com 2 farinhas (16069), cada big bag dá a sua parte do consumo padrão (ex.: 50% + 50%).
+  const duas = !!(lote.big_bag2 && lote.farinha2_pct);
+  const w2 = duas ? Number(lote.farinha2_pct) / 100 : 0;
+  const farinhaKg = mistura ? pacotesN * (lote.mistura_farinha_kg ?? 0) : (n(boas) + n(refugo)) * lote.consumo_padrao_kg * (1 - w2);
+  const farinha2Kg = (n(boas) + n(refugo)) * lote.consumo_padrao_kg * w2;
 
   async function encerrar() {
     if (soltos < 0) return toast.error(`Os fardos somam ${sacosEmFardo} sacos, mais que os ${n(boas)} sacos bons.`);
@@ -318,6 +323,8 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
       `Fardos prontos: ${resumoFardos || "nenhum"}${soltos > 0 ? ` · ${soltos} saco(s) soltos` : ""}.\n\n` +
       (bagAcabou ? `O big bag ${lote.big_bag} acabou: todo o saldo dele entra neste lote.\n`
         : `Sai do big bag ${lote.big_bag}: ${kg(farinhaKg, 0)} de farinha.\n`) +
+      (duas ? (bag2Acabou ? `O big bag ${lote.big_bag2} acabou: todo o saldo dele entra neste lote.\n`
+        : `Sai do big bag ${lote.big_bag2}: ${kg(farinha2Kg, 0)} de ${lote.farinha2_nome ?? "segunda farinha"}.\n`) : "") +
       (mistura ? `Pacotes de ${lote.mistura_nome} usados: ${int(pacotesN)} (saem do Tiny ao lançar o lote).\n` : "") +
       "\nDepois de encerrado, o consumo fica gravado.",
     )) return;
@@ -335,6 +342,7 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
       p_ordem: lote.id, p_boas: n(boas), p_refugo: n(refugo), p_embalagens: n(embs),
       p_etiquetas: n(etiq), p_sobra_kg: 0, p_bag_acabou: bagAcabou, p_obs: obs || null,
       p_mistura_un: mistura ? pacotesN : null,
+      ...(duas ? { p_sobra2_kg: 0, p_bag2_acabou: bag2Acabou } : {}),
     } as never);
     setSalvando(false);
     if (error) return toast.error(erroMsg(error));
@@ -370,10 +378,23 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
                   ? "Todo o saldo que restava no big bag entra neste lote: é aqui que aparece o rendimento real do bag."
                   : mistura
                     ? `Sai do big bag ≈ ${kg(farinhaKg, 0)} (${int(pacotesN)} pacotes × ${kg(lote.mistura_farinha_kg, 0)}).`
-                    : `Sai do big bag ≈ ${kg(farinhaKg, 0)} (${int(n(boas) + n(refugo))} sacos × ${kg(lote.consumo_padrao_kg, 3)}).`}
+                    : `Sai do big bag ≈ ${kg(farinhaKg, 0)} (${int(n(boas) + n(refugo))} sacos × ${kg(lote.consumo_padrao_kg * (1 - w2), 3)}).`}
               </span>
             </span>
           </label>
+          {duas && (
+            <label style={{ gridColumn: "1 / -1", display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, cursor: "pointer" }}>
+              <input type="checkbox" checked={bag2Acabou} onChange={(e) => setBag2Acabou(e.target.checked)} style={{ width: 18, height: 18, marginTop: 1 }} />
+              <span>
+                <b>O big bag {lote.big_bag2} ({lote.farinha2_nome ?? "2ª farinha"}) acabou neste lote</b>
+                <span style={{ display: "block", fontSize: 12, color: "var(--pm-t3)" }}>
+                  {bag2Acabou
+                    ? "Todo o saldo que restava neste big bag entra neste lote."
+                    : `Sai do big bag ≈ ${kg(farinha2Kg, 0)} (${int(n(boas) + n(refugo))} sacos × ${kg(lote.consumo_padrao_kg * w2, 3)}).`}
+                </span>
+              </span>
+            </label>
+          )}
           <div style={{ gridColumn: "1 / -1", border: "1px solid var(--pm-bs)", borderRadius: 10, padding: 10 }}>
             <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
               <span style={{ fontSize: 13, fontWeight: 650 }}>Fardos prontos</span>
@@ -441,7 +462,9 @@ function MateriaisUsados({ l }: { l: Lote }) {
                       <div>{x.ins?.nome ?? `insumo ${x.insumo_id}`}</div>
                       {x.ins?.tipo === "farinha" && (
                         <div style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>
-                          big bag {l.big_bag}{l.sobra_kg != null ? ` · ficaram ${kg(l.sobra_kg, 0)} no bag depois deste lote` : ""}
+                          {l.big_bag2 && x.ins?.nome === l.farinha2_nome
+                            ? <>big bag {l.big_bag2}{l.sobra2_kg != null ? ` · ficaram ${kg(l.sobra2_kg, 0)} no bag depois deste lote` : ""}</>
+                            : <>big bag {l.big_bag}{l.sobra_kg != null ? ` · ficaram ${kg(l.sobra_kg, 0)} no bag depois deste lote` : ""}</>}
                         </div>
                       )}
                     </td>

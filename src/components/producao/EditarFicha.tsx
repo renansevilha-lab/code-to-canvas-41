@@ -16,6 +16,7 @@ interface ParamRow {
   pesar_primeiros: number; meta_estoque_un: number | null; ativo: boolean; mistura_insumo_id: number | null;
   mistura_un_kg: number | null; mistura_farinha_kg: number | null; seladora_temp_c: number | null; pagamento_saco: number | null;
   processo: ParamProcesso[] | null; instrucoes: string | null; embalagens_alternativas: number[] | null;
+  farinha2_id: number | null; farinha2_pct: number | null;
 }
 interface Config { id: number; mod_mensal: number; cif_mensal: number; capacidade_normal_un: number }
 
@@ -82,6 +83,7 @@ export function EditarFicha({ sku, onFim }: { sku: string; onFim: () => void }) 
       peso: txt(p.peso_nominal_kg), tol: txt(p.tolerancia_g), sobre: txt(p.sobrepeso_pct, 100), perda: txt(p.perda_pct, 100),
       pesarCada: txt(p.pesar_cada), pesarPrim: txt(p.pesar_primeiros), prefixo: p.prefixo_lote ?? "", meta: txt(p.meta_estoque_un),
       farinha: p.farinha_id != null ? String(p.farinha_id) : "", farinhaKg: txt(p.custo_insumo_kg),
+      farinha2: p.farinha2_id != null ? String(p.farinha2_id) : "", farinha2Pct: txt(p.farinha2_pct),
       mistura: p.mistura_insumo_id != null ? String(p.mistura_insumo_id) : "", misturaUnKg: txt(p.mistura_un_kg), misturaFarKg: txt(p.mistura_farinha_kg),
       emb: p.embalagem_padrao_id != null ? String(p.embalagem_padrao_id) : "", embPreco: txt(emb?.custo_referencia),
       novaNome: "", etq: emb?.etiqueta_id != null ? String(emb.etiqueta_id) : "", etqPreco: txt(etq?.custo_referencia),
@@ -112,7 +114,7 @@ export function EditarFicha({ sku, onFim }: { sku: string; onFim: () => void }) 
   if (dados.error) return <p style={{ fontSize: 13, color: "var(--pm-r)" }}>{(dados.error as Error).message}</p>;
   if (!dados.data || !insumos.data || f.peso == null) return <p style={{ fontSize: 13, color: "var(--pm-t3)" }}>Carregando…</p>;
   const d = dados.data!;
-  const de = (t: Insumo["tipo"]) => lista.filter((i) => i.tipo === t && (i.ativo || String(i.id) === f.emb || String(i.id) === f.farinha));
+  const de = (t: Insumo["tipo"]) => lista.filter((i) => i.tipo === t && (i.ativo || String(i.id) === f.emb || String(i.id) === f.farinha || String(i.id) === f.farinha2));
   const embId = f.emb === NOVA ? null : Number(f.emb) || null;
   const outrosNoSaco = d.usos.filter((u) => u.embalagem_padrao_id === embId && u.sku !== sku).map((u) => u.sku);
   const etqId = Number(f.etq) || null;
@@ -123,7 +125,7 @@ export function EditarFicha({ sku, onFim }: { sku: string; onFim: () => void }) 
   async function salvar() {
     const v = {
       peso: dec(f.peso), tol: num(f.tol), sobre: dec(f.sobre), perda: dec(f.perda), pesarCada: num(f.pesarCada), pesarPrim: num(f.pesarPrim),
-      meta: num(f.meta), farinhaKg: dec(f.farinhaKg), misturaUnKg: dec(f.misturaUnKg), misturaFarKg: dec(f.misturaFarKg),
+      meta: num(f.meta), farinhaKg: dec(f.farinhaKg), farinha2Pct: dec(f.farinha2Pct ?? ""), misturaUnKg: dec(f.misturaUnKg), misturaFarKg: dec(f.misturaFarKg),
       embPreco: dec(f.embPreco), etqPreco: dec(f.etqPreco), mod: num(f.mod), cif: num(f.cif), cap: num(f.cap), temp: dec(f.temp), pag: dec(f.pag),
     };
     const ruim = Object.entries(v).find(([, n]) => Number.isNaN(n));
@@ -135,6 +137,11 @@ export function EditarFicha({ sku, onFim }: { sku: string; onFim: () => void }) 
     if (!f.farinha) return toast.error("Escolha a farinha.");
     if (v.farinhaKg == null || v.farinhaKg <= 0) return toast.error("Informe o custo da farinha por kg.");
     if (f.mistura && (!v.misturaUnKg || !v.misturaFarKg)) return toast.error("Na mistura, informe o peso do pacote e a farinha por pacote.");
+    if (f.farinha2) {
+      if (f.farinha2 === f.farinha) return toast.error("A segunda farinha precisa ser diferente da primeira.");
+      if (f.mistura) return toast.error("Use a segunda farinha OU a mistura com produto do Tiny, não as duas.");
+      if (v.farinha2Pct == null || v.farinha2Pct <= 0 || v.farinha2Pct >= 100) return toast.error("Informe o % da segunda farinha (entre 1 e 99).");
+    }
     if (!f.emb) return toast.error("Escolha a embalagem.");
     if (f.emb === NOVA && !f.novaNome.trim()) return toast.error("Dê um nome à embalagem nova.");
     if (v.embPreco == null || v.embPreco < 0) return toast.error("Informe o preço da embalagem.");
@@ -177,6 +184,7 @@ export function EditarFicha({ sku, onFim }: { sku: string; onFim: () => void }) 
         peso_nominal_kg: v.peso, tolerancia_g: v.tol, sobrepeso_pct: v.sobre! / 100, perda_pct: v.perda! / 100,
         pesar_cada: v.pesarCada || null, pesar_primeiros: v.pesarPrim ?? 0, prefixo_lote: f.prefixo.trim().toUpperCase(),
         meta_estoque_un: v.meta, ativo, farinha_id: Number(f.farinha), custo_insumo_kg: v.farinhaKg,
+        farinha2_id: f.farinha2 ? Number(f.farinha2) : null, farinha2_pct: f.farinha2 ? v.farinha2Pct : null,
         mistura_insumo_id: f.mistura ? Number(f.mistura) : null, mistura_un_kg: f.mistura ? v.misturaUnKg : null,
         mistura_farinha_kg: f.mistura ? v.misturaFarKg : null, embalagem_padrao_id: embalagem,
         embalagens_alternativas: alternativas.filter((x) => x !== Number(embalagem)),
@@ -226,8 +234,20 @@ export function EditarFicha({ sku, onFim }: { sku: string; onFim: () => void }) 
             {de("farinha").map((i) => <option key={i.id} value={i.id}>{i.nome}</option>)}
           </Escolha>
         </Campo>
-        <Campo rotulo="Custo padrão (R$/kg)" dica="o custo real do lote vem do big bag usado"><Entrada inputMode="decimal" value={f.farinhaKg} onChange={set("farinhaKg")} /></Campo>
+        <Campo rotulo="Custo padrão (R$/kg)" dica={f.farinha2 ? "média das duas farinhas pelo % (o real vem dos big bags usados)" : "o custo real do lote vem do big bag usado"}><Entrada inputMode="decimal" value={f.farinhaKg} onChange={set("farinhaKg")} /></Campo>
+        <Campo rotulo="Segunda farinha (opcional)" dica="mistura de duas farinhas de big bag, ex.: milho + mandioca">
+          <Escolha value={f.farinha2 ?? ""} onChange={set("farinha2")}>
+            <option value="">uma farinha só</option>
+            {de("farinha").filter((i) => String(i.id) !== f.farinha).map((i) => <option key={i.id} value={i.id}>{i.nome}</option>)}
+          </Escolha>
+        </Campo>
+        {f.farinha2 && (
+          <Campo rotulo="% da segunda farinha" dica={dec(f.farinha2Pct ?? "") ? `a primeira fica com ${100 - (dec(f.farinha2Pct ?? "") ?? 0)}%` : "ex.: 50"}>
+            <Entrada inputMode="decimal" value={f.farinha2Pct ?? ""} onChange={set("farinha2Pct")} />
+          </Campo>
+        )}
       </div>
+      {f.farinha2 && <div style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>Ao iniciar a produção, escolhe-se um big bag de cada farinha; ao encerrar, cada um dá a sua parte do consumo.</div>}
 
       {bloco("Mistura (produto do Tiny)")}
       <div style={grade}>

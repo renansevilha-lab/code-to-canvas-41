@@ -10,7 +10,7 @@ import { abrirFolhaControle, abrirFolhaPrevia } from "./abrirFolha";
 import { abrirAbaEspera } from "./folhaControle";
 import { usePerfil } from "@/hooks/usePerfil";
 import {
-  ETAPAS, embalagensDaFicha, erroMsg, farinhaCurta, farinhaPorSaco, int, kg, useBigBags, useInsumos, useOrdensProducao, useParametros, usePessoas, type Etapa, type OrdemProducao,
+  ETAPAS, embalagensDaFicha, erroMsg, farinha2PorSaco, farinhaCurta, farinhaPorSaco, int, kg, useBigBags, useInsumos, useOrdensProducao, useParametros, usePessoas, type Etapa, type OrdemProducao,
 } from "@/lib/producao";
 
 export function AbrirLote({ aberto, op, onFechar, onAberto }: {
@@ -25,6 +25,7 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
 
   const [sku, setSku] = useState("");
   const [bag, setBag] = useState("");
+  const [bag2, setBag2] = useState(""); // 07/dez: big bag da 2ª farinha (ficha com 2 farinhas, ex.: 16069)
   const [emb, setEmb] = useState("");
   const [qtd, setQtd] = useState("");
   const [quem, setQuem] = useState<Partial<Record<Etapa, string>>>(() => {
@@ -55,6 +56,10 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
     if (!p) return "";
     const f = farinhaCurta(nomeInsumo(p.farinha_id)) || "farinha não definida na ficha";
     const m = p.mistura_insumo_id ? nomeInsumo(p.mistura_insumo_id) : "";
+    if (p.farinha2_id && p.farinha2_pct) {
+      const pc = Number(p.farinha2_pct);
+      return `${f} (${100 - pc}%) + ${farinhaCurta(nomeInsumo(p.farinha2_id))} (${pc}%)`;
+    }
     return m ? `${f} + ${m}` : f;
   };
   const nomeCurtoProduto = (s: string) => {
@@ -70,8 +75,19 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
     () => (bags.data ?? []).filter((b) => par && b.insumo_id === par.farinha_id && !b.lote_aberto && b.saldo_kg >= farinhaPorSaco(par)),
     [bags.data, par],
   );
+  const duas = !!(par?.farinha2_id && par.farinha2_pct);
+  const bagsDoSku2 = useMemo(
+    () => (bags.data ?? []).filter((b) => par && duas && b.insumo_id === par.farinha2_id && !b.lote_aberto && b.saldo_kg >= farinha2PorSaco(par)),
+    [bags.data, par, duas],
+  );
   const aClassificar = (bags.data ?? []).filter((b) => b.a_classificar).length;
   const bagSel = bagsDoSku.find((b) => String(b.id) === bag) ?? null;
+  const bagSel2 = bagsDoSku2.find((b) => String(b.id) === bag2) ?? null;
+  const bagsOk = !!bagSel && (!duas || !!bagSel2);
+  // sacos que os big bags escolhidos rendem (com 2 farinhas, o menor dos dois)
+  const rendeBags = bagSel && par
+    ? Math.min(Math.floor(bagSel.saldo_kg / farinhaPorSaco(par)), bagSel2 ? Math.floor(bagSel2.saldo_kg / farinha2PorSaco(par)) : Infinity)
+    : 0;
   const etapas = ETAPAS.filter((e) => e.id !== "etiquetagem" || embSel?.precisa_etiqueta);
 
   useEffect(() => {
@@ -93,31 +109,33 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
     if (par) setEmb(par.embalagem_padrao_id ? String(par.embalagem_padrao_id) : "");
     setOutraEmb(false);
     setBag("");
+    setBag2("");
   }, [par?.sku]); // eslint-disable-line react-hooks/exhaustive-deps
   // a ordem de produção diz em qual embalagem produzir
   useEffect(() => {
     if (opSel?.embalagem_id) setEmb(String(opSel.embalagem_id));
   }, [opSel?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (bagSel && par) {
-      const rende = Math.floor(bagSel.saldo_kg / farinhaPorSaco(par));
-      setQtd(String(opSel ? Math.min(rende, opSel.falta) : rende));
+    if (bagSel && par && (!duas || bagSel2)) {
+      setQtd(String(opSel ? Math.min(rendeBags, opSel.falta) : rendeBags));
     }
-  }, [bagSel?.id, opSel?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bagSel?.id, bagSel2?.id, opSel?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 11/nov (dono): baixar/imprimir a folha já no diálogo, antes de iniciar (a impressão do navegador tem "Salvar como PDF")
   async function folhaAgora() {
     if (!par || !bagSel) return toast.error("Escolha o produto e o big bag.");
+    if (duas && !bagSel2) return toast.error("Escolha o big bag da segunda farinha.");
     const aba = abrirAbaEspera();
     const nomes = Object.fromEntries((pessoas.data ?? []).map((p) => [p.id, p.nome]));
     const equipe = Object.fromEntries(etapas.filter((e) => quem[e.id]).map((e) => [e.id, nomes[quem[e.id] as string] ?? ""]));
     try {
-      await abrirFolhaPrevia({ par, bag: bagSel, emb: embSel, qtd: qtd ? Number(qtd) : null, op: opSel, equipe, nomeProduto: nomesQ.data?.[par.sku] }, aba, perfil?.nome);
+      await abrirFolhaPrevia({ par, bag: bagSel, bag2: bagSel2, emb: embSel, qtd: qtd ? Number(qtd) : null, op: opSel, equipe, nomeProduto: nomesQ.data?.[par.sku] }, aba, perfil?.nome);
     } catch (e) { toast.error(`Folha de controle: ${erroMsg(e)}`); }
   }
 
   async function abrir() {
     if (!par || !bagSel) return toast.error("Escolha o produto e o big bag.");
+    if (duas && !bagSel2) return toast.error("Escolha o big bag da segunda farinha.");
     if (!quem.envase) return toast.error("Diga quem está no envase.");
     const pessoasEtapa = Object.fromEntries(etapas.map((e) => [e.id, quem[e.id] ?? ""]));
     // a aba da folha abre no clique (depois do await o navegador bloquearia)
@@ -126,6 +144,7 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
     const { data, error } = await supabaseExternal.rpc("producao_abrir_lote" as never, {
       p_sku: par.sku, p_big_bag: bagSel.id, p_embalagem: emb ? Number(emb) : null,
       p_qtd_planejada: qtd ? Number(qtd) : null, p_pessoas: pessoasEtapa,
+      ...(duas && bagSel2 ? { p_big_bag2: bagSel2.id } : {}),
     } as never);
     setSalvando(false);
     if (error) { aba?.close(); return toast.error(erroMsg(error)); }
@@ -175,7 +194,7 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
             </Campo>
           )}
           <Campo
-            rotulo="Big bag de origem"
+            rotulo={duas ? `Big bag de ${farinhaCurta(nomeInsumo(par?.farinha_id))} (${100 - Number(par?.farinha2_pct)}%)` : "Big bag de origem"}
             dica={par && !bagsDoSku.length
               ? (aClassificar ? `Nenhum big bag de ${farinhaCurta(nomeInsumo(par.farinha_id)) || "farinha desta ficha"}. Há ${aClassificar} big bag(s) a classificar em Entradas.` : `Nenhum big bag de ${farinhaCurta(nomeInsumo(par.farinha_id)) || "farinha desta ficha"} com saldo.`)
               : par ? `Só aparecem os big bags de ${farinhaCurta(nomeInsumo(par.farinha_id))}.` : undefined}
@@ -187,6 +206,21 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
               ))}
             </Escolha>
           </Campo>
+          {duas && par && (
+            <Campo
+              rotulo={`Big bag de ${farinhaCurta(nomeInsumo(par.farinha2_id))} (${Number(par.farinha2_pct)}%)`}
+              dica={!bagsDoSku2.length
+                ? `Nenhum big bag de ${farinhaCurta(nomeInsumo(par.farinha2_id))} com saldo.`
+                : `Cada saco leva ${kg(farinhaPorSaco(par), 3)} da 1ª farinha + ${kg(farinha2PorSaco(par), 3)} desta.${bagSel && bagSel2 ? ` Os dois bags rendem ${int(rendeBags)} sacos.` : ""}`}
+            >
+              <Escolha value={bag2} onChange={(e) => setBag2(e.target.value)}>
+                <option value="">Escolha…</option>
+                {bagsDoSku2.map((b) => (
+                  <option key={b.id} value={b.id}>{b.codigo} · {farinhaCurta(b.insumo)} · {kg(b.saldo_kg, 0)} · rende {int(Math.floor(b.saldo_kg / farinha2PorSaco(par)))} sacos</option>
+                ))}
+              </Escolha>
+            </Campo>
+          )}
           {daFicha.length > 1 && (
             <Campo rotulo="Embalagem deste lote" dica={opSel?.embalagem ? `a ordem #${opSel.id} pede: ${opSel.embalagem}` : undefined}>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -248,10 +282,10 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
             Imprimir a folha de controle (ficha, planejado, equipe, mão de obra por saco e checklist)
           </label>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4, flexWrap: "wrap" }}>
-            <Botao onClick={folhaAgora} disabled={!bagSel} title="Abre a folha para imprimir ou salvar em PDF, sem iniciar o lote">Folha de controle (PDF)</Botao>
+            <Botao onClick={folhaAgora} disabled={!bagsOk} title="Abre a folha para imprimir ou salvar em PDF, sem iniciar o lote">Folha de controle (PDF)</Botao>
             <div style={{ flex: 1 }} />
             <Botao onClick={onFechar}>Cancelar</Botao>
-            <Botao tom="primario" onClick={abrir} disabled={salvando || !bagSel}>{salvando ? "Iniciando…" : "Iniciar produção"}</Botao>
+            <Botao tom="primario" onClick={abrir} disabled={salvando || !bagsOk}>{salvando ? "Iniciando…" : "Iniciar produção"}</Botao>
           </div>
         </div>
       </DialogContent>

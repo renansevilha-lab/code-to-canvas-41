@@ -135,8 +135,16 @@ export function folhaControleHtml(d: DadosFolha): string {
   const kpi = (rot: string, val: string, sub = "") => `<div class="kpi"><span>${esc(rot)}</span><b>${val}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</div>`;
 
 
+  // 07/dez: ficha com 2 farinhas (16069) — uma linha por big bag, cada uma com a sua parte do consumo
+  const w2 = l.big_bag2 && l.farinha2_pct ? Number(l.farinha2_pct) / 100 : 0;
+  const linhaFarinha = (bag: string, det: string, parte: number) => ({
+    item: `Farinha do big bag ${bag}`, det, por: kg(Number(l.farinha_padrao_kg) * parte, 3),
+    total: farinhaTotal != null ? kg(farinhaTotal * parte, 0) : "—",
+  });
   const materiais = [
-    { item: `Farinha do big bag ${l.big_bag}`, det: f?.farinha ?? "", por: kg(l.farinha_padrao_kg, 3), total: farinhaTotal != null ? kg(farinhaTotal, 0) : "—" },
+    ...(w2 > 0
+      ? [linhaFarinha(l.big_bag, `${f?.farinha ?? ""} (${n(100 - w2 * 100)}%)`, 1 - w2), linhaFarinha(l.big_bag2 ?? "", `${l.farinha2_nome ?? ""} (${n(w2 * 100)}%)`, w2)]
+      : [linhaFarinha(l.big_bag, f?.farinha ?? "", 1)]),
     ...(l.mistura_sku ? [{ item: `Pacotes ${l.mistura_sku}`, det: l.mistura_nome ?? "", por: `${n(l.mistura_un_por_saco, 3)} pct`, total: pacotes != null ? `${n(pacotes)} pct` : "—" }] : []),
     { item: "Embalagem", det: l.embalagem ?? "", por: "1 un", total: qtd ? `${n(qtd)} un` : "—" },
     ...(comEtiqueta ? [{ item: "Etiqueta", det: f?.etiqueta ?? "", por: "1 un", total: qtd ? `${n(qtd)} un` : "—" }] : []),
@@ -153,7 +161,7 @@ export function folhaControleHtml(d: DadosFolha): string {
       </div>
       <div style="text-align:right" class="peq">
         <div>Início: <b>${d.previa ? "____/____ ____:____" : dataHora(l.inicio_em)}</b></div>
-        <div>Big bag: <b>${esc(l.big_bag)}</b>${l.nf_numero ? ` · NF ${esc(l.nf_numero)}` : ""}</div>
+        <div>Big bag: <b>${esc(l.big_bag)}</b>${l.big_bag2 ? ` + <b>${esc(l.big_bag2)}</b>` : ""}${l.nf_numero ? ` · NF ${esc(l.nf_numero)}` : ""}</div>
         ${op ? `<div>Ordem de produção <b>#${op.id}</b>${op.prioridade === "urgente" ? " · <b>URGENTE</b>" : ""}${op.prazo ? ` · prazo ${op.prazo.slice(8, 10)}/${op.prazo.slice(5, 7)}` : ""}</div>` : ""}
       </div>
     </div>

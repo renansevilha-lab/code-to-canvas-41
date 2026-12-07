@@ -1,6 +1,6 @@
 // Lê o que a folha de controle precisa (lote, ficha, ordem, equipe, manual, foto) e abre para imprimir.
 import { supabaseExternal } from "@/integrations/supabase/external-client";
-import { farinhaPorSaco, lerManual, type BigBag, type Ficha, type Insumo, type Lote, type OrdemProducao, type Parametro } from "@/lib/producao";
+import { farinha2PorSaco, farinhaPorSaco, lerManual, type BigBag, type Ficha, type Insumo, type Lote, type OrdemProducao, type Parametro } from "@/lib/producao";
 import { abrirAbaEspera, escreverEImprimir, folhaControleHtml, manualHtml } from "./folhaControle";
 
 async function um<T>(q: PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T | null> {
@@ -51,7 +51,7 @@ export async function abrirFolhaControle(loteId: number, janela?: Window | null,
 /** Folha tirada no diálogo "Iniciar produção", ANTES de o lote existir (11/nov, pedido do dono): monta o lote com o que
  *  foi escolhido na tela (produto, big bag, embalagem, sacos, ordem, equipe). O número final do lote nasce ao iniciar. */
 export async function abrirFolhaPrevia(
-  p: { par: Parametro; bag: BigBag; emb: Insumo | null; qtd: number | null; op: OrdemProducao | null; equipe: Record<string, string>; nomeProduto?: string | null },
+  p: { par: Parametro; bag: BigBag; bag2?: BigBag | null; emb: Insumo | null; qtd: number | null; op: OrdemProducao | null; equipe: Record<string, string>; nomeProduto?: string | null },
   janela?: Window | null, geradoPor?: string | null,
 ) {
   const w = janela ?? abrirAbaEspera();
@@ -72,7 +72,9 @@ export async function abrirFolhaPrevia(
       embalagem: emb?.nome ?? null, precisa_etiqueta: !!emb?.precisa_etiqueta, boas: 0,
       nominal_g: Number(par.peso_nominal_kg) * 1000, tolerancia_g: Number(par.tolerancia_g),
       pesar_cada: par.pesar_cada, pesar_primeiros: par.pesar_primeiros, consumo_padrao_kg: Number(par.consumo_padrao_kg),
-      farinha_padrao_kg: farinhaPorSaco(par),
+      // total de farinha por saco (como a view do lote); com 2 farinhas a folha divide pelo %
+      farinha_padrao_kg: farinhaPorSaco(par) + farinha2PorSaco(par),
+      big_bag2: p.bag2?.codigo ?? null, farinha2_nome: ficha?.farinha2 ?? null, farinha2_pct: p.bag2 ? par.farinha2_pct : null,
       mistura_sku: ficha?.mistura_sku ?? null, mistura_nome: ficha?.mistura ?? null,
       mistura_un_por_saco: mistura ? Number(par.consumo_padrao_kg) / (Number(par.mistura_farinha_kg) + Number(par.mistura_un_kg)) : null,
     } as unknown as Lote;

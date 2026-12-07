@@ -66,6 +66,8 @@ export interface Parametro {
   pesar_cada: number | null; pesar_primeiros: number; meta_estoque_un: number | null; ativo: boolean;
   // mistura (16640): pacotes de um produto do Tiny entram junto com a farinha; null = só farinha
   mistura_insumo_id: number | null; mistura_un_kg: number | null; mistura_farinha_kg: number | null;
+  /** 07/dez: segunda farinha de big bag (16069 = milho + mandioca 50/50) e o % do saco que é dela; null = uma farinha só */
+  farinha2_id: number | null; farinha2_pct: number | null;
   /** 06/nov: outras embalagens que o produto também usa (ex.: 15984 no saco transparente em alguns marketplaces) */
   embalagens_alternativas: number[] | null;
 }
@@ -117,10 +119,17 @@ export interface Lote {
   farinha_padrao_kg: number;
   mistura_sku: string | null; mistura_nome: string | null; mistura_un_kg: number | null; mistura_farinha_kg: number | null;
   mistura_un_por_saco: number | null; mistura_un_usadas: number | null; mistura_custo_un: number | null;
+  /** 07/dez: lote com 2 farinhas — o 2º big bag, a 2ª farinha, o % dela e a sobra do 2º bag */
+  big_bag2: string | null; farinha2_nome: string | null; farinha2_pct: number | null; sobra2_kg: number | null;
 }
-/** Farinha por saco pela ficha: o saco inteiro, ou a parte de farinha da receita quando há mistura. */
-export const farinhaPorSaco = (p: Pick<Parametro, "consumo_padrao_kg" | "mistura_un_kg" | "mistura_farinha_kg">) =>
-  p.mistura_un_kg && p.mistura_farinha_kg ? (p.consumo_padrao_kg * p.mistura_farinha_kg) / (p.mistura_farinha_kg + p.mistura_un_kg) : p.consumo_padrao_kg;
+type FichaFarinha = Pick<Parametro, "consumo_padrao_kg" | "mistura_un_kg" | "mistura_farinha_kg"> & Partial<Pick<Parametro, "farinha2_id" | "farinha2_pct">>;
+const pct2 = (p: FichaFarinha) => (p.farinha2_id && p.farinha2_pct ? Number(p.farinha2_pct) / 100 : 0);
+/** Farinha (do 1º big bag) por saco pela ficha: o saco inteiro, a parte de farinha quando há mistura de pacote,
+ *  ou a parte da 1ª farinha quando a ficha tem 2 farinhas. */
+export const farinhaPorSaco = (p: FichaFarinha) =>
+  (p.mistura_un_kg && p.mistura_farinha_kg ? (p.consumo_padrao_kg * p.mistura_farinha_kg) / (p.mistura_farinha_kg + p.mistura_un_kg) : p.consumo_padrao_kg) * (1 - pct2(p));
+/** Farinha do 2º big bag por saco (0 quando a ficha tem uma farinha só). */
+export const farinha2PorSaco = (p: FichaFarinha) => p.consumo_padrao_kg * pct2(p);
 export interface Pessoa { id: string; nome: string }
 
 const ler = async <T>(q: PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T> => {
@@ -222,6 +231,8 @@ export interface Ficha {
   mistura_pct: number | null; embalagem: string | null; embalagem_custo: number | null; etiqueta: string | null;
   etiqueta_custo: number | null; custo_conversao_un: number; custo_padrao_un: number;
   seladora_temp_c: number | null; processo: Array<{ nome: string; valor: string }> | null; instrucoes: string | null;
+  /** 07/dez: segunda farinha (null = uma só); farinha_kg acima é o total das farinhas */
+  farinha2: string | null; farinha2_id: number | null; farinha2_pct: number | null;
 }
 export const useFicha = (sku: string | null) =>
   useQuery({
