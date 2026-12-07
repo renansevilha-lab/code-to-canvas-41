@@ -250,3 +250,20 @@ insert into public.fiscal_credito_fornecedor (emit_doc, nome, classe, motivo, po
   ('69085384000199', 'CAT HUGS LTDA', 'mercadoria', 'areia para revenda', 'carga inicial 07/dez/2026'),
   ('05414466000157', 'D.F.J. AUTOMACAO COMERCIAL LTDA', 'ativo', 'máquinas (seladora, dosadora): crédito em parcelas, fora desta conta', 'carga inicial 07/dez/2026')
 on conflict (emit_doc) do nothing;
+
+-- PIS/COFINS a zero nas vendas (ligado em 07/dez/2026, OK do dono): só o que a lei zera. 3302 e 2309 ficam tributados até o contador responder.
+insert into public.fiscal_ncm_pis_cofins_zero (ncm_prefixo, motivo, confirmado_por)
+select p, m, 'Renan (07/dez/2026); falta o contador confirmar' from (values
+  ('110620', 'Farinha de mandioca (areias de mandioca): alíquota zero, Lei 10.925/2004 art. 1º V'),
+  ('3306', 'Higiene bucal (creme dental, dedeira): alíquota zero, Lei 10.925/2004 art. 1º XXVII'),
+  ('3303', 'Perfumaria: zero na revenda, Lei 10.147/2000 art. 2º'),
+  ('3304', 'Produtos de beleza: zero na revenda, Lei 10.147/2000 art. 2º'),
+  ('3305', 'Shampoo e preparações capilares: zero na revenda, Lei 10.147/2000 art. 2º (marca própria por encomenda: conferir)'),
+  ('3307', 'Higiene e toucador: zero na revenda, Lei 10.147/2000 art. 2º'),
+  ('34011190', 'Sabões de toucador: zero na revenda, Lei 10.147/2000 art. 2º'),
+  ('34012010', 'Sabões de toucador: zero na revenda, Lei 10.147/2000 art. 2º'),
+  ('3808', 'Defensivos (posição 38.08): alíquota zero, Lei 10.925/2004 art. 1º II'),
+  ('1209', 'Sementes para semeadura: alíquota zero, Lei 10.925/2004 art. 1º III'),
+  ('31', 'Adubos e fertilizantes (capítulo 31): alíquota zero, Lei 10.925/2004 art. 1º I'),
+  ('300230', 'Código 3002.30: alíquota zero, Lei 10.925/2004 art. 1º VII')
+) t(p, m) on conflict (ncm_prefixo) do nothing;
