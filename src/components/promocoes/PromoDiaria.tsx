@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
 import { AMBER, GREEN, RED, chamarPromocoes } from "./comum";
+import { MoverParaDiaria } from "./MoverParaDiaria";
 
 // ============================================================================
 // Promoção DIÁRIA (02/out/2026, decisão do dono: "uma promoção nova por dia").
@@ -267,6 +268,7 @@ export function PainelPromoDiaria({ shopId }: { shopId: number }) {
               ))}
             </div>
             <div className="flex-1" />
+            {r.ativo && <MoverParaDiaria shopId={shopId} regra={{ id: r.id, nome: r.nome }} />}
             <Button size="sm" variant="ghost" className="h-7 text-xs gap-1" disabled={rodando === r.id} onClick={() => void sincronizar(r)}
               title="Deixa os dias programados iguais ao desconto de hoje: inclui produtos que faltam e corrige preço/limite">
               <RefreshCcw className="h-3 w-3" /> Sincronizar produtos
