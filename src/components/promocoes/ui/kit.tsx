@@ -264,6 +264,8 @@ export function CartaoRobo({ nome, desc, modo, modos, onModo, ultima, proxima, p
 export interface ContaMc { v: number; pct: number; linhas: Array<{ k: string; v: number }> }
 export interface LinhaPromo {
   key: string; grupo: string; nome: string; sub?: string | null; foto?: string | null; sku: string | null; code: string;
+  /** Endereço que abre ao clicar no nome (ex.: a página do produto no marketplace). */
+  link?: string | null;
   cheio: number; promo: number; estado: EstadoLinha; motivo?: string | null;
   v30: number | null; estoque: number | null;
   conta: (preco: number) => ContaMc | null;
@@ -437,7 +439,9 @@ export function TabelaPromo({
                           {l.sub && (
                             <span title={`Variação: ${l.sub}`} style={{ flex: "none", maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11.5, fontWeight: 600, padding: "1px 7px", borderRadius: 6, background: "var(--pm-as)", color: "var(--pm-at)", border: "1px solid var(--pm-bc)" }}>{l.sub}</span>
                           )}
-                          <span title={l.nome} style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.nome}</span>
+                          {l.link
+                            ? <a href={l.link} target="_blank" rel="noopener noreferrer" title={`${l.nome} · abrir a página do produto`} className="hover:underline" style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "inherit" }}>{l.nome}</a>
+                            : <span title={l.nome} style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.nome}</span>}
                         </div>
                         <span className={MONO} style={{ fontSize: 11, color: "var(--pm-t3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={`SKU ${l.sku ?? "—"} · ${l.code}`}>
                           SKU {l.sku ?? "—"} · {l.code}

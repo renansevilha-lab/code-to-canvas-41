@@ -219,7 +219,7 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
     else if (p.ativo && t && num(p.preco_promo) > t.teto + 0.001) { estado = "aguardando"; motivo = "acima do preço máximo: a Shopee deve recusar"; }
     else if (p.ativo && ult) { estado = /coube/i.test(ult) ? "aguardando" : "recusado"; motivo = `última rodada: ${ult}`; }
     return {
-      key: k, grupo: `${p.item_id}`, nome: p.item_nome ?? "—", sub: rotuloVariacao(p), foto: p.imagem, sku: p.sku, code: `ID ${p.item_id}`,
+      key: k, grupo: `${p.item_id}`, nome: p.item_nome ?? "—", sub: rotuloVariacao(p), foto: p.imagem, sku: p.sku, code: `ID ${p.item_id}`, link: `https://shopee.com.br/product/${shopId}/${p.item_id}`,
       cheio: num(p.preco_original), promo: num(p.preco_promo), estado, motivo, apagada: !p.ativo,
       v30: base ? num(base.vendas_30d) : null, estoque: null,
       conta: (preco) => contaShopee(base, preco, tarifa), cmv: base?.cmv ?? null, semCusto: !!base && base.cmv == null,
@@ -248,7 +248,7 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
       // relâmpago encerrada: a Shopee zera o status de todas; vale quem tinha preço promocional
       const naPromo = criadaSel.dia < hojeISO() ? num(m.input_promotion_price) < num(m.original_price) - 0.001 : m.status === 1;
       return {
-        key: `${criadaSel.id}|${m.item_id}:${m.model_id}`, grupo: `${m.item_id}`, nome: an?.nome ?? `Item ${m.item_id}`, sub: m.model_name || null, foto: an?.imagem_url ?? null,
+        key: `${criadaSel.id}|${m.item_id}:${m.model_id}`, grupo: `${m.item_id}`, link: `https://shopee.com.br/product/${shopId}/${m.item_id}`, nome: an?.nome ?? `Item ${m.item_id}`, sub: m.model_name || null, foto: an?.imagem_url ?? null,
         sku, code: `ID ${m.item_id}`, cheio: num(m.original_price), promo: num(m.input_promotion_price),
         estado: (naPromo ? (hoje ? "na" : "encerrada") : "pausado") as EstadoLinha,
         motivo: naPromo ? null : "variação fora desta relâmpago",
