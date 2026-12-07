@@ -2,7 +2,7 @@
 // um campo de número só (o peso, em gramas). Cada toque é uma linha no banco; os totais vêm da
 // view_producao_lote (relida a cada 5 s), então dois celulares no mesmo lote se enxergam.
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
@@ -276,6 +276,7 @@ function Pessoas({ aberto, onFechar, lote, pessoas, nomePessoa, onMudou }: {
 }
 
 function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; onFechar: () => void; lote: Lote; onEncerrado: () => void }) {
+  const qc = useQueryClient();
   const [boas, setBoas] = useState("");
   const [refugo, setRefugo] = useState("");
   const [embs, setEmbs] = useState("");
@@ -347,6 +348,9 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
     setSalvando(false);
     if (error) return toast.error(erroMsg(error));
     toast.success(`Lote ${lote.codigo} encerrado.`);
+    // produto controlado só pelo sistema: a entrada no estoque do sistema sai agora (para os outros, não faz nada)
+    void supabaseExternal.rpc("estoque_sistema_sincronizar" as never, { p_sku: lote.sku } as never)
+      .then(() => qc.invalidateQueries({ queryKey: ["producao", "estoque-sistema"] }));
     onFechar();
     onEncerrado();
   }
@@ -494,6 +498,25 @@ function MateriaisUsados({ l }: { l: Lote }) {
 function Fechamento({ l }: { l: Lote }) {
   const qc = useQueryClient();
   const [tiny, setTiny] = useState(false);
+  // 07/dez: produto controlado só pelo sistema (estoque_sistema_sku) → a entrada do lote vai ao livro do app, não ao Tiny
+  const sis = useQuery({
+    queryKey: ["producao", "estoque-sistema", l.sku, l.id],
+    queryFn: async () => {
+      const { data: s } = await supabaseExternal.from("estoque_sistema_sku" as never).select("sku").eq("sku", l.sku).eq("ativo", true).maybeSingle();
+      if (!s) return { controlado: false as const, mov: null };
+      const { data: ms } = await supabaseExternal.from("estoque_movimento" as never).select("id, quantidade, em")
+        .eq("sku", l.sku).eq("origem", "sis_producao").like("ref", `lote:${l.id}:%`).order("em", { ascending: false }).limit(1);
+      const m = ((ms ?? []) as { id: number; quantidade: number; em: string }[])[0];
+      if (!m) return { controlado: true as const, mov: null };
+      const { data: e } = await supabaseExternal.from("estoque_movimento" as never).select("id").eq("origem", "sis_estorno").eq("ref", `m:${m.id}`).limit(1);
+      return { controlado: true as const, mov: { ...m, estornado: ((e ?? []) as unknown[]).length > 0 } };
+    },
+  });
+  async function lancarAgora() {
+    const { error } = await supabaseExternal.rpc("estoque_sistema_sincronizar" as never, { p_sku: l.sku } as never);
+    if (error) return toast.error(erroMsg(error));
+    void sis.refetch();
+  }
   const rend = l.consumo_real_kg && l.boas ? l.consumo_real_kg / l.boas : null;
   const difCusto = l.custo_real_un != null ? l.custo_real_un - l.custo_padrao_un : null;
   return (
@@ -516,7 +539,23 @@ function Fechamento({ l }: { l: Lote }) {
       </div>
       <MateriaisUsados l={l} />
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-        {l.tiny_lancado_em ? (
+        {sis.data?.controlado ? (
+          <>
+            {sis.data.mov ? (
+              sis.data.mov.estornado
+                ? <Selo tom="a">entrada no estoque do sistema estornada</Selo>
+                : <Selo tom="g">+{int(sis.data.mov.quantidade)} no estoque do sistema em {dataBR(sis.data.mov.em)} {horaBR(sis.data.mov.em)}</Selo>
+            ) : (
+              <>
+                <Selo tom="azul">estoque controlado pelo sistema</Selo>
+                <Botao onClick={() => void lancarAgora()}>Lançar no estoque agora</Botao>
+              </>
+            )}
+            <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>
+              este produto não vai ao Tiny: entrada, saída e estorno ficam em Estoque (SKU {l.sku})
+            </span>
+          </>
+        ) : l.tiny_lancado_em ? (
           <Selo tom="g">lançado no Tiny em {dataBR(l.tiny_lancado_em)} {horaBR(l.tiny_lancado_em)}</Selo>
         ) : (
           <>
