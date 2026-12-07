@@ -904,9 +904,9 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   const DEZ_MIN = 10 * 60_000;
   const desde = Math.max(Date.now() - 6 * 86400_000, Date.parse(String(eSvl.config?.auto_desde ?? "")) || 0);
   const { data: peds, error: ePeds } = await db.from("pedidos").select("id, status_pedido, opcao_envio, data_pedido").eq("shop_id", BUMI_SHOP).in("status_pedido", ["READY_TO_SHIP", "PROCESSED"])
-    .gte("data_pedido", new Date(desde).toISOString()).lte("data_pedido", new Date(Date.now() - DEZ_MIN).toISOString()).order("data_pedido", { ascending: true }).limit(300);
+    .gte("data_pedido", new Date(desde).toISOString()).lte("data_pedido", new Date(Date.now() - DEZ_MIN).toISOString()).order("data_pedido", { ascending: false }).limit(1000); // lê os mais NOVOS primeiro: com limite 300 em ordem crescente, os pedidos novos ficavam de fora quando a janela passava de 300
   if (ePeds) throw new Error("não li o espelho da Shopee: " + ePeds.message);
-  const lista = ((peds ?? []) as any[]).filter((p) => !/full/i.test(String(p.opcao_envio ?? "")));
+  const lista = ((peds ?? []) as any[]).reverse().filter((p) => !/full/i.test(String(p.opcao_envio ?? "")));
   const ids = lista.map((p) => String(p.id));
   const { data: feitas, error: eFeitas } = ids.length ? await db.from("nfe_emissao").select("pedido_ref, estado, tentativas").eq("emitente_id", eSvl.id).eq("ambiente", 1).in("pedido_ref", ids) : { data: [], error: null };
   if (eFeitas) throw new Error("não li as notas já emitidas: " + eFeitas.message); // sem saber o que já foi emitido, não emite nada
