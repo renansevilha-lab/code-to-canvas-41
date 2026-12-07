@@ -15,7 +15,15 @@ import {
 import { Apontamentos } from "./Apontamentos";
 import { BotaoR, FotoR, ParKV, Pilulas, Progresso, SeloR, Trilha, cartaoR, kicker, mini, tnum } from "./pecas";
 import { imprimirOrdemCompra } from "./ordemCompraPdf";
+import { folhaConferenciaHtml } from "./folhaConferenciaHtml";
+import { escreverEImprimir } from "@/components/producao/folhaControle";
 import { toast } from "sonner";
+
+const dataBR = (iso: string | null | undefined) => {
+  if (!iso) return null;
+  const [a, m, d] = iso.slice(0, 10).split("-");
+  return a && m && d ? `${d}/${m}/${a}` : null;
+};
 
 export interface ItemTela {
   id: string;
@@ -121,6 +129,32 @@ export function OrdemNova(p: OrdemNovaProps) {
     bipeRef.current?.focus();
   }
 
+  // Folha de conferência em papel (07/dez/2026): abre numa aba e manda imprimir — tudo já está na tela.
+  function imprimirFolha() {
+    const w = window.open("", "_blank");
+    if (!w) { toast.error("O navegador bloqueou a nova aba", { description: "Libere pop-ups para este site e tente de novo." }); return; }
+    const html = folhaConferenciaHtml({
+      ordem: rotuloOrdem(ordem),
+      fornecedor: fornecedorDe(ordem),
+      pedidoEm: dataBR(ordem.data_pedido),
+      previsao: dataBR(ordem.data_prevista),
+      nota: ordem.nf_numero ? (ordem.nf_numero.length > 12 ? ordem.nf_numero.slice(25, 34).replace(/^0+/, "") || ordem.nf_numero : ordem.nf_numero) : null,
+      impressoEm: new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+      itens: [...itens]
+        .sort((a, b) => (a.descricao ?? a.sku ?? "").localeCompare(b.descricao ?? b.sku ?? "", "pt-BR"))
+        .map((i) => {
+          const e = embDe(i);
+          return {
+            sku: i.sku, produto: i.descricao ?? i.sku ?? "Produto", gtin: i.gtin, foto: i.sku ? p.fotos[i.sku] ?? null : null,
+            pedido: num(i.quantidade), nota: i.qtd_nf != null ? num(i.qtd_nf) : null,
+            emb: e ? { tipo: e.tipo === "fardo" ? "fardo" as const : "caixa" as const, un: e.un } : null,
+            soNaNota: i.so_na_nf,
+          };
+        }),
+    });
+    escreverEImprimir(w, html);
+  }
+
   // ---- histórico do fornecedor (ordens já recebidas dele no quadro) ----
   const hist = useMemo(() => {
     const chave = (o: OrdemQuadro) => (o.fornecedor_id ? `id:${o.fornecedor_id}` : `n:${fornecedorDe(o).toUpperCase().slice(0, 12)}`);
@@ -187,6 +221,7 @@ export function OrdemNova(p: OrdemNovaProps) {
               </button>
             </DropdownMenuTrigger>
             <MenuItens itens={[
+              { t: "Folha de conferência", sub: "Para imprimir e anotar a contagem da carga à mão", onClick: imprimirFolha },
               { t: "Imprimir PDF", sub: "Ordem no modelo Bumi, para o fornecedor",
                 onClick: () => void imprimirOrdemCompra(ordem.tiny_id).catch((e) => toast.error("Não deu para gerar o PDF", { description: (e as Error).message })) },
               { t: "Arquivar", sub: "Tira do quadro; nada muda no Tiny", onClick: p.onArquivar },
@@ -217,6 +252,9 @@ export function OrdemNova(p: OrdemNovaProps) {
                   style={{ border: "1px solid var(--pm-bc)", borderRadius: 999, padding: "8px 14px", background: "var(--pm-s)", color: "var(--pm-t)", fontFamily: "inherit", fontSize: 13, width: "100%" }} />
                 {bipeMsg && <span style={{ fontSize: 11.5, color: bipeMsg.ok ? "var(--pm-g)" : "var(--pm-r)", paddingLeft: 14 }}>{bipeMsg.t}</span>}
               </div>
+              {itens.length > 0 && (
+                <BotaoR pequeno onClick={imprimirFolha} title="Folha em papel para o conferente anotar a contagem, avarias e ocorrências">Folha de conferência</BotaoR>
+              )}
             </div>
 
             {itens.length === 0 && (
