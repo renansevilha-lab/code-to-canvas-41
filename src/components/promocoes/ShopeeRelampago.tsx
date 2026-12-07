@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
+import { extrairPeso } from "@/lib/prazo";
 import { AvisoCustoTiny, chamarFlashsale, num, tetoRelampago, useCustoTinyAutomatico, useTarifaShopee, type McBase } from "./comum";
 import { AdicionarProduto } from "./Relampago";
 import { contaShopee, precoParaShopee, type CabBase } from "./ShopeeMinha";
@@ -135,6 +136,46 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
   const bases = baseQ.data ?? new Map<string, McBase>();
   const custoTiny = useCustoTinyAutomatico(skus, baseQ.data, ["promo-shopee", "mc", shopId, skus]);
 
+  // nome da variação e preço de hoje: a programação guarda só o índice da opção ("0", "0-1"),
+  // então o rótulo sai do cadastro (kit = quantidade × peso do produto base)
+  const infoQ = useQuery({
+    queryKey: ["flashsale", "info-variacoes", shopId, skus, prog.length], enabled: prog.length > 0, staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const lista = [...new Set(prog.map((p) => p.sku).filter(Boolean) as string[])];
+      const modelos = [...new Set(prog.map((p) => Number(p.model_id)).filter((m) => m > 0))];
+      const [{ data: pr }, { data: kt }, { data: vr }] = await Promise.all([
+        supabaseExternal.from("produtos").select("sku, nome").in("sku", lista),
+        supabaseExternal.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_kit", lista),
+        modelos.length ? supabaseExternal.from("shopee_anuncios_variacao").select("model_id, preco").eq("shop_id", shopId).in("model_id", modelos) : Promise.resolve({ data: [] as any[] }),
+      ]);
+      const comps = [...new Set(((kt ?? []) as any[]).map((k) => String(k.sku_componente)))];
+      const { data: pc } = comps.length ? await supabaseExternal.from("produtos").select("sku, nome").in("sku", comps) : { data: [] as any[] };
+      const nome = new Map<string, string>();
+      for (const x of [...((pr ?? []) as any[]), ...((pc ?? []) as any[])]) nome.set(String(x.sku), String(x.nome ?? ""));
+      const kits = new Map<string, Array<{ comp: string; qtd: number }>>();
+      for (const k of (kt ?? []) as any[]) { const a = kits.get(String(k.sku_kit)) ?? []; a.push({ comp: String(k.sku_componente), qtd: Number(k.quantidade) || 1 }); kits.set(String(k.sku_kit), a); }
+      const precoHoje = new Map<number, number>();
+      for (const v of (vr ?? []) as any[]) if (num(v.preco) > 0) precoHoje.set(Number(v.model_id), num(v.preco));
+      return { nome, kits, precoHoje };
+    },
+  });
+  const rotuloVariacao = (p: ProgItem): string | null => {
+    if (!Number(p.model_id)) return null;
+    if (p.model_nome && !/^[\d-]+$/.test(p.model_nome.trim())) return p.model_nome;
+    const info = infoQ.data; if (!info || !p.sku) return null;
+    const kit = info.kits.get(p.sku);
+    const base = kit && kit.length === 1 ? kit[0] : null;
+    if (kit && kit.length > 1) return info.nome.get(p.sku)?.slice(0, 48) ?? null;
+    const qtd = base ? base.qtd : 1;
+    const peso = extrairPeso(info.nome.get(base ? base.comp : p.sku));
+    const un = `${qtd} un`;
+    if (!peso) return base ? un : (info.nome.get(p.sku)?.slice(0, 48) ?? null);
+    const v = Number(String(peso.valor).replace(",", "."));
+    if (!Number.isFinite(v)) return un;
+    const total = Math.round(v * qtd * 100) / 100;
+    return `${String(total).replace(".", ",")} ${peso.unidade} · ${un}`;
+  };
+
   // última rodada (motivos por SKU)
   const ultima = hist[0];
   const motivoDe = useMemo(() => {
@@ -144,9 +185,20 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
   }, [ultima]);
 
   // ---------------------------------------------------------------- linhas
-  const tetoDe = (p: ProgItem) => {
+  // A Shopee não informa o piso. Quando ela recusa por "menor preço dos últimos 7 dias", o preço
+  // tem de ficar ABAIXO do que o anúncio pratica hoje fora da relâmpago: 1% abaixo do menor entre
+  // o preço de hoje e o menor preço vendido em 7 dias (estimativa; a próxima rodada confirma).
+  const tetoDe = (p: ProgItem): { teto: number; motivo: string; recusa?: boolean } | null => {
     const base = p.sku ? bases.get(p.sku) : undefined;
-    return tetoRelampago(num(p.preco_original), base?.menor_preco_7d != null ? num(base.menor_preco_7d) : null);
+    const menor7 = base?.menor_preco_7d != null ? num(base.menor_preco_7d) : null;
+    const t = tetoRelampago(num(p.preco_original), menor7);
+    const ult = p.sku ? motivoDe.get(p.sku) : undefined;
+    if (!ult || !/menor pre[cç]o/i.test(ult)) return t;
+    const hoje = infoQ.data?.precoHoje.get(Number(p.model_id));
+    const ref = Math.min(...[menor7, hoje, t?.teto].filter((x): x is number => x != null && x > 0));
+    if (!Number.isFinite(ref)) return t;
+    const piso = Math.floor(ref * 0.99 * 100) / 100;
+    return { teto: piso, recusa: true, motivo: `A Shopee recusou na última rodada: o preço da relâmpago precisa ficar abaixo do que o anúncio já pratica (${ref.toFixed(2).replace(".", ",")}). Estimativa: 1% abaixo. A Shopee não informa o valor exato.` };
   };
   async function salvarCampo(p: ProgItem, patch: Record<string, unknown>, rotulo: string) {
     const { error } = await supabaseExternal.from("flashsale_programacao").update({ ...patch, atualizado_em: new Date().toISOString() }).eq("id", p.id);
@@ -162,10 +214,12 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
     let estado: EstadoLinha = p.ativo ? "programado" : "pausado";
     let motivo: string | null = null;
     if (r) { estado = r.tipo; motivo = r.tipo === "aplicado" ? null : r.motivo; }
-    else if (p.ativo && t && num(p.preco_promo) > t.teto + 0.001) { estado = "aguardando"; motivo = "acima do teto: a Shopee deve recusar"; }
+    else if (p.ativo && t?.recusa && num(p.preco_promo) > t.teto + 0.001) { estado = "recusado"; motivo = `recusado na última rodada: baixe para ${BRL(t.teto)} ou menos`; }
+    else if (p.ativo && t?.recusa) { estado = "programado"; motivo = "preço já abaixado: entra na próxima rodada"; }
+    else if (p.ativo && t && num(p.preco_promo) > t.teto + 0.001) { estado = "aguardando"; motivo = "acima do preço máximo: a Shopee deve recusar"; }
     else if (p.ativo && ult) { estado = /coube/i.test(ult) ? "aguardando" : "recusado"; motivo = `última rodada: ${ult}`; }
     return {
-      key: k, grupo: `${p.item_id}`, nome: p.item_nome ?? "—", sub: p.model_nome && !/^[d-]+$/.test(p.model_nome) ? p.model_nome : null, foto: p.imagem, sku: p.sku, code: `ID ${p.item_id}`,
+      key: k, grupo: `${p.item_id}`, nome: p.item_nome ?? "—", sub: rotuloVariacao(p), foto: p.imagem, sku: p.sku, code: `ID ${p.item_id}`,
       cheio: num(p.preco_original), promo: num(p.preco_promo), estado, motivo, apagada: !p.ativo,
       v30: base ? num(base.vendas_30d) : null, estoque: null,
       conta: (preco) => contaShopee(base, preco, tarifa), cmv: base?.cmv ?? null, semCusto: !!base && base.cmv == null,
@@ -181,7 +235,7 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
   const linhasProg = useMemo(() => prog.map(linhaProg)
     .sort((a, b) => (Number(b.estado !== "pausado") - Number(a.estado !== "pausado")) || ((b.v30 ?? 0) - (a.v30 ?? 0)) || a.nome.localeCompare(b.nome)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prog, bases, tarifa, res, motivoDe]);
+    [prog, bases, tarifa, res, motivoDe, infoQ.data]);
   const progDe = new Map(prog.map((p) => [`${ID_PROG}|${p.id}`, p]));
 
   const linhasSale: LinhaPromo[] = useMemo(() => {
@@ -212,7 +266,7 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
     const m = lp.conta(lp.promo);
     if (f === "neg") return !!m && m.pct < 0;
     if (f === "lt10") return !!m && m.pct >= 0 && m.pct < 0.1;
-    if (f === "teto") return /teto/.test(lp.motivo ?? "");
+    if (f === "teto") return /teto|preço máximo/.test(lp.motivo ?? "");
     if (f === "rec") return lp.estado === "recusado" || (lp.estado === "aguardando" && /última rodada/.test(lp.motivo ?? ""));
     if (f === "semc") return lp.semCusto;
     return true;
@@ -435,7 +489,7 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
         </div>
         <TabelaPromo cabecalho={cabecalho} linhas={linhasTabela} editavel={ehProg}
           drafts={drafts} setDraft={setDraft} sel={sel} setSel={setSel} busca={busca} setBusca={setBusca} faixa={faixa} setFaixa={setFaixa}
-          precoLabel="Atual → relâmpago" extraLabel={ehProg ? "Teto relâmpago" : "Estoque"}
+          precoLabel="Atual → relâmpago" extraLabel={ehProg ? "Preço máximo aceito" : "Estoque"}
           extra={(lp, preco) => {
             if (!ehProg) return <span className="pm-mono" style={{ fontSize: 12, color: "var(--pm-t2)" }}>{lp.estoque != null ? INT(lp.estoque) : "—"}</span>;
             const p = progDe.get(lp.key); const t = p ? tetoDe(p) : null;
@@ -444,7 +498,12 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
             return (
               <>
                 <span className="pm-mono" title={t.motivo} style={{ fontSize: 12, color: acima ? "var(--pm-r)" : "var(--pm-t2)" }}>{BRL(t.teto)}</span>
-                {acima && <span style={{ fontSize: 10.5, color: "var(--pm-r)" }}>acima do teto</span>}
+                {acima && (
+                  <button type="button" title={`Preencher o preço com ${BRL(t.teto)}`} onClick={() => setDraft(lp.key, IN(t.teto))}
+                    style={{ fontSize: 10.5, fontWeight: 600, color: "var(--pm-r)", background: "transparent", border: 0, padding: 0, cursor: "pointer", textDecoration: "underline" }}>
+                    {t.recusa ? "baixar para este" : "acima do máximo · usar"}
+                  </button>
+                )}
               </>
             );
           }}
@@ -478,7 +537,7 @@ export function ShopeeRelampago({ shopId, cab }: { shopId: number; cab: CabBase 
             onTirar: () => void remover(selTabela),
           }}
           rodape={ehProg
-            ? "Teto = maior preço que a Shopee deve aceitar: 1% abaixo do preço atual e no máximo o menor preço vendido em 7 dias. A Shopee aceita até 20 anúncios e 50 variações por relâmpago (entram os que mais vendem). Salvar muda só a programação; a Shopee recebe às 18:07 (robô ligado) ou pelo “Programar amanhã agora”. MC = preço − comissão − imposto − CMV; passe o mouse na MC para ver a conta."
+            ? "Preço máximo aceito = estimativa do maior preço que a Shopee aceita na relâmpago: 1% abaixo do preço atual e no máximo o menor preço vendido em 7 dias; em quem foi recusado, 1% abaixo do preço que o anúncio pratica hoje (a Shopee não informa o valor exato). A Shopee aceita até 20 anúncios e 50 variações por relâmpago (entram os que mais vendem). Salvar muda só a programação; a Shopee recebe às 18:07 (robô ligado) ou pelo “Programar amanhã agora”. MC = preço − comissão − imposto − CMV; passe o mouse na MC para ver a conta."
             : "Itens desta relâmpago como estão na Shopee (só leitura). Variação fora = a Shopee lista o anúncio inteiro, mas só as marcadas entram na promoção."} />
       </div>
 
