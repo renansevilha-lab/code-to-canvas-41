@@ -1,5 +1,7 @@
 // ============================================================================
-// Edge Function: nf-devolucao v3.27 (MULTI-CONTA: ottz | svl)
+// Edge Function: nf-devolucao v3.28 (MULTI-CONTA: ottz | svl)
+// v3.28 (07/dez/2026, decisao do dono): na Ottz, reembolso parcial cujo item nao bate com a NF de venda deixa de
+//   ir para `revisar_itens` e gera a devolucao da NOTA INTEIRA (o guard diz "nota inteira"). SVL nao muda.
 // v3.27 (26/nov/2026, pedido do dono): conta OTTZ volta a ser automatizada, so vendas do LUCRO REAL da ACZ.
 //   - natureza padrao da Ottz = "Devolução de Venda de Mercadoria - Lucro Real" (param `natureza` ainda troca).
 //     Com ela o Tiny cria a nota no regime 3 com ICMS destacado (a natureza antiga saia regime 1 e a SEFAZ
@@ -960,6 +962,14 @@ serve(async (req: Request) => {
     let itensParcial = false;
     if (devolverItens && devolverItens.length > 0) {
       const rc = recortarItens(fonteItens, devolverItens);
+      if (rc.faltando.length > 0 && conta === "ottz") {
+        // v3.28 (07/dez/2026, decisao do dono): reembolso parcial cujo item nao casa com a NF de venda (a Shopee
+        // informa o SKU do anuncio e a nota traz outro) = devolucao da NOTA INTEIRA, em vez de parar para revisao.
+        guard = `${guard} · nota inteira (item reembolsado nao bate com a NF: ${rc.faltando.join(", ")})`;
+        rc.faltando = [];
+        rc.itens = fonteItens;
+        rc.parcial = false;
+      }
       if (rc.faltando.length > 0) {
         return json({ modulo: "criar", conta, ok: false, codigo: "revisar_itens", chave_referenciada: chave, guard, bridge,
           erro: `Itens reembolsados que nao batem com a NF de venda ${venda.numero}: ${rc.faltando.join(", ")}. Criar a devolucao na mao.`,
