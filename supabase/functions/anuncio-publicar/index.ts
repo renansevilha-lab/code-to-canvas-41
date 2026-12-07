@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: anuncio-publicar v15 (28/out/2026) — IA · Anúncios, Fase 3
+// Edge Function: anuncio-publicar v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
 // ----------------------------------------------------------------------------
 // Envia o anúncio montado na gestão DIRETO para o marketplace (pedido do dono).
 // SHOPEE e MERCADO LIVRE (ver docs/ia-fase3-publicacao-direta.md).
@@ -1223,6 +1223,21 @@ function problemasAmz(body: any): { erros: string[]; avisos: string[] } {
   for (const e of ((body?.errors ?? []) as any[])) erros.push(`${e?.code ?? ""}: ${String(e?.message ?? "").slice(0, 240)}`);
   return { erros, avisos };
 }
+/** v20 (06/dez/2026): o 18076 ("outras limitações de listagem") vem em praticamente todos os nossos anúncios, inclusive
+ *  nos que vendem, e sozinho reprova qualquer VALIDATION_PREVIEW (até reenviar o mesmo título). Quando ele é o ÚNICO erro,
+ *  vira aviso e o envio segue; qualquer outro erro continua bloqueando. O envio real ainda exige ACCEPTED da Amazon. */
+const AMZ_ERRO_SO_AVISO = new Set(["18076"]);
+function validacaoAmz(body: any, traduz: (e: string) => string = (e) => e): { pendencias: string[]; avisos: string[]; soAviso: boolean } {
+  const pv = problemasAmz(body);
+  const errosIssue = ((body?.issues ?? []) as any[]).filter((i) => String(i?.severity) === "ERROR");
+  const soAviso = errosIssue.length > 0 && !((body?.errors ?? []) as any[]).length
+    && errosIssue.every((i) => AMZ_ERRO_SO_AVISO.has(String(i?.code ?? "")));
+  const avisos = pv.avisos.map((e) => `Amazon: ${e}`);
+  if (soAviso) {
+    return { pendencias: [], soAviso, avisos: [...pv.erros.map((e) => `Amazon: ${traduz(e)} (aparece em quase todos os nossos anúncios, inclusive nos que vendem; não bloqueia o envio)`), ...avisos] };
+  }
+  return { pendencias: pv.erros.map((e) => `Amazon: ${traduz(e)}`), avisos, soAviso };
+}
 /** Anúncios da conta que são este produto. O SKU na Amazon pode ser o nosso, FBA-<sku>, o do de-para ou o que o FBA conhece. */
 async function existentesAmz(c: ContaAmz, sku: string): Promise<Existente[]> {
   const [map, fulf] = await Promise.all([
@@ -1327,9 +1342,10 @@ async function montarAtualizarAmz(d: Dados, op: Opcoes, c: ContaAmz, alvo: Exist
   if (!pendencias.length) {
     const v = await amzItem(c, alvo.item_id, "PATCH", { mode: "VALIDATION_PREVIEW" }, { productType: sm.productType, patches: patches(await assinar(900)) });
     const pv = problemasAmz(v.body);
-    pendencias.push(...pv.erros.map((e) => `Amazon: ${e}`));
-    avisos.push(...pv.avisos.map((e) => `Amazon: ${e}`));
-    if (!pv.erros.length && String(v.body?.status ?? "") !== "VALID") pendencias.push(`Amazon: a validação respondeu ${v.body?.status ?? v.status}`);
+    const val = validacaoAmz(v.body);
+    pendencias.push(...val.pendencias);
+    avisos.push(...val.avisos);
+    if (!val.soAviso && !pv.erros.length && String(v.body?.status ?? "") !== "VALID") pendencias.push(`Amazon: a validação respondeu ${v.body?.status ?? v.status}`);
   }
   const antes = {
     titulo: String(at.item_name?.[0]?.value ?? sm.itemName ?? ""),
@@ -1765,9 +1781,10 @@ async function montarCriarAmz(d: Dados, op: Opcoes, c: ContaAmz, existentes: Exi
       // attributeNames às vezes traz o próprio SKU (erro do anúncio inteiro): só campo do tipo de produto vira formulário
       for (const k of ((i?.attributeNames ?? []) as string[])) if (!AUTO_AMZ.has(k) && esq && k in props) errosCampo.add(k);
     }
-    pendencias.push(...pv.erros.map((e) => `Amazon: ${traduzAmz(e)}`));
-    avisos.push(...pv.avisos.map((e) => `Amazon: ${e}`));
-    if (!pv.erros.length && String(v.body?.status ?? "") !== "VALID") pendencias.push(`Amazon: a validação respondeu ${v.body?.status ?? v.status}`);
+    const val = validacaoAmz(v.body, traduzAmz);
+    pendencias.push(...val.pendencias);
+    avisos.push(...val.avisos);
+    if (!val.soAviso && !pv.erros.length && String(v.body?.status ?? "") !== "VALID") pendencias.push(`Amazon: a validação respondeu ${v.body?.status ?? v.status}`);
   }
   for (const k of errosCampo) noForm.add(k);
 
