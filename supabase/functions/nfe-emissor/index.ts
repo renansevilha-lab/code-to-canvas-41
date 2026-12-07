@@ -912,8 +912,10 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   if (eFeitas) throw new Error("não li as notas já emitidas: " + eFeitas.message); // sem saber o que já foi emitido, não emite nada
   const bloqueio = new Map(((feitas ?? []) as any[]).map((f) => [String(f.pedido_ref), f]));
   // quem já foi conferido ao vivo e pulado (nota já na Shopee, faturado no Tiny…): não confere de novo por 6 h
-  const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
-  const pulou = new Set(((pulados ?? []) as any[]).map((x) => String(x.etapa)));
+  const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa, status_http").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
+  // 202 = só faltava o pedido no Tiny: não trava a nova conferência (o pedido pode chegar a qualquer momento), só evita repetir o aviso
+  const pulou = new Set(((pulados ?? []) as any[]).filter((x) => Number(x.status_http) !== 202).map((x) => String(x.etapa)));
+  const semTinyAvisado = new Set(((pulados ?? []) as any[]).filter((x) => Number(x.status_http) === 202).map((x) => String(x.etapa)));
   const cands = lista.filter((p) => !pulou.has(String(p.id)))
     .filter((p) => { const f = bloqueio.get(String(p.id)); return !f || (f.estado === "rejeitada" && Number(f.tentativas ?? 0) < 3); }).slice(0, 50);
   const idsC = cands.map((p) => String(p.id));
@@ -942,7 +944,13 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       // dados do pedido: por enquanto do Tiny da Ottz (nome, endereço, itens)
       const t = tinyDe.get(pedido);
       if (!t?.tiny_pedido_id) {
-        if (Date.parse(cand.data_pedido) < Date.now() - 2 * 3600_000) { await pular("pago há mais de 2 h e ainda sem pedido no Tiny (de onde vêm nome e endereço)"); problemas.push(`${pedido}: pago há mais de 2 h e sem pedido no Tiny — não dá para montar a nota`); }
+        if (Date.parse(cand.data_pedido) < Date.now() - 2 * 3600_000) {
+          res.push({ pedido, resultado: "pulado", detalhe: "pago há mais de 2 h e ainda sem pedido no Tiny" });
+          if (!semTinyAvisado.has(pedido)) {
+            if (executar) await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 202, resultado: { motivo: "pago há mais de 2 h e ainda sem pedido no Tiny (de onde vêm nome e endereço)" } });
+            problemas.push(`${pedido}: pago há mais de 2 h e sem pedido no Tiny — não dá para montar a nota`);
+          }
+        }
         else res.push({ pedido, resultado: "aguardando_dados" });
         continue;
       }
