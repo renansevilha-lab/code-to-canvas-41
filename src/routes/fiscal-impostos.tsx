@@ -9,6 +9,7 @@ import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { diaBR, fmtCnpj } from "@/lib/fiscal";
+import { CreditosImpostos, totalRecolher, useCreditos } from "@/components/fiscal/CreditosImpostos";
 
 export const Route = createFileRoute("/fiscal-impostos")({ component: FiscalImpostos });
 
@@ -62,16 +63,27 @@ function FiscalImpostos() {
       </div>
       {q.isLoading && <div className="gz-nota">Calculando…</div>}
       {q.error && <div className="gz-nota" style={{ color: "#DC2626" }}>Não foi possível calcular: {String((q.error as Error).message)}</div>}
-      {r?.empresas.map((e) => {
+      {r?.empresas.map((e) => <SecaoEmpresa key={e.apelido} e={e} r={r} fator={fator} />)}
+    </div>
+  );
+}
+
+function SecaoEmpresa({ e, r, fator }: { e: Empresa; r: Resp; fator: number | null }) {
+        const simples = e.crt === 1;
+        // conta nova (créditos + saldo de um mês para o outro); sem a função no banco, fica a conta antiga
+        const cq = useCreditos(e.apelido, !simples);
+        const cred = cq.data && cq.data.meses.length ? cq.data : null;
+        const desdeCred = cred ? cred.meses.map((x) => x.mes).sort()[0] : null;
         const meses = [...e.meses].sort((a, b) => b.mes.localeCompare(a.mes));
-        const atual = meses[0]; const simples = e.crt === 1;
+        const atual = meses[0];
         if (!atual) return null;
         const proj = (v: number) => (fator ? v * fator : null);
         const ap = apuracaoReal(atual);
         const receita = atual.faturamento - atual.devolucoes;
-        const impostoMes = simples ? atual.simples_das : ap.total;
+        const credAtual = cred?.meses.find((x) => x.mes === atual.mes) ?? null;
+        const impostoMes = simples ? atual.simples_das : credAtual ? totalRecolher(credAtual) : ap.total;
         return (
-          <section key={e.apelido} className="gz-secao">
+          <section className="gz-secao">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h2 className="gz-h2">{e.nome}</h2>
               <span className="gz-status"><i style={{ background: simples ? "#0EA5E9" : "var(--pm-a)" }} />{e.regime}</span>
@@ -97,7 +109,7 @@ function FiscalImpostos() {
               <div className="gz-kpi">
                 <span className="gz-nota">{simples ? "DAS projetado do mês" : "Impostos projetados do mês"} <b>est.</b></span>
                 <b style={{ fontSize: 20 }}>{fator ? brl(proj(impostoMes)!) : "—"}</b>
-                <span className="gz-nota">{simples ? `alíquota efetiva ${atual.simples_aliquota_efetiva.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%` : "ICMS + diferencial + PIS/COFINS, com os créditos"}</span>
+                <span className="gz-nota">{simples ? `alíquota efetiva ${atual.simples_aliquota_efetiva.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%` : cred ? "ICMS + diferencial + PIS/COFINS, com os créditos e o saldo do mês anterior" : "ICMS + diferencial + PIS/COFINS, com os créditos"}</span>
               </div>
             </div>
 
@@ -128,8 +140,9 @@ function FiscalImpostos() {
               </>
             ) : (
               <>
+                {cred && <CreditosImpostos empresa={e.apelido} dados={cred} />}
                 <span className="gz-nota">
-                  Lucro Real. Débitos = destacado nas notas de venda. Créditos = ICMS e PIS/COFINS das devoluções, ICMS destacado nas notas de compra e PIS/COFINS de 9,25% sobre as compras sem o ICMS (<b>est.</b>).
+                  {cred && desdeCred ? `Meses anteriores a ${rotuloMes(desdeCred)}, pela conta antiga (sem saldo de um mês para o outro). ` : ""}Lucro Real. Débitos = destacado nas notas de venda. Créditos = ICMS e PIS/COFINS das devoluções, ICMS destacado nas notas de compra e PIS/COFINS de 9,25% sobre as compras sem o ICMS (<b>est.</b>).
                   Diferencial de alíquota e fundo de pobreza são por operação, sem crédito. Saldo credor de um mês não é levado para o seguinte nesta conta.
                   {e.notas_desde && ` Notas a partir de ${diaBR(e.notas_desde)}.`}
                 </span>
@@ -144,7 +157,7 @@ function FiscalImpostos() {
                       </tr>
                     </thead>
                     <tbody>
-                      {meses.filter((m) => m.faturamento > 0).map((m) => {
+                      {meses.filter((m) => m.faturamento > 0 && (!desdeCred || m.mes < desdeCred)).map((m) => {
                         const a = apuracaoReal(m);
                         // mês sem nenhum imposto destacado nas vendas = a empresa ainda estava no Simples
                         if (a.debitos === 0) return <tr key={m.mes}><td style={{ fontWeight: 600 }}>{rotuloMes(m.mes)}</td><td className="r">{brl(m.faturamento)}</td><td className="r">{brl(m.devolucoes)}</td><td className="r">{brl(m.compras)}</td><td colSpan={9} className="gz-nota">sem imposto destacado nas notas (empresa no Simples na época)</td></tr>;
@@ -169,7 +182,4 @@ function FiscalImpostos() {
             )}
           </section>
         );
-      })}
-    </div>
-  );
 }
