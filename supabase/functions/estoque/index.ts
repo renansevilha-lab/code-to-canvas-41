@@ -1,5 +1,9 @@
 // ============================================================================
-// Edge Function: estoque v5 (02/dez/2026, pedido do dono)
+// Edge Function: estoque v6 (08/dez/2026, pedido do dono)
+// v6: ENVIO DO ESTOQUE DO SISTEMA À SHOPEE. ?modulo=enviar-shopee[&confirmar=1][&reserva=10] — para os produtos de
+//   estoque_sistema_sku (e os kits de um componente só deles): disponível = piso((saldo − reserva) ÷ unidades do kit),
+//   lido contra cada anúncio AO VIVO nas duas lojas; só manda o que difere (product/update_stock). Sem confirmar =
+//   simulação. Registro em debug_fulfillment (modulo "estoque-envio-shopee"). Aceita a chave publicável (regra fixa).
 // v5: ENTRADA DE ESTOQUE DA DEVOLUÇÃO (decisões do dono: na conferência do pacote, só venda com nota do sistema).
 //   devolucao-entrada {devolucao_id, confirmar} (login): para a devolução conferida em Devoluções › Recebidas, os itens
 //   marcados OK voltam ao depósito Geral do Tiny (entrada tipo E) — só se a venda tem nota do sistema E a saída dela já
@@ -212,6 +216,120 @@ async function avisar(titulo: string, linhas: string[], nivel: "ok" | "aviso") {
   } catch { /* melhor-esforço */ }
 }
 
+// ---------------------------------------------------------------- v6: envio do estoque do sistema à Shopee
+const SHOPEE_HOST = "https://partner.shopeemobile.com";
+const RESERVA_PADRAO = 10; // unidades do produto base que nunca são anunciadas (decisão do dono, 08/dez/2026)
+async function hmacHex(key: string, msg: string): Promise<string> {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, enc.encode(msg));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+interface CtxS { shopId: number; partnerId: number; partnerKey: string; token: string }
+async function ctxShopee(shopId: number): Promise<CtxS> {
+  const { data, error } = await db.from("oauth_tokens_shopee").select("shop_id, partner_id, access_token, expires_at").eq("shop_id", shopId).single();
+  if (error || !data) throw new Error(`token da Shopee não encontrado para a loja ${shopId}`);
+  if (new Date(data.expires_at as string) < new Date()) throw new Error(`token da Shopee da loja ${shopId} vencido`);
+  const id = String(data.partner_id);
+  const partnerKey = id === "2034179" ? (Deno.env.get("SHOPEE_PARTNER_KEY") || "").trim() : id === "2037384" ? (Deno.env.get("SHOPEE_PARTNER_KEY_SVL") || "").trim() : "";
+  if (!partnerKey) throw new Error(`sem credencial para partner_id ${id}`);
+  return { shopId: Number(data.shop_id), partnerId: Number(id), partnerKey, token: data.access_token as string };
+}
+async function shopee(c: CtxS, metodo: "GET" | "POST", path: string, dados: Record<string, unknown>) {
+  const ts = Math.floor(Date.now() / 1000);
+  const url = new URL(`${SHOPEE_HOST}${path}`);
+  url.searchParams.set("partner_id", String(c.partnerId)); url.searchParams.set("timestamp", String(ts));
+  url.searchParams.set("access_token", c.token); url.searchParams.set("shop_id", String(c.shopId));
+  url.searchParams.set("sign", await hmacHex(c.partnerKey, `${c.partnerId}${path}${ts}${c.token}${c.shopId}`));
+  if (metodo === "GET") for (const [k, v] of Object.entries(dados)) url.searchParams.set(k, String(v));
+  const r = await fetch(url.toString(), metodo === "GET" ? undefined : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(dados) });
+  const txt = await r.text();
+  try { return JSON.parse(txt); } catch { return { error: "resposta_nao_json", message: txt.slice(0, 300) }; }
+}
+const somaVendedor = (x: any): number | null => Array.isArray(x?.stock_info_v2?.seller_stock)
+  ? x.stock_info_v2.seller_stock.reduce((t: number, e: any) => t + (Number(e?.stock) || 0), 0) : null;
+
+/** Estoque disponível dos produtos controlados pelo sistema → anúncios da Shopee (as duas lojas).
+ *  disponível do SKU = piso((saldo do produto base − reserva) ÷ unidades do kit). Lê cada anúncio AO VIVO e só manda o
+ *  que está diferente. Sem `enviar` = simulação (nada é mandado). */
+async function enviarShopee(enviar: boolean, reserva: number, inicio: number) {
+  await db.rpc("estoque_sistema_sincronizar").then(() => null, () => null);
+  const { data: saldos, error: e1 } = await db.from("view_estoque_sistema_saldo").select("sku, saldo");
+  if (e1) throw new Error("não consegui ler o saldo do sistema: " + e1.message);
+  const base = new Map<string, number>((saldos ?? []).map((x: any) => [String(x.sku), Number(x.saldo) || 0]));
+  if (!base.size) return { ok: true, enviar, produtos: [], anuncios: [], aviso: "nenhum produto controlado pelo sistema" };
+  const { data: kits, error: e2 } = await db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_componente", [...base.keys()]);
+  if (e2) throw new Error("não consegui ler os kits: " + e2.message);
+  const idsKit = [...new Set((kits ?? []).map((k: any) => String(k.sku_kit)))];
+  // kit só entra se TODOS os componentes dele são um único produto controlado
+  const { data: todos, error: e3 } = idsKit.length ? await db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_kit", idsKit) : { data: [], error: null } as any;
+  if (e3) throw new Error("não consegui ler a composição dos kits: " + e3.message);
+  const comp = new Map<string, { c: string; q: number }[]>();
+  for (const k of (todos ?? []) as any[]) { const l = comp.get(String(k.sku_kit)) ?? []; l.push({ c: String(k.sku_componente), q: Number(k.quantidade) || 0 }); comp.set(String(k.sku_kit), l); }
+  const alvo = new Map<string, { base: string; qtd: number; disponivel: number }>();
+  const disp = (b: string, q: number) => Math.max(0, Math.floor((Math.max(0, base.get(b)! - reserva)) / q));
+  for (const b of base.keys()) alvo.set(b, { base: b, qtd: 1, disponivel: disp(b, 1) });
+  const fora: string[] = [];
+  for (const [kit, l] of comp) {
+    if (l.length === 1 && base.has(l[0].c) && l[0].q >= 1) alvo.set(kit, { base: l[0].c, qtd: l[0].q, disponivel: disp(l[0].c, l[0].q) });
+    else fora.push(kit);
+  }
+  const skus = [...alvo.keys()];
+  // pais das variações (o envio do app registra o anúncio no SKU do pai)
+  const { data: prods } = await db.from("produtos").select("sku, sku_pai").in("sku", skus);
+  const pais = [...new Set(((prods ?? []) as any[]).map((p) => p.sku_pai).filter(Boolean).map(String))];
+  const itens = new Map<string, { shop: number; item: number }>();
+  const marca = (shop: unknown, item: unknown) => { const s = Number(shop), i = Number(item); if (s && i) itens.set(`${s}:${i}`, { shop: s, item: i }); };
+  const [v, a, p] = await Promise.all([
+    db.from("shopee_anuncios_variacao").select("shop_id, item_id").in("sku", skus),
+    db.from("shopee_anuncios").select("shop_id, item_id").in("sku_pai", [...skus, ...pais]),
+    db.from("ia_publicacao").select("shop_id, item_id").eq("canal", "shopee").eq("estado", "publicado").in("sku", [...skus, ...pais]),
+  ]);
+  if (v.error || a.error || p.error) throw new Error("não consegui ler os anúncios: " + (v.error ?? a.error ?? p.error)!.message);
+  for (const x of [...(v.data ?? []), ...(a.data ?? []), ...(p.data ?? [])] as any[]) marca(x.shop_id, x.item_id);
+
+  const linhas: any[] = []; const ctxs = new Map<number, CtxS>(); let parou: string | null = null;
+  for (const { shop, item } of itens.values()) {
+    if (Date.now() - inicio > ORCAMENTO_MS - 8000) { parou = "tempo"; break; }
+    try {
+      if (!ctxs.has(shop)) ctxs.set(shop, await ctxShopee(shop));
+      const c = ctxs.get(shop)!;
+      const bi = await shopee(c, "GET", "/api/v2/product/get_item_base_info", { item_id_list: item });
+      const it = bi?.response?.item_list?.[0];
+      if (bi?.error || !it) { linhas.push({ shop, item, erro: `não li o anúncio (${bi?.error ?? "não encontrado"})` }); continue; }
+      if (!["NORMAL", "UNLIST"].includes(String(it.item_status))) { linhas.push({ shop, item, pulado: `situação ${it.item_status}` }); continue; }
+      const trocas: { model_id: number; sku: string; hoje: number | null; vai: number }[] = [];
+      if (it.has_model) {
+        const ml = await shopee(c, "GET", "/api/v2/product/get_model_list", { item_id: item });
+        if (ml?.error) { linhas.push({ shop, item, erro: `não li as variações (${ml.error})` }); continue; }
+        for (const m of (ml?.response?.model ?? []) as any[]) {
+          const al = alvo.get(String(m.model_sku ?? "").trim()); if (!al) continue;
+          trocas.push({ model_id: Number(m.model_id), sku: String(m.model_sku).trim(), hoje: somaVendedor(m), vai: al.disponivel });
+        }
+      } else {
+        const al = alvo.get(String(it.item_sku ?? "").trim());
+        if (al) trocas.push({ model_id: 0, sku: String(it.item_sku).trim(), hoje: somaVendedor(it), vai: al.disponivel });
+      }
+      const mudar = trocas.filter((t) => t.hoje !== t.vai);
+      const linha: any = { shop, item, nome: String(it.item_name ?? "").slice(0, 80), situacao: it.item_status, variacoes: trocas, mudam: mudar.length };
+      if (enviar && mudar.length) {
+        const corpo = { item_id: item, stock_list: mudar.map((t) => ({ model_id: t.model_id, seller_stock: [{ stock: t.vai }] })) };
+        const r = await shopee(c, "POST", "/api/v2/product/update_stock", corpo);
+        const falhas = (r?.response?.failure_list ?? []) as any[];
+        linha.enviado = !r?.error && !falhas.length;
+        if (r?.error || falhas.length) linha.erro = r?.error ? `${r.error} ${r.message ?? ""}`.trim() : falhas.map((x) => `${x.model_id}: ${x.failed_reason}`).join(" · ");
+        await db.from("debug_fulfillment").insert({ modulo: "estoque-envio-shopee", etapa: `${shop}:${item}`, status_http: linha.enviado ? 200 : 400, resultado: { enviado: corpo, de: mudar, resposta: r } });
+      }
+      linhas.push(linha);
+    } catch (e) { linhas.push({ shop, item, erro: String((e as Error).message ?? e).slice(0, 200) }); }
+  }
+  const erros = linhas.filter((l) => l.erro);
+  if (enviar && erros.length) await avisar("Envio de estoque à Shopee: falhou", erros.slice(0, 10).map((l) => `• anúncio ${l.item} (loja ${l.shop}): ${l.erro}`), "aviso");
+  return { ok: true, enviar, reserva, parou,
+    produtos: skus.map((s) => ({ sku: s, base: alvo.get(s)!.base, unidades_do_kit: alvo.get(s)!.qtd, saldo_base: base.get(alvo.get(s)!.base), disponivel: alvo.get(s)!.disponivel })),
+    kits_fora: fora, anuncios: linhas, mudaram: linhas.reduce((t, l) => t + (l.mudam ?? 0), 0), enviados: linhas.filter((l) => l.enviado).length, erros: erros.length };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const u = new URL(req.url); const inicio = Date.now();
@@ -219,6 +337,11 @@ Deno.serve(async (req) => {
   if (req.method === "POST") { try { corpoReq = (await req.json()) ?? {}; } catch { corpoReq = {}; } }
   const modulo = String(corpoReq.modulo ?? u.searchParams.get("modulo") ?? "previa");
   try {
+    if (modulo === "enviar-shopee") {
+      const reserva = Math.max(0, Number(corpoReq.reserva ?? u.searchParams.get("reserva") ?? RESERVA_PADRAO) || 0);
+      const enviar = String(corpoReq.confirmar ?? u.searchParams.get("confirmar") ?? "") === "1" || corpoReq.confirmar === true;
+      return json(await enviarShopee(enviar, enviar ? RESERVA_PADRAO : reserva, inicio)); // no envio real a reserva é sempre a fixa
+    }
     if (modulo === "saldo") {
       const sku = (u.searchParams.get("sku") ?? "").trim();
       const { data: p } = await db.from("produtos").select("sku, id_tiny, nome").eq("sku", sku).maybeSingle();
