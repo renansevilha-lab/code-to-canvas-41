@@ -592,6 +592,14 @@ Duas decisões do dono no mesmo dia, nesta ordem:
 - Onde aparece: painel **Lotes do dia** da Separação — selo roxo com o nome na
   linha do lote e um resumo "Finalizadas hoje: Fulano N" no cabeçalho.
 
+## 5.0.4 "Shopee Xpress" virou "Shopee Express" (08/dez/2026)
+
+A Shopee trocou o nome do envio em 07/12/2026, entre 15h22 e 15h32: todo pedido novo e todo pedido relido depois disso vem com `pedidos.opcao_envio = 'Shopee Express'`. As views da fila só tratavam como SPX o nome antigo, escrito exatamente; o nome novo caía no "senão" e virava um grupo próprio na Separação ("Shopee Express", depois do ML na ordem, com o mesmo produto partido em duas linhas e duas TAGs). Em 08/12 eram 271 pedidos em 66 linhas fora do SPX.
+- **Feito (OK do dono, migração `separacao_spx_shopee_express`):** `view_separacao_pedidos`, `view_tags_pedidos` e `view_separacao_analise` aceitam os dois nomes como SPX. Total da fila igual antes e depois (371 pedidos); o grupo "Shopee Express" sumiu. Definições de antes em `debug_fulfillment` (modulo `separacao-spx-ddl`); SQL em `docs/separacao-spx-shopee-express.sql`.
+- **Pedidos Integrados:** `modo_envio` mostra o nome cru, então o filtro "Shopee Express" busca os dois nomes (`modosComNomeAntigo`).
+- **Regra: nome de envio de marketplace muda sem aviso.** Comparação exata com o nome (`= 'Shopee Xpress'`) quebra em silêncio; quem depender do nome deve aceitar as duas grafias. Conferir de tempos em tempos: `select opcao_envio, count(*) from pedidos where marketplace = 'shopee' and data_pedido > now() - interval '2 days' group by 1`.
+- 4 TAGs de 08/12 (5 pedidos) ficaram gravadas com `tags_lote.tipo_envio = 'Shopee Express'`; não foram mexidas.
+
 ## 5.1 Etiquetas Shopee — status, cache e confirmação de envio
 
 **Semântica dos status Shopee (validada com dados 22/jul/2026 — é o INVERSO do

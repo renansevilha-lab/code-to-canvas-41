@@ -171,11 +171,18 @@ function lerColunasSalvas(): ColunaId[] {
   }
 }
 
+// A Shopee trocou "Shopee Xpress" por "Shopee Express" em 07/12/2026: e o mesmo envio, e os pedidos
+// de antes ficaram com o nome antigo. Quem filtra por um leva o outro junto.
+function modosComNomeAntigo(modos: string[]): string[] {
+  const tem = modos.includes("Shopee Express") || modos.includes("Shopee Xpress");
+  return tem ? Array.from(new Set([...modos, "Shopee Express", "Shopee Xpress"])) : modos;
+}
+
 // Modos de envio conhecidos, por marketplace (o filtro também aceita o que
 // vier na URL). Shopee: `shipping_carrier` cru; ML: rótulo de logistica_tipo.
 const MODO_OPTIONS: Array<{ value: string; marketplace: "shopee" | "mercadolivre" }> = [
   { value: "Entrega Rápida", marketplace: "shopee" },
-  { value: "Shopee Xpress", marketplace: "shopee" },
+  { value: "Shopee Express", marketplace: "shopee" },
   { value: "Full", marketplace: "shopee" },
   { value: "Retirada pelo Comprador", marketplace: "shopee" },
   { value: "Turbo", marketplace: "shopee" },
@@ -490,7 +497,7 @@ function PedidosIntegradosPage() {
       if (statuses.length && statuses.length !== DEFAULT_STATUSES.length) {
         q = q.in("status_pedido", statuses);
       }
-      if (modos.length) q = q.in("modo_envio", modos);
+      if (modos.length) q = q.in("modo_envio", modosComNomeAntigo(modos));
       if (cobertura === "completo") q = q.eq("cobertura_cmv", "completo");
       else if (cobertura === "incompletos") q = q.neq("cobertura_cmv", "completo");
       if (searchText) {
@@ -982,6 +989,7 @@ const MODO_ESTILO: Record<string, string> = {
   "Flex": "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
   "Entrega Rápida": "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
   "Shopee Xpress": "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
+  "Shopee Express": "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
   "Agência": "bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30",
   "Coleta": "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30",
   "Retirada pelo Comprador": "bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30",

@@ -15,7 +15,7 @@ export const MONO: CSSProperties = { fontFamily: "'JetBrains Mono', ui-monospace
 
 export const ENVIOS_SEP: Record<string, { nome: string; curto: string; cor: string; prio: string }> = {
   ER: { nome: "Entrega Rápida · ER", curto: "ER", cor: "var(--pm-er)", prio: "prioridade 1 · coleta no mesmo dia" },
-  SPX: { nome: "Shopee Xpress · SPX", curto: "SPX", cor: "var(--pm-spx)", prio: "prioridade 2" },
+  SPX: { nome: "Shopee Express · SPX", curto: "SPX", cor: "var(--pm-spx)", prio: "prioridade 2" },
   ML: { nome: "Mercado Livre · ML", curto: "ML", cor: "var(--pm-ml)", prio: "prioridade 3 · Flex, agência e coleta" },
   TIKTOK: { nome: "TikTok", curto: "TikTok", cor: "var(--pm-tt)", prio: "prioridade 4 · etiqueta pelo TikTok" },
 };
