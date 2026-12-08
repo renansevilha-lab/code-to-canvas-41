@@ -1,0 +1,28 @@
+-- 08/dez/2026 — devolucao_caso: itens com a VARIAÇÃO vendida (pedido do dono).
+-- A devolução da Shopee/ML traz só o SKU do anúncio (pai). O SKU vendido vem de
+-- pedido_itens.sku_filho do mesmo pedido (casado por sku_pai ou sku_filho = item);
+-- o nome da variação = produtos.nome da variação sem o "<nome do pai> - " do começo
+-- (padrão do Tiny: "Kit ... Great Pets - 8 pacotes l Fina" -> "8 pacotes l Fina").
+-- Cada item ganhou 'variacao' e 'sku_vendido'; a foto passa a ser a da variação quando há.
+-- Aplicado trocando o trecho 'itens' de pg_get_functiondef('devolucao_caso') (o resto igual).
+-- Desfazer: trocar de volta o trecho abaixo pelo antigo:
+--   select coalesce(jsonb_agg(jsonb_build_object('sku', i.sku, 'nome', i.nome, 'qtd', i.qtd, 'preco', i.preco, 'foto', vf.foto)), '[]'::jsonb)
+--   from jsonb_to_recordset(coalesce(v_caso->'itens', '[]'::jsonb)) as i(sku text, nome text, qtd numeric, preco numeric)
+--   left join lateral (select foto from view_foto_produto where sku = i.sku limit 1) vf on true
+--
+-- Trecho novo:
+--   select coalesce(jsonb_agg(jsonb_build_object('sku', i.sku, 'nome', i.nome, 'qtd', i.qtd, 'preco', i.preco,
+--          'foto', coalesce(vf2.foto, vf.foto), 'sku_vendido', va.skus, 'variacao', va.nomes)), '[]'::jsonb)
+--   from jsonb_to_recordset(coalesce(v_caso->'itens', '[]'::jsonb)) as i(sku text, nome text, qtd numeric, preco numeric)
+--   left join lateral (
+--     select string_agg(distinct x.sku_filho, ', ') as skus, string_agg(distinct x.var, ' · ') as nomes, min(x.sku_filho) as sku1
+--     from (select pi.sku_filho,
+--             case when pp.nome is not null and left(pf.nome, length(pp.nome) + 3) = pp.nome || ' - '
+--                  then substr(pf.nome, length(pp.nome) + 4) else pf.nome end as var
+--           from pedido_itens pi
+--           left join produtos pf on pf.sku = pi.sku_filho
+--           left join produtos pp on pp.sku = coalesce(pf.sku_pai, pi.sku_pai)
+--           where pi.pedido_id = v_order and pi.sku_filho is not null and pi.sku_filho <> coalesce(pi.sku_pai, '')
+--             and (pi.sku_pai = i.sku or pi.sku_filho = i.sku)) x) va on true
+--   left join lateral (select foto from view_foto_produto where sku = i.sku limit 1) vf on true
+--   left join lateral (select foto from view_foto_produto where sku = va.sku1 limit 1) vf2 on true

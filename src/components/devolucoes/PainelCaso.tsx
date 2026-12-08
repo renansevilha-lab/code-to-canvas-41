@@ -299,12 +299,17 @@ export function PainelCaso({ caso, causas, onFechar, onMudou, embutido }: { caso
           {/* produto */}
           {secao("Produto")}
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {(det?.itens?.length ? det.itens : caso.itens.map((i) => ({ ...i, foto: caso.foto, preco: i.preco ?? null }))).map((i, k) => (
+            {(det?.itens?.length ? det.itens : caso.itens.map((i) => ({ ...i, foto: caso.foto, preco: i.preco ?? null, variacao: null as string | null, sku_vendido: null as string | null }))).map((i, k) => (
               <div key={`${i.sku}-${k}`} style={{ display: "flex", gap: 10, alignItems: "center" }}>
                 <Foto src={i.foto ?? null} alt={i.nome ?? ""} tam={44} />
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{i.nome ?? "—"}</div>
-                  <div style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>SKU {i.sku ?? "—"} · {i.qtd ?? 1} un{i.preco != null ? ` · ${brl(i.preco)}` : ""}</div>
+                  {i.variacao && (
+                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--pm-t)" }}>Variação: {i.variacao}</div>
+                  )}
+                  <div style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>
+                    {i.sku_vendido ? `SKU ${i.sku_vendido} (anúncio ${i.sku ?? "—"})` : `SKU ${i.sku ?? "—"}`} · {i.qtd ?? 1} un{i.preco != null ? ` · ${brl(i.preco)}` : ""}
+                  </div>
                 </div>
               </div>
             ))}

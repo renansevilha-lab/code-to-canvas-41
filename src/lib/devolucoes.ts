@@ -147,7 +147,7 @@ export async function listarCausas(): Promise<Causa[]> {
 
 export interface CasoDetalhe {
   caso: CasoFila & Record<string, unknown>;
-  itens: Array<{ sku: string | null; nome: string | null; qtd: number | null; preco: number | null; foto: string | null }>;
+  itens: Array<{ sku: string | null; nome: string | null; qtd: number | null; preco: number | null; foto: string | null; variacao?: string | null; sku_vendido?: string | null }>;
   pedido: Record<string, unknown> | null;
   tiny: {
     tiny_pedido_id: number | null; numero_pedido: string | null; situacao: string | null; codigo_rastreamento: string | null;
