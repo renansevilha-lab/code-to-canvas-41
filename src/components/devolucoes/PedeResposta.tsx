@@ -13,7 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Foto, MONO, Spinner } from "@/components/separacao/ui/kit";
 import { PainelCaso } from "./PainelCaso";
 import {
-  acaoEsperada, brl, diaHora, lerEnviosPedidos, listarCausas, listarFila, lojaDe, modoEnvioPt, motivoPt, prazoTexto, SOLUCAO_PT,
+  acaoEsperada, brl, diaHora, lerEnviosPedidos, lerVariacoes, listarCausas, listarFila, lojaDe, modoEnvioPt, motivoPt, prazoTexto, SOLUCAO_PT, textoVariacao,
   type CasoFila, type Empresa, type EnvioPedido,
 } from "@/lib/devolucoes";
 
@@ -57,6 +57,7 @@ export function PedeResposta({ empresa }: { empresa: Empresa | "ambas" }) {
   // forma de envio de cada pedido da fila (só os ids da fila)
   const idsFila = useMemo(() => todos.map((c) => c.order_sn ?? "").filter(Boolean).sort(), [todos]);
   const enviosQ = useQuery({ queryKey: ["devolucoes", "envios", idsFila.join(",")], queryFn: () => lerEnviosPedidos(idsFila), enabled: idsFila.length > 0, staleTime: 10 * 60_000 });
+  const variacoesQ = useQuery({ queryKey: ["devolucoes", "variacoes", idsFila.join(",")], queryFn: () => lerVariacoes(idsFila), enabled: idsFila.length > 0, staleTime: 10 * 60_000 });
   const pedem = useMemo(() => todos.filter((c) => c.precisa_acao), [todos]);
   const aguardam = useMemo(() => todos.filter((c) => !c.precisa_acao), [todos]);
 
@@ -166,7 +167,8 @@ export function PedeResposta({ empresa }: { empresa: Empresa | "ambas" }) {
             const on = aberto === k;
             return (
               <div key={k}>
-                <Linha c={c} aberto={on} envio={c.order_sn ? enviosQ.data?.[c.order_sn] ?? null : null} enviosLidos={!!enviosQ.data} onAbrir={() => setAberto(on ? null : k)} />
+                <Linha c={c} aberto={on} envio={c.order_sn ? enviosQ.data?.[c.order_sn] ?? null : null} enviosLidos={!!enviosQ.data}
+                  variacao={c.order_sn ? textoVariacao(variacoesQ.data?.[c.order_sn], c.sku) : null} onAbrir={() => setAberto(on ? null : k)} />
                 {on && (
                   <div style={{ borderTop: "1px solid var(--pm-b)", background: "var(--pm-as)", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
                     <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", maxWidth: 1280, margin: "0 auto", width: "100%" }}>
@@ -187,7 +189,7 @@ export function PedeResposta({ empresa }: { empresa: Empresa | "ambas" }) {
   );
 }
 
-function Linha({ c, aberto, onAbrir, envio, enviosLidos }: { c: CasoFila; aberto: boolean; onAbrir: () => void; envio: EnvioPedido | null; enviosLidos: boolean }) {
+function Linha({ c, aberto, onAbrir, envio, enviosLidos, variacao }: { c: CasoFila; aberto: boolean; onAbrir: () => void; envio: EnvioPedido | null; enviosLidos: boolean; variacao: { nome: string; skus: string } | null }) {
   const modo = enviosLidos ? modoEnvioPt(c.marketplace, envio?.opcao_envio, envio?.logistica_tipo) : null;
   const ae = acaoEsperada(c.acao_esperada);
   const pz = prazoTexto(c.prazo);
@@ -203,12 +205,13 @@ function Linha({ c, aberto, onAbrir, envio, enviosLidos }: { c: CasoFila; aberto
         <Foto src={c.foto} alt={c.nome_produto ?? ""} tam={44} />
         <div style={{ minWidth: 0 }}>
           <span style={{ ...el, fontWeight: 600 }} title={c.nome_produto ?? ""}>{c.nome_produto ?? c.sku ?? "—"}{c.itens.length > 1 ? ` (+${c.itens.length - 1})` : ""}</span>
+          {variacao && <span style={{ ...el, fontSize: 12, fontWeight: 600, color: "var(--pm-a)" }} title={`SKU vendido: ${variacao.skus}`}>Variação: {variacao.nome}</span>}
           <span style={{ ...sub, display: "flex", gap: 6, alignItems: "center", minWidth: 0 }}>
             <img src={LOGO[c.marketplace]} alt={NOME_MKT[c.marketplace]} title={NOME_MKT[c.marketplace]} style={{ width: 16, height: 16, borderRadius: 4, objectFit: "contain", flex: "none" }} />
             <span style={{ whiteSpace: "nowrap" }}>{lojaDe(c)}</span>
             {modo && <span title={modo.dica ?? "Forma de envio do pedido"} style={{ whiteSpace: "nowrap", fontWeight: 600, color: "var(--pm-t)", background: "var(--pm-s2)", borderRadius: 6, padding: "0 6px" }}>{modo.nome}</span>}
             <Copiavel valor={c.order_sn} style={{ fontSize: 11.5 }} />
-            {c.sku && <span style={{ whiteSpace: "nowrap" }}>· SKU <Copiavel valor={c.sku} oQue="SKU" style={{ fontSize: 11.5 }} /></span>}
+            {c.sku && <span style={{ whiteSpace: "nowrap" }}>· SKU <Copiavel valor={variacao?.skus.split(", ")[0] ?? c.sku} oQue="SKU" style={{ fontSize: 11.5 }} /></span>}
           </span>
         </div>
       </div>

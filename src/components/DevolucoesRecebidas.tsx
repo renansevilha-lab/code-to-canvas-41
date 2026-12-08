@@ -17,6 +17,7 @@ import { rotuloCanal } from "@/lib/canais";
 import {
   contarAnexos, descartarPendentes, prepararAnexos, registrarAnexos, subirArquivos, type AnexoPendente,
 } from "@/lib/devolucaoAnexos";
+import { lerVariacoes, textoVariacao } from "@/lib/devolucoes";
 
 // ============================================================================
 // Devoluções recebidas (Fase A) — o pacote físico chega, o operador bipa/digita
@@ -237,6 +238,9 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
   });
   const fotosItens = useFotos(conf.map((c) => c.sku));
   const fotosLista = useFotos(lista.map((r) => r.devolucao_recebida_itens?.[0]?.sku));
+  // variação vendida (08/dez/2026, pedido do dono): nome da variação pelo pedido, na lista e na conferência
+  const idsVar = useMemo(() => [...new Set([...lista.map((r) => r.order_sn ?? ""), pedido?.order_sn ?? ""].filter(Boolean))].sort(), [lista, pedido?.order_sn]);
+  const variacoesQ = useQuery({ queryKey: ["devrec", "variacoes", idsVar.join(",")], queryFn: () => lerVariacoes(idsVar), enabled: idsVar.length > 0, staleTime: 10 * 60_000 });
 
   /** salvos = os arquivos já pertencem a uma devolução gravada: não apagar do armazenamento. */
   function limparAnexos(salvos = false) {
@@ -716,6 +720,7 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
                     <Foto url={c.sku ? fotosItens.data?.[c.sku] : undefined} nome={c.nome} className="w-[76px] h-[76px]" />
                     <div className="flex flex-col gap-0.5 min-w-[160px] flex-[1.4]">
                       <span className="text-[14.5px] font-semibold leading-tight line-clamp-2">{c.nome ?? "—"}</span>
+                      {(() => { const v = pedido?.order_sn ? textoVariacao(variacoesQ.data?.[pedido.order_sn], c.sku) : null; return v ? <span className="text-[13px] font-bold" style={{ color: "#6E56CF" }}>Variação: {v.nome}</span> : null; })()}
                       <span className="text-[11.5px] text-muted-foreground font-mono">SKU {c.sku ?? "—"}</span>
                     </div>
                     <div className="flex flex-col items-center gap-0.5">
@@ -825,6 +830,7 @@ export function DevolucoesRecebidas({ buscaInicial }: { buscaInicial?: { codigo:
                           <div className="flex flex-col leading-tight gap-0.5">
                             <Copiavel valor={r.order_sn} className="text-[12.5px] font-semibold" />
                             <span className="text-[10.5px] text-muted-foreground">Tiny <Copiavel valor={r.tiny_numero} oQue="Número do Tiny" /></span>
+                            {(() => { const v = r.order_sn ? textoVariacao(variacoesQ.data?.[r.order_sn]) : null; return v ? <span className="text-[11px] font-bold" style={{ color: "#6E56CF" }} title={`SKU vendido: ${v.skus}`}>Variação: {v.nome}</span> : null; })()}
                             {r.shopee_status && (
                               <span className="text-[10px] font-semibold" style={{ color: shopeeCor(r.shopee_status) }}>{rotuloMkt(r.marca_canal)}: {r.shopee_status}</span>
                             )}

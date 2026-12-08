@@ -1,0 +1,33 @@
+-- 08/dez/2026 — Devoluções › Resultados: limite de peso, ressarcimento da Shopee e NF de devolução por caso;
+-- variação vendida na lista e em "No galpão". Aplicado em partes pelo MCP (execute_sql); o banco é a fonte.
+-- Resumo do que existe (definições completas: pg_get_functiondef / pg_get_viewdef):
+--
+-- produto_peso_nome(nome)            numeric: maior "N kg|g" do nome.
+-- pedido_peso_envio(pedido)          peso_kg, limite_kg, peso_completo, acima_limite, opcao_envio.
+--                                    peso unitário = greatest(produtos.peso_bruto, peso do nome); kit = soma da composição.
+--                                    limite: Entrega Rápida 10, Turbo 18, Full sem limite, demais 30 (logistics/get_channel_list).
+-- devolucao_nf_base(pedido)          nota de venda (nfe_emissao → devolucao_hist_notas → notas_cancelados → devolucao_auto)
+--                                    e a devolução autorizada que a referencia (fiscal_nfe fin 4 ref_nfe, nfe_emissao devolucao,
+--                                    devolucoes_svl_base 6/7, devolucao_auto emitida) + svl_pendente + estado do motor.
+-- mv_devolucao_caso_extra            1 linha por pedido com devolução/extravio/falha/reclamação (400 dias): devolucao_nf_base + peso.
+--                                    índice único order_sn; refresh concurrently pelo cron devolucao-caso-extra-refresh (24,54).
+--                                    select só service_role (lida pela view, que roda como dono).
+-- index fiscal_nfe_ref_gin           gin(ref_nfe) where fin_nfe = 4.
+-- devolucao_causa                    + 'peso_limite_envio' (grupo 'peso'); check do grupo aceita 'peso'.
+-- view_devolucao_erros               causa: "item faltando" provável + acima_limite → peso_limite_envio (causa_origem 'peso');
+--                                    colunas novas no fim: peso_kg, limite_kg, acima_limite, nf_estado, venda_nf, devolucao_nf,
+--                                    devolucao_em, nf_motor_estado, nf_motor_detalhe. Definição anterior em
+--                                    _bkp_view_devolucao_erros_def_08dez; md5 dos valores igual (_bkp_devolucao_erros_08dez).
+-- devolucao_resultados               + totais.compensado_shopee, casos_compensados, acima_limite, acima_limite_perda,
+--                                    armazem_ressarcido, armazem_lancamentos; + por_nf; compensado em por_mes/por_grupo/por_causa/
+--                                    por_marketplace; "classificados" = só causa_origem resposta|entrada.
+-- devolucao_resultados_casos         + p_nf, p_peso (assinatura nova; a de 8 parâmetros foi removida).
+-- devolucao_variacoes(pedidos[])     pedido (id ou pack_id), sku_pai, sku_filho, variacao, quantidade (até 500 pedidos).
+-- devolucao_caso                     itens com 'variacao', 'sku_vendido' e a foto da variação (docs/devolucao-caso-variacao.sql).
+--
+-- Desfazer:
+--   select cron.unschedule('devolucao-caso-extra-refresh');
+--   execute (select 'create or replace view view_devolucao_erros as ' || def from _bkp_view_devolucao_erros_def_08dez);
+--     (create or replace não remove colunas: antes, drop view view_devolucao_erros cascade e recriar as funções que dependem)
+--   drop materialized view mv_devolucao_caso_extra; drop function devolucao_nf_base(text), pedido_peso_envio(text),
+--   produto_peso_nome(text), devolucao_variacoes(text[]); delete from devolucao_causa where codigo = 'peso_limite_envio';

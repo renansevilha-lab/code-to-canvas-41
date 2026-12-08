@@ -81,7 +81,21 @@ export interface Causa { codigo: string; grupo: string; nome: string; ordem: num
 
 export const GRUPO_CAUSA_PT: Record<string, string> = {
   separacao: "Separação", embalagem: "Embalagem", transportadora: "Transportadora",
-  produto: "Produto", cliente: "Cliente", outro: "Outro",
+  produto: "Produto", cliente: "Cliente", outro: "Outro", peso: "Limite de peso do envio",
+};
+
+/** Situação da NF de devolução do caso (coluna nf_estado da view_devolucao_erros). */
+export const NF_ESTADO_PT: Record<string, { rotulo: string; tom: "g" | "a" | "r" | "n" | "azul"; ajuda: string }> = {
+  emitida:        { rotulo: "NF de devolução emitida", tom: "g", ajuda: "achamos a nota de devolução autorizada que referencia a venda" },
+  pendente:       { rotulo: "Criada, falta autorizar", tom: "a", ajuda: "a devolução foi criada e ainda não foi autorizada na SEFAZ" },
+  na_fila:        { rotulo: "Na fila da devolução automática", tom: "azul", ajuda: "o robô de devolução ainda vai emitir" },
+  falta:          { rotulo: "Falta a NF de devolução", tom: "r", ajuda: "tem nota de venda e reembolso, mas nenhuma devolução foi encontrada" },
+  sem_nota_venda: { rotulo: "Sem nota de venda ligada", tom: "n", ajuda: "nenhuma nota de venda achada para o pedido (pode ter sido cancelado antes de faturar)" },
+  do_marketplace: { rotulo: "Nota do marketplace (Full)", tom: "n", ajuda: "a venda foi faturada pelo emissor do marketplace; a devolução é dele" },
+  fora_regra:     { rotulo: "Fora da regra (Simples)", tom: "n", ajuda: "venda da ACZ antes de 10/08/2026: fica fora, decisão do dono" },
+  aguardando:     { rotulo: "Caso em aberto", tom: "n", ajuda: "ainda não se sabe se haverá reembolso" },
+  nao_precisa:    { rotulo: "Não precisa", tom: "n", ajuda: "sem reembolso (a venda ficou) ou a nota de venda foi cancelada" },
+  sem_dado:       { rotulo: "Ainda não conferido", tom: "n", ajuda: "caso novo: a conferência roda a cada 30 minutos" },
 };
 
 /** O que o marketplace espera de nós (coluna acao_esperada da view). */
@@ -342,18 +356,21 @@ export type JanelaResultados = "mes" | "3m" | "6m" | "12m" | "ano";
 export interface ResultadosTotais {
   casos: number; em_aberto: number; com_perda: number; reembolsado: number; descontado: number; compensado: number;
   perda_liquida: number; cmv_perdido: number; perda_total: number; produto_voltou: number; classificados: number; pedidos: number;
+  compensado_shopee?: number; casos_compensados?: number; acima_limite?: number; acima_limite_perda?: number;
+  armazem_ressarcido?: number; armazem_lancamentos?: number;
 }
 export interface ResultadosDevolucao {
   periodo: { de: string; ate: string; empresa: string };
   totais: ResultadosTotais;
-  por_mes: Array<{ mes: string; casos: number; perda_liquida: number; cmv_perdido: number; perda_total: number; pedidos: number }>;
-  por_grupo: Array<{ grupo: string; casos: number; perda_liquida: number; cmv_perdido: number; perda_total: number; classificados: number }>;
-  por_causa: Array<{ causa: string | null; causa_nome: string | null; grupo: string; casos: number; perda_liquida: number; cmv_perdido: number; perda_total: number; classificados: number }>;
-  por_marketplace: Array<{ marketplace: Marketplace; empresa: Empresa | null; casos: number; reembolsado: number; perda_liquida: number; cmv_perdido: number; perda_total: number; pedidos: number }>;
+  por_mes: Array<{ mes: string; casos: number; compensado?: number; perda_liquida: number; cmv_perdido: number; perda_total: number; pedidos: number }>;
+  por_grupo: Array<{ grupo: string; casos: number; compensado?: number; perda_liquida: number; cmv_perdido: number; perda_total: number; classificados: number }>;
+  por_causa: Array<{ causa: string | null; causa_nome: string | null; grupo: string; casos: number; compensado?: number; perda_liquida: number; cmv_perdido: number; perda_total: number; classificados: number }>;
+  por_marketplace: Array<{ marketplace: Marketplace; empresa: Empresa | null; casos: number; reembolsado: number; compensado?: number; perda_liquida: number; cmv_perdido: number; perda_total: number; pedidos: number }>;
   por_classe: Array<{ marketplace: Marketplace; classe: string; casos: number; perda_total: number }>;
   por_pessoa: Array<{ separador: string; casos: number; erros_nossos: number; perda_total: number; pedidos_finalizados: number }>;
   por_sku: Array<{ sku: string; nome_produto: string | null; foto: string | null; casos: number; embalagem: number; separacao: number; perda_total: number }>;
   por_motivo: Array<{ marketplace: Marketplace; motivo: string | null; casos: number; perda_total: number }>;
+  por_nf?: Array<{ estado: string; casos: number; reembolsado: number; venda: number }>;
 }
 
 /** Um caso da view_devolucao_erros (drill da aba Resultados). */
@@ -363,7 +380,10 @@ export interface CasoErro {
   valor_reembolsado: number; descontado: number; compensado: number; cmv: number; produto_voltou: boolean; cmv_perdido: number;
   em_aberto: boolean; venda: number | null; mes: string; perda_liquida: number;
   sku: string | null; nome_produto: string | null; separador: string | null;
-  causa: string | null; causa_origem: "resposta" | "entrada" | "provavel"; grupo: string | null; causa_nome: string | null; entrada_em: string | null;
+  causa: string | null; causa_origem: "resposta" | "entrada" | "provavel" | "peso"; grupo: string | null; causa_nome: string | null; entrada_em: string | null;
+  peso_kg?: number | null; limite_kg?: number | null; acima_limite?: boolean;
+  nf_estado?: string | null; venda_nf?: string | null; devolucao_nf?: string | null; devolucao_em?: string | null;
+  nf_motor_estado?: string | null; nf_motor_detalhe?: string | null;
 }
 
 const isoDia = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -384,23 +404,23 @@ export async function lerResultados(de: string, ate: string, empresa: Empresa | 
   const r = data as unknown as ResultadosDevolucao;
   const num = (o: Record<string, unknown>) => { for (const k of Object.keys(o)) if (typeof o[k] === "string" && /^-?\d+(\.\d+)?$/.test(o[k] as string)) o[k] = Number(o[k]); return o; };
   num(r.totais as unknown as Record<string, unknown>);
-  for (const k of ["por_mes", "por_grupo", "por_causa", "por_marketplace", "por_classe", "por_pessoa", "por_sku", "por_motivo"] as const) {
-    (r[k] as unknown as Array<Record<string, unknown>>).forEach(num);
+  for (const k of ["por_mes", "por_grupo", "por_causa", "por_marketplace", "por_classe", "por_pessoa", "por_sku", "por_motivo", "por_nf"] as const) {
+    ((r[k] ?? []) as unknown as Array<Record<string, unknown>>).forEach(num);
   }
   return r;
 }
 
-export async function lerCasosResultado(p: { de: string; ate: string; empresa: Empresa | "ambas"; grupo?: string | null; causa?: string | null; separador?: string | null; sku?: string | null; limite?: number }): Promise<CasoErro[]> {
+export async function lerCasosResultado(p: { de: string; ate: string; empresa: Empresa | "ambas"; grupo?: string | null; causa?: string | null; separador?: string | null; sku?: string | null; nf?: string | null; peso?: boolean | null; limite?: number }): Promise<CasoErro[]> {
   const { data, error } = await supabaseExternal.rpc("devolucao_resultados_casos" as never, {
     p_de: p.de, p_ate: p.ate, p_empresa: p.empresa, p_grupo: p.grupo ?? null, p_causa: p.causa ?? null,
-    p_separador: p.separador ?? null, p_sku: p.sku ?? null, p_limite: p.limite ?? 200,
+    p_separador: p.separador ?? null, p_sku: p.sku ?? null, p_limite: p.limite ?? 200, p_nf: p.nf ?? null, p_peso: p.peso ?? null,
   } as never);
   if (error) throw error;
   return ((data ?? []) as unknown as CasoErro[]).map((c) => ({
     ...c,
     valor_reembolsado: Number(c.valor_reembolsado ?? 0), descontado: Number(c.descontado ?? 0), compensado: Number(c.compensado ?? 0),
     cmv: Number(c.cmv ?? 0), cmv_perdido: Number(c.cmv_perdido ?? 0), perda_liquida: Number(c.perda_liquida ?? 0),
-    venda: c.venda == null ? null : Number(c.venda),
+    venda: c.venda == null ? null : Number(c.venda), peso_kg: c.peso_kg == null ? null : Number(c.peso_kg), limite_kg: c.limite_kg == null ? null : Number(c.limite_kg),
   }));
 }
 
@@ -418,4 +438,31 @@ export function casoFilaDeErro(c: CasoErro): CasoFila {
     causa_interna: c.causa_origem === "provavel" ? null : c.causa, causa_provavel: c.causa_origem === "provavel" ? c.causa : null,
     urgencia: null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Variação vendida (08/dez/2026, pedido do dono): a devolução traz só o SKU do anúncio (pai);
+// a RPC devolucao_variacoes acha no pedido (id ou pack) o SKU da variação e o nome dela no Tiny
+// sem o "<nome do pai> - " do começo. Pedido sem variação não aparece.
+export interface VariacaoVendida { sku_pai: string | null; sku_filho: string; variacao: string | null; quantidade: number }
+
+export async function lerVariacoes(pedidos: string[]): Promise<Record<string, VariacaoVendida[]>> {
+  const ids = [...new Set(pedidos.filter(Boolean))];
+  const out: Record<string, VariacaoVendida[]> = {};
+  for (let i = 0; i < ids.length; i += 400) {
+    const { data, error } = await supabaseExternal.rpc("devolucao_variacoes" as never, { p_pedidos: ids.slice(i, i + 400) } as never);
+    if (error) throw error;
+    for (const r of (data ?? []) as Array<{ pedido: string; sku_pai: string | null; sku_filho: string; variacao: string | null; quantidade: number }>) {
+      (out[r.pedido] ??= []).push({ sku_pai: r.sku_pai, sku_filho: r.sku_filho, variacao: r.variacao, quantidade: Number(r.quantidade ?? 1) });
+    }
+  }
+  return out;
+}
+
+/** Texto curto da variação de um item: só as variações daquele SKU de anúncio (ou de todas, sem SKU). */
+export function textoVariacao(lista: VariacaoVendida[] | undefined, skuAnuncio?: string | null): { nome: string; skus: string } | null {
+  const vs = (lista ?? []).filter((v) => !skuAnuncio || v.sku_pai === skuAnuncio || v.sku_filho === skuAnuncio);
+  if (!vs.length) return null;
+  const nomes = [...new Set(vs.map((v) => v.variacao ?? v.sku_filho))];
+  return { nome: nomes.join(" · "), skus: [...new Set(vs.map((v) => v.sku_filho))].join(", ") };
 }

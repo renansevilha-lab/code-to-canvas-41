@@ -18,7 +18,7 @@ import { Botao, Cartao, Numero, Selo, tabela, td, th } from "@/components/produc
 import { Foto, Segmento, Spinner } from "@/components/separacao/ui/kit";
 import { PainelCaso } from "./PainelCaso";
 import {
-  brl, casoFilaDeErro, dia, GRUPO_CAUSA_PT, lerCasosResultado, lerResultados, listarCausas, motivoPt, periodoJanela,
+  brl, casoFilaDeErro, dia, GRUPO_CAUSA_PT, lerCasosResultado, lerResultados, listarCausas, motivoPt, NF_ESTADO_PT, periodoJanela,
   type CasoErro, type Empresa, type JanelaResultados, type ResultadosDevolucao,
 } from "@/lib/devolucoes";
 
@@ -28,7 +28,7 @@ const JANELAS: Array<{ id: JanelaResultados; nome: string }> = [
 const MKT_PT: Record<string, string> = { shopee: "Shopee", mercadolivre: "Mercado Livre" };
 const EMP_PT: Record<string, string> = { ottz: "Ottz / ACZ", svl: "SVL / Bumi" };
 const COR_GRUPO: Record<string, string> = {
-  separacao: "var(--pm-r)", embalagem: "var(--pm-am)", transportadora: "var(--pm-azul, #3b82f6)", produto: "#a855f7", cliente: "var(--pm-t3)", outro: "var(--pm-t3)",
+  separacao: "var(--pm-r)", embalagem: "var(--pm-am)", transportadora: "var(--pm-azul, #3b82f6)", produto: "#a855f7", cliente: "var(--pm-t3)", outro: "var(--pm-t3)", peso: "#0ea5e9",
 };
 
 const pct = (n: number, d: number, casas = 1) => (d > 0 ? `${((n / d) * 100).toLocaleString("pt-BR", { maximumFractionDigits: casas, minimumFractionDigits: casas })}%` : "—");
@@ -38,7 +38,7 @@ const mesPt = (iso: string) => {
   return new Date(y, m - 1, 1).toLocaleDateString("pt-BR", { month: "short", year: "2-digit" }).replace(".", "");
 };
 
-type Drill = { titulo: string; grupo?: string | null; causa?: string | null; separador?: string | null; sku?: string | null };
+type Drill = { titulo: string; grupo?: string | null; causa?: string | null; separador?: string | null; sku?: string | null; nf?: string | null; peso?: boolean | null };
 
 export function Resultados({ empresa, janela, onJanela }: { empresa: Empresa | "ambas"; janela: JanelaResultados; onJanela: (j: JanelaResultados) => void }) {
   const { de, ate } = useMemo(() => periodoJanela(janela), [janela]);
@@ -75,7 +75,9 @@ export function Resultados({ empresa, janela, onJanela }: { empresa: Empresa | "
 
       {r && (
         <>
-          <Totais r={r} />
+          <Totais r={r} onDrill={setDrill} />
+
+          <NotasDevolucao r={r} onDrill={setDrill} />
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 420px), 1fr))", gap: 14 }}>
             <PorMes r={r} />
@@ -131,22 +133,68 @@ export function Resultados({ empresa, janela, onJanela }: { empresa: Empresa | "
 
 // ---------------------------------------------------------------------------
 
-function Totais({ r }: { r: ResultadosDevolucao }) {
+function Totais({ r, onDrill }: { r: ResultadosDevolucao; onDrill: (d: Drill) => void }) {
   const t = r.totais;
+  const naoDescontado = Math.max(t.reembolsado - t.descontado, 0);
+  const armazem = t.armazem_ressarcido ?? 0;
+  const clicavel: CSSProperties = { textAlign: "left", background: "none", border: "none", padding: 0, cursor: "pointer", color: "inherit", font: "inherit" };
   const grade: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 150px), 1fr))", gap: 14 };
   return (
     <Cartao>
       <div style={grade}>
         <Numero rotulo="Perda total" valor={brl(t.perda_total)} tom="r" sub="dinheiro + produto que não voltou" />
-        <Numero rotulo="Saiu do nosso bolso" valor={brl(t.perda_liquida)} sub={`reembolsado ${brl(t.reembolsado)} · marketplace cobriu ${brl(t.compensado + (t.reembolsado - t.descontado))}`} />
+        <Numero rotulo="Saiu do nosso bolso" valor={brl(t.perda_liquida)} sub={`reembolsado ${brl(t.reembolsado)} · não descontado de nós ${brl(naoDescontado)} · ressarcido depois ${brl(t.compensado)}`} />
+        <Numero rotulo="Shopee ressarciu (perdas dela)" valor={brl((t.compensado_shopee ?? 0) + armazem)} tom="g"
+          sub={`${int(t.casos_compensados ?? 0)} casos: ${brl(t.compensado_shopee ?? 0)} já descontados acima${armazem > 0 ? ` · + ${brl(armazem)} de ${int(t.armazem_lancamentos ?? 0)} itens perdidos no armazém do Full (sem pedido, não entra na perda)` : ""}`} />
+        <button type="button" style={clicavel} onClick={() => onDrill({ titulo: "Pedidos acima do limite de peso do envio", peso: true })}>
+          <Numero rotulo="Limite de peso do envio" valor={int(t.acima_limite ?? 0)} tom={(t.acima_limite ?? 0) > 0 ? "a" : "g"}
+            sub={`casos de pedido acima do limite (Entrega Rápida 10 kg, Turbo 18, demais 30) · perda ${brl(t.acima_limite_perda ?? 0)} · ver os casos`} />
+        </button>
         <Numero rotulo="Produto que não voltou" valor={brl(t.cmv_perdido)} tom="a" sub="a custo (CMV)" />
         <Numero rotulo="Casos" valor={int(t.casos)} sub={`${pct(t.casos, t.pedidos, 2)} dos ${int(t.pedidos)} pedidos · ${int(t.em_aberto)} em aberto`} />
         <Numero rotulo="Produto voltou" valor={int(t.produto_voltou)} sub={`${pct(t.produto_voltou, t.casos)} dos casos`} />
-        <Numero rotulo="Causa confirmada" valor={pct(t.classificados, t.casos)} tom={t.classificados / Math.max(t.casos, 1) < 0.3 ? "a" : "g"} sub="o resto é a causa provável pelo motivo" />
+        <Numero rotulo="Causa confirmada" valor={pct(t.classificados, t.casos)} tom={t.classificados / Math.max(t.casos, 1) < 0.3 ? "a" : "g"} sub="o resto é a causa provável pelo motivo (ou pelo peso do pedido)" />
       </div>
       <div style={{ fontSize: 11.5, color: "var(--pm-t3)", marginTop: 10, lineHeight: 1.5 }}>
         <b style={{ fontWeight: 600 }}>Como ler:</b> "saiu do nosso bolso" é o reembolso que foi descontado de nós menos o que o marketplace devolveu (compensação, cobertura).
-        "Produto que não voltou" é o custo da mercadoria nos casos em que o cliente ficou com ela ou o pacote extraviou e o reembolso foi nosso. A causa vem da resposta dada no painel do caso ou da entrada no galpão; sem isso, é a causa provável pelo motivo que o cliente escolheu.
+        "Produto que não voltou" é o custo da mercadoria nos casos em que o cliente ficou com ela ou o pacote extraviou e o reembolso foi nosso. A causa vem da resposta dada no painel do caso ou da entrada no galpão; sem isso, é a causa provável pelo motivo que o cliente escolheu. "Item faltando" em pedido que passava do limite de peso do envio vai para "Limite de peso": a Shopee só aceita o pacote até o limite e a bancada manda o que cabe. O peso é o do cadastro (kit pela composição) ou o do nome do produto, o maior dos dois.
+      </div>
+    </Cartao>
+  );
+}
+
+function NotasDevolucao({ r, onDrill }: { r: ResultadosDevolucao; onDrill: (d: Drill) => void }) {
+  const linhas = r.por_nf ?? [];
+  if (linhas.length === 0) return null;
+  const ordem = ["falta", "pendente", "na_fila", "sem_nota_venda", "emitida", "aguardando", "do_marketplace", "fora_regra", "nao_precisa", "sem_dado"];
+  const ord = [...linhas].sort((a, b) => ordem.indexOf(a.estado) - ordem.indexOf(b.estado));
+  const precisam = linhas.filter((l) => ["emitida", "falta", "pendente", "na_fila"].includes(l.estado)).reduce((s, l) => s + l.casos, 0);
+  const emitidas = linhas.find((l) => l.estado === "emitida")?.casos ?? 0;
+  const faltam = linhas.find((l) => l.estado === "falta")?.casos ?? 0;
+  return (
+    <Cartao titulo="Nota fiscal de devolução" direita={<span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>clique numa linha para ver os pedidos</span>}>
+      <div style={{ fontSize: 12.5, marginBottom: 8 }}>
+        Dos <b>{int(precisam)}</b> casos que pedem nota de devolução, <b style={{ color: "var(--pm-g)" }}>{int(emitidas)}</b> já têm ({pct(emitidas, precisam)})
+        {faltam > 0 ? <> e <b style={{ color: "var(--pm-r)" }}>{int(faltam)} ainda não têm nenhuma</b></> : null}.
+      </div>
+      <table style={tabela}>
+        <thead><tr><th style={th}>Situação</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>Valor da venda</th><th style={th}>O que quer dizer</th></tr></thead>
+        <tbody>
+          {ord.map((l) => {
+            const e = NF_ESTADO_PT[l.estado] ?? { rotulo: l.estado, tom: "n" as const, ajuda: "" };
+            return (
+              <tr key={l.estado} className="pm-linha-hv" style={{ cursor: "pointer" }} onClick={() => onDrill({ titulo: e.rotulo, nf: l.estado })}>
+                <td style={{ ...td, whiteSpace: "nowrap" }}><Selo tom={e.tom}>{e.rotulo}</Selo></td>
+                <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{int(l.casos)}</td>
+                <td style={{ ...td, textAlign: "right" }}>{brl(l.venda ?? 0)}</td>
+                <td style={{ ...td, color: "var(--pm-t3)", fontSize: 12 }}>{e.ajuda}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div style={{ fontSize: 11.5, color: "var(--pm-t3)", marginTop: 8 }}>
+        Pedem nota: cancelado com NF, falha na entrega, extravio e reembolso (com ou sem o produto voltar). A conferência procura a nota de venda do pedido e uma devolução autorizada que a referencie (Tiny, emissor do sistema e devolução automática); roda a cada 30 minutos.
       </div>
     </Cartao>
   );
@@ -162,13 +210,14 @@ function PorMes({ r }: { r: ResultadosDevolucao }) {
   return (
     <Cartao titulo="Por mês">
       <table style={tabela}>
-        <thead><tr><th style={th}>Mês</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>% pedidos</th><th style={{ ...th, textAlign: "right" }}>Bolso</th><th style={{ ...th, textAlign: "right" }}>Produto</th><th style={{ ...th, textAlign: "right" }}>Perda total</th><th style={th} /></tr></thead>
+        <thead><tr><th style={th}>Mês</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>% pedidos</th><th style={{ ...th, textAlign: "right" }}>Ressarcido</th><th style={{ ...th, textAlign: "right" }}>Bolso</th><th style={{ ...th, textAlign: "right" }}>Produto</th><th style={{ ...th, textAlign: "right" }}>Perda total</th><th style={th} /></tr></thead>
         <tbody>
           {r.por_mes.map((m) => (
             <tr key={m.mes}>
               <td style={td}>{mesPt(m.mes)}</td>
               <td style={{ ...td, textAlign: "right" }}>{int(m.casos)}</td>
               <td style={{ ...td, textAlign: "right", color: "var(--pm-t2)" }}>{pct(m.casos, m.pedidos, 2)}</td>
+              <td style={{ ...td, textAlign: "right", color: "var(--pm-g)" }}>{brl(m.compensado ?? 0)}</td>
               <td style={{ ...td, textAlign: "right" }}>{brl(m.perda_liquida)}</td>
               <td style={{ ...td, textAlign: "right" }}>{brl(m.cmv_perdido)}</td>
               <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{brl(m.perda_total)}</td>
@@ -185,7 +234,7 @@ function PorLoja({ r }: { r: ResultadosDevolucao }) {
   return (
     <Cartao titulo="Por marketplace e loja">
       <table style={tabela}>
-        <thead><tr><th style={th}>Loja</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>% pedidos</th><th style={{ ...th, textAlign: "right" }}>Reembolsado</th><th style={{ ...th, textAlign: "right" }}>Bolso</th><th style={{ ...th, textAlign: "right" }}>Produto</th><th style={{ ...th, textAlign: "right" }}>Perda total</th></tr></thead>
+        <thead><tr><th style={th}>Loja</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>% pedidos</th><th style={{ ...th, textAlign: "right" }}>Reembolsado</th><th style={{ ...th, textAlign: "right" }}>Ressarcido</th><th style={{ ...th, textAlign: "right" }}>Bolso</th><th style={{ ...th, textAlign: "right" }}>Produto</th><th style={{ ...th, textAlign: "right" }}>Perda total</th></tr></thead>
         <tbody>
           {r.por_marketplace.map((m, i) => (
             <tr key={i}>
@@ -193,6 +242,7 @@ function PorLoja({ r }: { r: ResultadosDevolucao }) {
               <td style={{ ...td, textAlign: "right" }}>{int(m.casos)}</td>
               <td style={{ ...td, textAlign: "right", color: "var(--pm-t2)" }}>{pct(m.casos, m.pedidos, 2)}</td>
               <td style={{ ...td, textAlign: "right" }}>{brl(m.reembolsado)}</td>
+              <td style={{ ...td, textAlign: "right", color: "var(--pm-g)" }}>{brl(m.compensado ?? 0)}</td>
               <td style={{ ...td, textAlign: "right" }}>{brl(m.perda_liquida)}</td>
               <td style={{ ...td, textAlign: "right" }}>{brl(m.cmv_perdido)}</td>
               <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{brl(m.perda_total)}</td>
@@ -214,7 +264,7 @@ function PorCausa({ r, onDrill }: { r: ResultadosDevolucao; onDrill: (d: Drill) 
   return (
     <Cartao titulo="Por causa" direita={<span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>clique na linha para ver os casos</span>}>
       <table style={tabela}>
-        <thead><tr><th style={th}>Causa</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>% casos</th><th style={{ ...th, textAlign: "right" }}>Perda total</th><th style={th} /></tr></thead>
+        <thead><tr><th style={th}>Causa</th><th style={{ ...th, textAlign: "right" }}>Casos</th><th style={{ ...th, textAlign: "right" }}>% casos</th><th style={{ ...th, textAlign: "right" }}>Ressarcido</th><th style={{ ...th, textAlign: "right" }}>Perda total</th><th style={th} /></tr></thead>
         <tbody>
           {r.por_grupo.map((g) => {
             const causas = r.por_causa.filter((c) => c.grupo === g.grupo);
@@ -225,10 +275,11 @@ function PorCausa({ r, onDrill }: { r: ResultadosDevolucao; onDrill: (d: Drill) 
                   <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: COR_GRUPO[g.grupo] ?? "var(--pm-t3)", marginRight: 8 }} />
                   {GRUPO_CAUSA_PT[g.grupo] ?? g.grupo}
                   <span style={{ color: "var(--pm-t3)", fontWeight: 500, marginLeft: 6, fontSize: 11 }}>{on ? "▾" : "▸"}</span>
-                  {g.classificados === 0 && g.casos > 0 && <Selo tom="a">só provável</Selo>}
+                  {g.grupo === "peso" ? <Selo tom="azul">pelo peso do pedido</Selo> : g.classificados === 0 && g.casos > 0 && <Selo tom="a">só provável</Selo>}
                 </td>
                 <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{int(g.casos)}</td>
                 <td style={{ ...td, textAlign: "right", color: "var(--pm-t2)" }}>{pct(g.casos, tot.casos)}</td>
+                <td style={{ ...td, textAlign: "right", color: "var(--pm-g)" }}>{(g.compensado ?? 0) > 0 ? brl(g.compensado ?? 0) : "—"}</td>
                 <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{brl(g.perda_total)}</td>
                 <td style={td}><Barra v={g.perda_total} max={maxG} cor={COR_GRUPO[g.grupo]} /></td>
               </tr>,
@@ -237,6 +288,7 @@ function PorCausa({ r, onDrill }: { r: ResultadosDevolucao; onDrill: (d: Drill) 
                   <td style={{ ...td, paddingLeft: 30 }}>{c.causa_nome ?? c.causa ?? "Outro"} <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>· {int(c.classificados)} confirmados</span></td>
                   <td style={{ ...td, textAlign: "right" }}>{int(c.casos)}</td>
                   <td style={{ ...td, textAlign: "right", color: "var(--pm-t2)" }}>{pct(c.casos, tot.casos)}</td>
+                  <td style={{ ...td, textAlign: "right", color: "var(--pm-g)" }}>{(c.compensado ?? 0) > 0 ? brl(c.compensado ?? 0) : "—"}</td>
                   <td style={{ ...td, textAlign: "right" }}>{brl(c.perda_total)}</td>
                   <td style={td} />
                 </tr>
@@ -310,12 +362,12 @@ function PorSku({ r, onDrill }: { r: ResultadosDevolucao; onDrill: (d: Drill) =>
 
 function DrillCasos({ de, ate, empresa, drill, onFechar, onAbrir }: { de: string; ate: string; empresa: Empresa | "ambas"; drill: Drill; onFechar: () => void; onAbrir: (c: CasoErro) => void }) {
   const q = useQuery({
-    queryKey: ["devolucoes", "resultados-casos", de, ate, empresa, drill.grupo ?? null, drill.causa ?? null, drill.separador ?? null, drill.sku ?? null],
-    queryFn: () => lerCasosResultado({ de, ate, empresa, grupo: drill.grupo, causa: drill.causa, separador: drill.separador, sku: drill.sku }),
+    queryKey: ["devolucoes", "resultados-casos", de, ate, empresa, drill.grupo ?? null, drill.causa ?? null, drill.separador ?? null, drill.sku ?? null, drill.nf ?? null, drill.peso ?? null],
+    queryFn: () => lerCasosResultado({ de, ate, empresa, grupo: drill.grupo, causa: drill.causa, separador: drill.separador, sku: drill.sku, nf: drill.nf, peso: drill.peso }),
     staleTime: 60_000, placeholderData: undefined,
   });
   const casos = q.data ?? [];
-  const ORIGEM: Record<string, { txt: string; tom: "g" | "azul" | "n" }> = { resposta: { txt: "confirmada", tom: "g" }, entrada: { txt: "no galpão", tom: "azul" }, provavel: { txt: "provável", tom: "n" } };
+  const ORIGEM: Record<string, { txt: string; tom: "g" | "azul" | "n" }> = { resposta: { txt: "confirmada", tom: "g" }, entrada: { txt: "no galpão", tom: "azul" }, provavel: { txt: "provável", tom: "n" }, peso: { txt: "pelo peso", tom: "azul" } };
   return (
     <Cartao titulo={<>Casos · {drill.titulo}</>} direita={<Botao tom="fantasma" onClick={onFechar}>fechar</Botao>}>
       {q.isLoading ? <div style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--pm-t3)" }}><Spinner /> lendo…</div> : (
@@ -324,7 +376,7 @@ function DrillCasos({ de, ate, empresa, drill, onFechar, onAbrir }: { de: string
             <table style={tabela}>
               <thead><tr>
                 <th style={th}>Data</th><th style={th}>Loja</th><th style={th}>Pedido</th><th style={th}>Produto</th><th style={th}>Motivo</th><th style={th}>Causa</th><th style={th}>Quem</th>
-                <th style={{ ...th, textAlign: "right" }}>Reembolso</th><th style={{ ...th, textAlign: "right" }}>Bolso</th><th style={{ ...th, textAlign: "right" }}>Produto</th><th style={th}>Voltou</th>
+                <th style={{ ...th, textAlign: "right" }}>Reembolso</th><th style={{ ...th, textAlign: "right" }}>Ressarcido</th><th style={{ ...th, textAlign: "right" }}>Bolso</th><th style={{ ...th, textAlign: "right" }}>Produto</th><th style={th}>Voltou</th><th style={th}>Peso</th><th style={th}>NF de devolução</th>
               </tr></thead>
               <tbody>
                 {casos.map((c) => (
@@ -337,9 +389,16 @@ function DrillCasos({ de, ate, empresa, drill, onFechar, onAbrir }: { de: string
                     <td style={{ ...td, whiteSpace: "nowrap" }}>{c.causa_nome ?? c.causa ?? "—"} <Selo tom={ORIGEM[c.causa_origem]?.tom ?? "n"}>{ORIGEM[c.causa_origem]?.txt ?? c.causa_origem}</Selo></td>
                     <td style={td}>{c.separador ?? "—"}</td>
                     <td style={{ ...td, textAlign: "right" }}>{brl(c.valor_reembolsado)}</td>
+                    <td style={{ ...td, textAlign: "right", color: c.compensado > 0 ? "var(--pm-g)" : "var(--pm-t3)" }}>{c.compensado > 0 ? brl(c.compensado) : "—"}</td>
                     <td style={{ ...td, textAlign: "right", color: c.perda_liquida > 0 ? "var(--pm-r)" : undefined }}>{brl(c.perda_liquida)}</td>
                     <td style={{ ...td, textAlign: "right", color: c.cmv_perdido > 0 ? "var(--pm-am)" : undefined }}>{brl(c.cmv_perdido)}</td>
                     <td style={td}>{c.produto_voltou ? <Selo tom="g">sim</Selo> : c.em_aberto ? <Selo tom="n">em aberto</Selo> : <Selo tom="r">não</Selo>}</td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }}>
+                      {c.peso_kg != null ? <span style={{ color: c.acima_limite ? "var(--pm-am)" : "var(--pm-t2)", fontWeight: c.acima_limite ? 600 : 400 }}>{c.peso_kg.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} kg{c.limite_kg != null ? ` / ${c.limite_kg}` : ""}</span> : "—"}
+                    </td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }} title={[NF_ESTADO_PT[c.nf_estado ?? "sem_dado"]?.ajuda, c.venda_nf ? `venda NF ${c.venda_nf}` : null, c.nf_motor_detalhe].filter(Boolean).join(" · ")}>
+                      <Selo tom={NF_ESTADO_PT[c.nf_estado ?? "sem_dado"]?.tom ?? "n"}>{c.devolucao_nf ? `NF ${c.devolucao_nf}` : NF_ESTADO_PT[c.nf_estado ?? "sem_dado"]?.rotulo ?? c.nf_estado}</Selo>
+                    </td>
                   </tr>
                 ))}
               </tbody>
