@@ -202,7 +202,36 @@ Deno.serve(async (req) => {
       if (error) return json({ erro: error.message }, 500);
       return json({ modulo, ...data });
     }
-    if (modulo !== "rodar") return json({ erro: "modulo desconhecido (status | rodar)" }, 400);
+    if (modulo === "refs") {
+      // Relê, do XML já guardado, a nota de venda referenciada pelas devoluções que ficaram sem ref_nfe
+      // (desde out/2026 o Tiny põe a referência no ITEM, det/DFeReferenciado, que o leitor antigo não via).
+      // Só o nosso Storage e o nosso banco; devolve contagens. Sem referência no XML = grava '{}' (não relê).
+      const max = Math.min(Number(url.searchParams.get("max")) || 150, 400);
+      const ini = Date.now();
+      const { data: fila, error } = await db.from("fiscal_nfe").select("chave, xml_path")
+        .eq("fin_nfe", 4).is("ref_nfe", null).not("xml_path", "is", null).order("dia", { ascending: false }).limit(max);
+      if (error) return json({ erro: error.message }, 500);
+      let lidas = 0, comRef = 0, semRef = 0, falhas = 0;
+      const lote = (fila ?? []) as { chave: string; xml_path: string }[];
+      for (let i = 0; i < lote.length && Date.now() - ini < 40000; i += 10) {
+        await Promise.all(lote.slice(i, i + 10).map(async (f) => {
+          try {
+            const dl = await db.storage.from(BUCKET).download(f.xml_path);
+            if (dl.error || !dl.data) { falhas++; return; }
+            const xml = await new Response(dl.data.stream().pipeThrough(new DecompressionStream("gzip"))).text();
+            const nota = notaDe(lerXml(xml)); lidas++;
+            const refs = (nota?.refNFe ?? []) as string[];
+            if (refs.length) comRef++; else semRef++;
+            const up = await db.from("fiscal_nfe").update({ ref_nfe: refs }).eq("chave", f.chave);
+            if (up.error) falhas++;
+          } catch { falhas++; }
+        }));
+      }
+      const { count } = await db.from("fiscal_nfe").select("chave", { count: "exact", head: true })
+        .eq("fin_nfe", 4).is("ref_nfe", null).not("xml_path", "is", null);
+      return json({ modulo, lidas, com_ref: comRef, sem_ref: semRef, falhas, faltam: count ?? null, ms: Date.now() - ini });
+    }
+    if (modulo !== "rodar") return json({ erro: "modulo desconhecido (status | rodar | refs)" }, 400);
 
     const conta = (url.searchParams.get("conta") || "ottz").toLowerCase();
     if (!CONTAS.includes(conta)) return json({ erro: "conta desconhecida (ottz | svl)" }, 400);
