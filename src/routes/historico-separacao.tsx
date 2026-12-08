@@ -182,6 +182,13 @@ interface LogRow {
   id: number; criado_em: string; evento: string; usuario: string | null;
   tag: string | null; order_sn: string | null; separacao_id: number | null;
   sku: string | null; detalhe: Record<string, unknown> | null; foto_capa: string | null;
+  dia?: string;
+}
+interface ResumoEmbalados {
+  total: number;
+  operadores: string[];
+  totPessoa: Map<string, number>;
+  dias: Array<{ dia: string; total: number; porPessoa: Map<string, number> }>;
 }
 
 // ---- mini componentes ----
@@ -336,6 +343,45 @@ function useHistorico() {
     return { total, finalizadas, em_aberto: total - finalizadas };
   }, [tags]);
 
+  // Pedidos EMBALADOS por dia e por operador, pelo log (evento "embalado").
+  // Cada pedido conta uma vez (vale o último registro dele); registro antigo sem
+  // separacao_id e com detalhe.embaladas (lote inteiro) conta esse número.
+  const embalados = useMemo<ResumoEmbalados>(() => {
+    const ultimo = new Map<number, LogRow>();
+    const soltos: LogRow[] = [];
+    for (const ev of log) {
+      if (ev.evento !== "embalado") continue;
+      if (ev.separacao_id == null) { soltos.push(ev); continue; }
+      const ant = ultimo.get(ev.separacao_id);
+      if (!ant || ant.criado_em < ev.criado_em) ultimo.set(ev.separacao_id, ev);
+    }
+    const porDia = new Map<string, Map<string, number>>();
+    const somar = (ev: LogRow, n: number) => {
+      const dia = ev.dia ?? ev.criado_em.slice(0, 10);
+      const quem = ev.usuario ?? "sem nome";
+      const m = porDia.get(dia) ?? new Map<string, number>();
+      m.set(quem, (m.get(quem) ?? 0) + n);
+      porDia.set(dia, m);
+    };
+    for (const ev of ultimo.values()) somar(ev, 1);
+    for (const ev of soltos) {
+      const n = Number(((ev.detalhe ?? {}) as Record<string, unknown>).embaladas ?? 1);
+      somar(ev, Number.isFinite(n) && n > 0 ? n : 1);
+    }
+    const totPessoa = new Map<string, number>();
+    for (const m of porDia.values()) for (const [p, n] of m) totPessoa.set(p, (totPessoa.get(p) ?? 0) + n);
+    const operadores = Array.from(totPessoa.entries()).sort((x, y) => y[1] - x[1]).map(([p]) => p);
+    const dias = Array.from(porDia.keys()).sort().reverse().map((dia) => {
+      const m = porDia.get(dia)!;
+      let total = 0;
+      for (const n of m.values()) total += n;
+      return { dia, total, porPessoa: m };
+    });
+    let total = 0;
+    for (const n of totPessoa.values()) total += n;
+    return { total, operadores, totPessoa, dias };
+  }, [log]);
+
   const pessoas = useMemo(() => {
     const s = new Set<string>();
     for (const ev of log) if (ev.usuario) s.add(ev.usuario);
@@ -398,11 +444,11 @@ function useHistorico() {
   function limparFiltros() { setSearch(""); setEventoFiltro("todos"); setPessoaFiltro(null); }
   function irParaTag(tag: string) { setModo("tag"); setSearch(tag); }
 
-  return { modo, setModo, periodo, trocarPeriodo, dayOffset, setDayOffset, cIni, setCIni, cFim, setCFim, limite, setLimite, search, setSearch, eventoFiltro, setEventoFiltro, pessoaFiltro, setPessoaFiltro, expTag, expPed, ini, fim, multi, incluiHoje, isToday, tagsQ, pedidosQ, logQ, tags, pedidos, log, carregando, logPorTag, logDoPedido, contadores, pessoas, q, filteredTags, filteredPedidos, isDayEmpty, listaVazia, isFilterEmpty, toggleTag, togglePed, limparFiltros, irParaTag };
+  return { modo, setModo, periodo, trocarPeriodo, dayOffset, setDayOffset, cIni, setCIni, cFim, setCFim, limite, setLimite, search, setSearch, eventoFiltro, setEventoFiltro, pessoaFiltro, setPessoaFiltro, expTag, expPed, ini, fim, multi, incluiHoje, isToday, tagsQ, pedidosQ, logQ, tags, pedidos, log, carregando, logPorTag, logDoPedido, contadores, embalados, pessoas, q, filteredTags, filteredPedidos, isDayEmpty, listaVazia, isFilterEmpty, toggleTag, togglePed, limparFiltros, irParaTag };
 }
 
 function HistoricoAntigo() {
-  const { modo, setModo, periodo, trocarPeriodo, dayOffset, setDayOffset, cIni, setCIni, cFim, setCFim, limite, setLimite, search, setSearch, eventoFiltro, setEventoFiltro, pessoaFiltro, setPessoaFiltro, expTag, expPed, ini, fim, multi, incluiHoje, isToday, tagsQ, pedidosQ, logQ, tags, pedidos, log, carregando, logPorTag, logDoPedido, contadores, pessoas, q, filteredTags, filteredPedidos, isDayEmpty, listaVazia, isFilterEmpty, toggleTag, togglePed, limparFiltros, irParaTag } = useHistorico();
+  const { modo, setModo, periodo, trocarPeriodo, dayOffset, setDayOffset, cIni, setCIni, cFim, setCFim, limite, setLimite, search, setSearch, eventoFiltro, setEventoFiltro, pessoaFiltro, setPessoaFiltro, expTag, expPed, ini, fim, multi, incluiHoje, isToday, tagsQ, pedidosQ, logQ, tags, pedidos, log, carregando, logPorTag, logDoPedido, contadores, embalados, pessoas, q, filteredTags, filteredPedidos, isDayEmpty, listaVazia, isFilterEmpty, toggleTag, togglePed, limparFiltros, irParaTag } = useHistorico();
   return (
     <div className="flex flex-col gap-5 p-1">
       {/* Cabeçalho */}
@@ -742,7 +788,7 @@ function HistoricoNovo() {
   const h = useHistorico();
   const { modo, setModo, periodo, trocarPeriodo, setDayOffset, cIni, setCIni, cFim, setCFim, limite, setLimite, search, setSearch,
     eventoFiltro, setEventoFiltro, pessoaFiltro, setPessoaFiltro, expTag, expPed, ini, fim, multi, isToday, carregando,
-    logPorTag, logDoPedido, contadores, pessoas, filteredTags, filteredPedidos, isDayEmpty, isFilterEmpty, toggleTag, togglePed,
+    logPorTag, logDoPedido, contadores, embalados, pessoas, filteredTags, filteredPedidos, isDayEmpty, isFilterEmpty, toggleTag, togglePed,
     limparFiltros, irParaTag } = h;
   const campo = { height: 36, borderRadius: 9, border: "1px solid var(--pm-b)", background: "var(--pm-s)", padding: "0 10px", fontSize: 12.5, color: "var(--pm-t)" } as const;
   const cartao = { background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 12, boxShadow: "var(--pm-sh)" } as const;
@@ -798,6 +844,8 @@ function HistoricoNovo() {
             style={{ ...MONO_H, border: 0, outline: "none", background: "transparent", flex: 1, minWidth: 0, fontSize: 12.5, color: "var(--pm-t)" }} />
         </div>
       </div>
+
+      {!h.logQ.isLoading && <PainelEmbalados e={embalados} multi={multi} pessoaFiltro={pessoaFiltro} onPessoa={setPessoaFiltro} />}
 
       {carregando && <div style={{ ...cartao, height: 240, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--pm-t3)", gap: 8 }}><Loader2 className="h-4 w-4 animate-spin" /> Lendo o histórico…</div>}
       {isDayEmpty && vazio(`Nenhuma separação registrada ${multi ? "neste período" : "neste dia"}.`)}
@@ -898,6 +946,67 @@ class ProtecaoHistorico extends Component<{ children: ReactNode }, { erro: strin
       </div>
     );
   }
+}
+
+// Pedidos embalados no período: total, por operador e (em mais de um dia) por dia.
+// Clicar no operador filtra a lista pela pessoa.
+function PainelEmbalados({ e, multi, pessoaFiltro, onPessoa }: {
+  e: ResumoEmbalados; multi: boolean; pessoaFiltro: string | null; onPessoa: (p: string | null) => void;
+}) {
+  const cartao = { background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 12, boxShadow: "var(--pm-sh)", padding: "12px 14px" } as const;
+  const fDia = (d: string) => {
+    const [a, m, dd] = d.split("-").map(Number);
+    return new Date(Date.UTC(a, m - 1, dd, 12)).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "UTC" });
+  };
+  const th = { textAlign: "right", padding: "6px 10px", fontSize: 11.5, fontWeight: 600, color: "var(--pm-t2)", whiteSpace: "nowrap" } as const;
+  const td = { textAlign: "right", padding: "6px 10px", fontSize: 12.5, ...MONO_H } as const;
+  return (
+    <div style={cartao}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>📦 Pedidos embalados</span>
+        <b style={{ ...MONO_H, fontSize: 18, color: ROXO }}>{e.total.toLocaleString("pt-BR")}</b>
+        <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>{multi ? `em ${e.dias.length} dia(s) com embalagem` : "no dia"}</span>
+        <div style={{ flex: 1 }} />
+        {e.operadores.map((p) => {
+          const ativo = pessoaFiltro === p;
+          const n = e.totPessoa.get(p) ?? 0;
+          return (
+            <button key={p} type="button" onClick={() => onPessoa(ativo ? null : p)} title={ativo ? "Tirar o filtro" : `Filtrar a lista por ${p}`}
+              style={{ display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 10px", borderRadius: 999, cursor: "pointer",
+                border: `1px solid ${ativo ? personColor(p) : "var(--pm-bc, var(--pm-b))"}`, background: ativo ? personColor(p) + "1f" : "transparent", color: "var(--pm-t)" }}>
+              <span style={{ width: 8, height: 8, borderRadius: 999, background: personColor(p) }} />
+              <span style={{ fontSize: 12.5 }}>{p}</span>
+              <b style={{ ...MONO_H, fontSize: 12.5 }}>{n.toLocaleString("pt-BR")}</b>
+              {e.total > 0 && <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>{Math.round((n / e.total) * 100)}%</span>}
+            </button>
+          );
+        })}
+        {e.total === 0 && <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>Nenhum pedido embalado registrado.</span>}
+      </div>
+      {multi && e.dias.length > 0 && (
+        <div style={{ overflowX: "auto", marginTop: 10 }}>
+          <table style={{ borderCollapse: "collapse", width: "100%" }}>
+            <thead>
+              <tr style={{ borderBottom: "1px solid var(--pm-b)" }}>
+                <th style={{ ...th, textAlign: "left" }}>Dia</th>
+                {e.operadores.map((p) => <th key={p} style={th}>{p}</th>)}
+                <th style={th}>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {e.dias.map((d) => (
+                <tr key={d.dia} style={{ borderBottom: "1px solid var(--pm-b)" }}>
+                  <td style={{ ...td, textAlign: "left", fontFamily: "inherit", textTransform: "capitalize" }}>{fDia(d.dia)}</td>
+                  {e.operadores.map((p) => <td key={p} style={{ ...td, color: d.porPessoa.get(p) ? "var(--pm-t)" : "var(--pm-t3)" }}>{(d.porPessoa.get(p) ?? 0).toLocaleString("pt-BR")}</td>)}
+                  <td style={{ ...td, fontWeight: 700 }}>{d.total.toLocaleString("pt-BR")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function HistoricoPage() {
