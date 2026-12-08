@@ -218,6 +218,8 @@ async function avisar(titulo: string, linhas: string[], nivel: "ok" | "aviso") {
 
 // ---------------------------------------------------------------- v6: envio do estoque do sistema à Shopee
 const SHOPEE_HOST = "https://partner.shopeemobile.com";
+// Produtos base cujo estoque o app manda à Shopee (decisão do dono, 08/dez: só a família Ecoprime; o 16069 segue pelo Tiny).
+const ENVIA_SHOPEE = new Set(["16876", "16877"]);
 const RESERVA_PADRAO = 10; // unidades do produto base que nunca são anunciadas (decisão do dono, 08/dez/2026)
 async function hmacHex(key: string, msg: string): Promise<string> {
   const enc = new TextEncoder();
@@ -256,7 +258,7 @@ async function enviarShopee(enviar: boolean, reserva: number, inicio: number) {
   await db.rpc("estoque_sistema_sincronizar").then(() => null, () => null);
   const { data: saldos, error: e1 } = await db.from("view_estoque_sistema_saldo").select("sku, saldo");
   if (e1) throw new Error("não consegui ler o saldo do sistema: " + e1.message);
-  const base = new Map<string, number>((saldos ?? []).map((x: any) => [String(x.sku), Number(x.saldo) || 0]));
+  const base = new Map<string, number>((saldos ?? []).filter((x: any) => ENVIA_SHOPEE.has(String(x.sku))).map((x: any) => [String(x.sku), Number(x.saldo) || 0]));
   if (!base.size) return { ok: true, enviar, produtos: [], anuncios: [], aviso: "nenhum produto controlado pelo sistema" };
   const { data: kits, error: e2 } = await db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_componente", [...base.keys()]);
   if (e2) throw new Error("não consegui ler os kits: " + e2.message);
