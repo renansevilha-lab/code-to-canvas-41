@@ -446,6 +446,12 @@ Dois comportamentos que já geraram bug:
 
 ---
 
+**Temu fora da fila da Separação (08/dez/2026, pedido do dono):** gatilho `trg_separacao_temu_fora` (BEFORE INSERT OR UPDATE em
+`separacao_tiny`) põe em situação 9 toda linha com `marca_canal` de Temu; a linha fica (o sync não recria), só não aparece na fila.
+Não mexe no Tiny nem em `pedidos_tiny`. SQL + desfazer em `docs/separacao-temu-fora.sql`. No mesmo dia: o SKU **15832** deixou de ser
+o fardo de envelope 20x30 e é o kit de 3 × 15679 (trocado no Tiny em 04/12); os nomes antigos em `pedido_itens_tiny` e
+`separacao_tiny` foram corrigidos à mão (pedido guarda o nome da época).
+
 ## 5.0 Cron de TAG + aprovação (tiny-separacao processar-abertos) — 14/set/2026
 
 "Travou" duas vezes pelo mesmo motivo: o cron rodava em `*/5` (minutos cheios,
