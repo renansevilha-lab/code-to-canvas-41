@@ -34,6 +34,8 @@ const ANDANDO = new Set(["na_fila", "gerando"]);
 
 interface Variacao {
   sku: string; nome: string; quantidade: number; rotulo: string; pesoUnit: string;
+  /** A variação NÃO é kit no cadastro (o Tiny não terminou o kit): a quantidade veio do nome da opção. */
+  semKit: boolean;
   rascunhoId: string | null; temBriefing: boolean;
   imagem: IaRascunhoImagem | null; etapa: IaEtapa | null; url: string | null;
   /** Foto APROVADA do mesmo kit (mesmo produto base × mesma quantidade) em outro anúncio — entra sem gerar. */
@@ -61,9 +63,9 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
   const q = useQuery({
     queryKey: chave,
     queryFn: async (): Promise<Variacao[]> => {
-      const { data: vs, error } = await supabaseExternal.from("produtos").select("sku, nome").eq("sku_pai", sku).eq("ativo", true).order("sku");
+      const { data: vs, error } = await supabaseExternal.from("produtos").select("sku, nome, sku_base").eq("sku_pai", sku).eq("ativo", true).order("sku");
       if (error) throw error;
-      const vars = ((vs ?? []) as { sku: string; nome: string | null }[]).filter((v) => !soSkus || soSkus.includes(v.sku));
+      const vars = ((vs ?? []) as { sku: string; nome: string | null; sku_base: string | null }[]).filter((v) => !soSkus || soSkus.includes(v.sku));
       if (!vars.length) return [];
       const skus = vars.map((v) => v.sku);
       const [k, r, b] = await Promise.all([
@@ -89,9 +91,11 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
       return vars.map((v) => {
         const comp = kits.filter((x) => x.sku_kit === v.sku);
         // variação = kit de UM componente; fora disso vale 1 embalagem (quem decide é o operador, no Refazer)
-        const quantidade = comp.length === 1 ? Math.max(1, Math.round(Number(comp[0].quantidade) || 1)) : 1;
         const nome = v.nome ?? v.sku;
         const sufixo = nome.startsWith(`${nomePai} - `) ? nome.slice(nomePai.length + 3).trim() : "";
+        // sem kit no cadastro (o Tiny não terminou o kit da variação): a quantidade vem do nome da opção ("… - 3 un")
+        const doNome = Number((sufixo.match(/(d{1,2})s*(?:un|unid|pacote|embalag|saco|x)/i) ?? [])[1] ?? 0);
+        const quantidade = comp.length === 1 ? Math.max(1, Math.round(Number(comp[0].quantidade) || 1)) : doNome >= 1 ? doNome : 1;
         const p = extrairPeso(comp[0]?.nome_componente ?? "");
         const meus = new Set(rasc.filter((x) => x.sku === v.sku).map((x) => x.id));
         const minhas = imagens.filter((i) => meus.has(i.rascunho_id));
@@ -100,7 +104,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
         const imagem = minhas.find((i) => ANDANDO.has(etapaDe(i)?.status ?? ""))
           ?? [...minhas].sort((a, z) => String(z.gerado_em ?? "").localeCompare(String(a.gerado_em ?? "")))[0] ?? null;
         return {
-          sku: v.sku, nome, quantidade,
+          sku: v.sku, nome, quantidade, semKit: comp.length === 0,
           rotulo: sufixo || `${quantidade} ${quantidade === 1 ? "unidade" : "unidades"}`,
           pesoUnit: p ? `${p.valor}${p.unidade}` : "",
           rascunhoId: rasc.find((x) => x.sku === v.sku)?.id ?? null, temBriefing: comBriefing.has(v.sku),
@@ -145,6 +149,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
   }, [q.data]);
 
   const [aprovandoTodas, setAprovandoTodas] = useState(false);
+  const [obsPor, setObsPor] = useState<Record<string, string>>({});
 
   if (!vars.length) return null;
 
@@ -161,22 +166,25 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
     const [{ data: pai }, { data: kit }, { data: prod }] = await Promise.all([
       supabaseExternal.from("produtos").select("sku_base").eq("sku", sku).maybeSingle(),
       supabaseExternal.from("produto_kits").select("sku_componente").eq("sku_kit", skuVar),
-      supabaseExternal.from("produtos").select("foto_capa").eq("sku", skuVar).maybeSingle(),
+      supabaseExternal.from("produtos").select("foto_capa, sku_base").eq("sku", skuVar).maybeSingle(),
     ]);
     const base = (pai?.sku_base as string | null) ?? null;
     // o produto DA variação (o componente do kit): com cores (14/out), cada variação é de um produto diferente
     const comps = (kit ?? []) as { sku_componente: string }[];
-    const comp = comps.length === 1 ? comps[0].sku_componente : null;
+    // sem kit no cadastro, vale o produto base gravado na criação da variação
+    const comp = comps.length === 1 ? comps[0].sku_componente : comps.length === 0 ? ((prod?.sku_base as string | null) ?? null) : null;
     const { data: ex, error: e1 } = await supabaseExternal.from("ia_produto_extra").select("sku, foto_ref_path").in("sku", [skuVar, sku, ...(base ? [base] : []), ...(comp ? [comp] : [])]);
     if (e1) return `referência: ${e1.message}`;
     const ref = (x: string) => ((ex ?? []) as { sku: string; foto_ref_path: string | null }[]).find((l) => l.sku === x)?.foto_ref_path ?? null;
-    if (ref(skuVar)) return null;
+    // referência herdada do pai numa variação de OUTRO produto (ex.: grãos finos com a foto dos médios) não vale
+    const herdadaErrada = !!comp && !!base && comp !== base && !!ref(skuVar) && (ref(skuVar) === ref(sku) || ref(skuVar) === ref(base));
+    if (ref(skuVar) && !herdadaErrada) return null;
     // variação de um produto DIFERENTE do produto base do pai (outra cor/tipo): vale a foto dela, nunca a do pai.
     // Com foto no catálogo, a função de imagem já usa essa foto; sem, a referência do produto da cor — e, se ele
     // ainda não tem referência, a foto dele no Tiny é copiada agora (19/out: 16600/16604, kits de 15962/15963,
     // falhavam com "sem foto de referência" embora os dois produtos tenham foto no Tiny).
     if (comp && base && comp !== base) {
-      if (prod?.foto_capa) return null;
+      if (prod?.foto_capa && !herdadaErrada) return null;
       let daCor = ref(comp);
       if (!daCor) {
         try {
@@ -197,7 +205,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
   }
 
   /** Uma variação: referência → briefing → prompt → rascunho → fila. Devolve o erro (ou null). */
-  async function gerarUma(v: Variacao): Promise<string | null> {
+  async function gerarUma(v: Variacao, observacao?: string): Promise<string | null> {
     try {
       marca(v.sku, "foto de referência…");
       const erroRef = await garantirReferencia(v.sku);
@@ -216,7 +224,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
       }
       marca(v.sku, "escrevendo o prompt…");
       const capa = tipo === COM_SELO
-        ? { quantidade: String(v.quantidade), peso: v.pesoUnit, barra: "", faixa: v.rotulo, icones: "", fundo: "", sem_texto: false }
+        ? { quantidade: String(v.quantidade), peso: v.pesoUnit, barra: "", faixa: seloDe(v.rotulo), icones: "", fundo: "", sem_texto: false }
         : { quantidade: String(v.quantidade), peso: v.pesoUnit, barra: "", faixa: "", icones: "", fundo: "", sem_texto: true };
       const rp = await chamarIa("prompts-imagem", { sku: v.sku, canal, fotos: [tipo], forcar: true, capa });
       if (!((rp.prompts_escritos ?? []) as { tipo: string }[]).some((x) => x.tipo === tipo)) {
@@ -230,7 +238,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
         rascunhoId = String(data);
       }
       marca(v.sku, "pondo na fila…");
-      const ri = await chamarIa("imagens", { rascunho_id: rascunhoId, fotos: [tipo], modelo: modelo?.id });
+      const ri = await chamarIa("imagens", { rascunho_id: rascunhoId, fotos: [tipo], modelo: modelo?.id, observacao: observacao || undefined });
       if (!((ri.enfileiradas ?? []) as unknown[]).length) return ((ri.puladas ?? []) as { motivo: string }[])[0]?.motivo ?? "a foto não entrou na fila";
       return null;
     } catch (e) {
@@ -239,13 +247,13 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
     }
     finally { marca(v.sku); }
   }
-  async function gerar(alvo: Variacao[]) {
+  async function gerar(alvo: Variacao[], observacao?: string) {
     if (!alvo.length) return;
     const txt = alvo.length === 1 ? `a foto da variação ${alvo[0].rotulo}` : `${alvo.length} fotos (uma por variação)`;
     if (!window.confirm(`Gerar ${txt}? Custo estimado ${custo(alvo.length)}.\n\nCada foto mostra o produto no ambiente de uso, com a quantidade de embalagens da variação${tipo === COM_SELO ? " e um selo só com o peso/quantidade" : ", sem nenhum texto"}.`)) return;
     const falhas: string[] = [];
     for (const v of alvo) {
-      const erro = await gerarUma(v);
+      const erro = await gerarUma(v, observacao);
       if (erro) falhas.push(`${v.rotulo}: ${erro}`);
       void qc.invalidateQueries({ queryKey: chave });
     }
@@ -325,6 +333,15 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
                     <Link to="/ia/gerar" search={{ sku: v.sku, canal, empresa }} className="font-mono underline-offset-2 hover:underline">{v.sku}</Link>
                     {" · "}{v.quantidade} {v.quantidade === 1 ? "embalagem" : "embalagens"}
                   </div>
+                  {v.semKit && (
+                    <div className="text-[11px] text-amber-600 leading-tight" title="No cadastro esta variação ainda não é kit do produto base: a venda dela não baixa o estoque certo. Na lista de produtos, menu … do produto pai → Terminar os kits no Tiny.">
+                      não é kit no cadastro · quantidade lida do nome
+                    </div>
+                  )}
+                  {v.imagem && (
+                    <input className="h-6 w-full rounded border bg-background px-1.5 text-[11px]" placeholder="o que mudar? (opcional)" disabled={ocupado || !!fazendo}
+                      value={obsPor[v.sku] ?? ""} onChange={(e) => setObsPor({ ...obsPor, [v.sku]: e.target.value })} />
+                  )}
                   {st === "erro" && v.etapa?.erro && <div className="text-[11px] text-destructive line-clamp-2" title={v.etapa.erro}>{v.etapa.erro}</div>}
                   <div className="flex gap-1">
                     {st === "gerado" && (
@@ -333,7 +350,7 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
                       </Button>
                     )}
                     <Button size="sm" variant="outline" className="h-7 flex-1 gap-1 px-2 text-[11px]" disabled={ocupado || !!fazendo || !estiloAtivo}
-                      onClick={() => void gerar([v])}>
+                      onClick={() => void gerar([v], (obsPor[v.sku] ?? "").trim() || undefined).then(() => setObsPor((o) => ({ ...o, [v.sku]: "" })))}>
                       {v.imagem ? <><RotateCcw className="h-3.5 w-3.5" />Refazer</> : <><Sparkles className="h-3.5 w-3.5" />Gerar</>}
                     </Button>
                   </div>
@@ -346,6 +363,9 @@ export function FotosVariacoes({ sku, nomePai, canal, empresa, briefing, tiposAt
     </Card>
   );
 }
+
+/** Selo em DUAS linhas fixas ("Grãos Finos - 2 un" → "GRÃOS FINOS|2 UN"): sem isso a IA inventava a linha de cima. */
+const seloDe = (rotulo: string) => rotulo.split(/s+-s+/).map((p) => p.trim().toUpperCase()).filter(Boolean).slice(0, 2).join("|");
 
 const chaveKit = (componente: string, quantidade: number | string) => `${componente}|${Number(quantidade)}`;
 
