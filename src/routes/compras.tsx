@@ -30,6 +30,7 @@ import { ProtecaoPacking } from "@/components/fulfillment/ui/Packing";
 import { HostDialogosSep, confirmarSep } from "@/components/separacao/ui/dialogos";
 import { QuadroNovo } from "@/components/compras/ui/QuadroNovo";
 import { NotasEntrada } from "@/components/compras/ui/NotasEntrada";
+import { NotasServico } from "@/components/compras/ui/NotasServico";
 import { OrdemNova, type ItemTela } from "@/components/compras/ui/OrdemNova";
 import { RascunhoCompra, ehRascunhoSugestao } from "@/components/compras/ui/RascunhoCompra";
 import { Pilulas } from "@/components/compras/ui/pecas";
@@ -291,7 +292,9 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
   const { perfil } = usePerfil();
   const ehAdm = !!perfil?.modulos.includes("todos");
   const [confId, setConfId] = useState<number | null>(null);
-  const [aba, setAba] = useState<"quadro" | "notas">("quadro");
+  const [aba, setAba] = useState<"quadro" | "notas" | "servicos">("quadro");
+  // Notas de serviço (e a recarga da Flash) têm valores de pessoal: só financeiro.
+  const veServicos = ehAdm || !!perfil?.modulos.includes("financeiro");
   const [novaNf, setNovaNf] = useState(false);
   const [sincronizando, setSincronizando] = useState(false);
 
@@ -378,9 +381,10 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
               <h1 style={{ fontSize: 18, fontWeight: 600, margin: 0, letterSpacing: "-.01em" }}>Compras e Recebimento</h1>
               <div style={{ fontSize: 12, color: "var(--pm-t3)" }}>Ordens de compra do Tiny, conferência da carga e fechamento do recebimento</div>
             </div>
-            <Pilulas<"quadro" | "notas"> valor={aba} onValor={setAba} ops={[
-              { id: "quadro", nome: "Quadro" },
-              { id: "notas", nome: `Notas de entrada${notasNQ.data ? ` · ${notasNQ.data.total}` : ""}` },
+            <Pilulas<"quadro" | "notas" | "servicos"> valor={aba} onValor={setAba} ops={[
+              { id: "quadro" as const, nome: "Quadro" },
+              { id: "notas" as const, nome: `Notas de entrada${notasNQ.data ? ` · ${notasNQ.data.total}` : ""}` },
+              ...(veServicos ? [{ id: "servicos" as const, nome: "Notas de serviço" }] : []),
             ]} />
             <button type="button" onClick={onUsarAntigo}
               style={{ border: 0, background: "none", color: "var(--pm-t3)", cursor: "pointer", fontFamily: "inherit", fontSize: 12, textDecoration: "underline" }}>
@@ -395,6 +399,8 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
               onAbrir={setConfId} onChegou={(o) => void chegou(o)} onFeitoNoTiny={(o, passo) => void feitoNoTiny(o, passo)}
               onNovaEntrada={() => setNovaNf(true)} onIrNotas={() => setAba("notas")}
             />
+          ) : aba === "servicos" && veServicos ? (
+            <NotasServico autor={perfil?.nome ?? null} ehAdm={ehAdm} />
           ) : (
             <NotasEntrada ordens={ordens} autor={perfil?.nome ?? null} onAbrirOrdem={setConfId} onDarEntrada={() => setNovaNf(true)} />
           )}
