@@ -29,7 +29,7 @@ interface Painel {
     caixa: number; carteiras: number; mercado_pago: number; mercado_pago_dia: string | null;
     mercado_pago_por: Array<{ conta: number; saldo: number; dia: string }> | null; caixa_por: Carteira[] | null;
     receber: number; receber_por: Carteira[] | null; estoque: number; estoque_parado: number;
-    estoque_galpao: number | null; estoque_full: number | null;
+    estoque_galpao: number | null; estoque_full: number | null; estoque_acabado?: number | null; estoque_materia_prima?: number | null;
     pagar: number; pagar_mercadoria: number; pagar_30d: number; pagar_atrasado: number; giro: number;
   };
   ciclo: { estoque_dias: number | null; receber_dias: number | null; pagar_dias: number | null; ciclo_dias: number | null; cmv_dia: number; venda_dia: number; repasse_dia: number; compras_dia: number };
@@ -149,7 +149,7 @@ export function ContasAgrupadas({ filtro }: { filtro: (c: Conta) => boolean }) {
 }
 
 // ---------------------------------------------------------------- estoque (detalhe)
-export function EstoqueDetalhe() {
+export function EstoqueDetalhe({ materia }: { materia?: number | null } = {}) {
   const q = useQuery({ queryKey: ["financeiro", "estoque-valor"], queryFn: () => rpc<EstoqueDet>("dashboard_estoque_valor") });
   if (q.isLoading) return <div style={sub}>Carregando o estoque…</div>;
   if (q.error || !q.data) return <div style={{ ...sub, color: "var(--pm-r)" }}>Não consegui ler o estoque.</div>;
@@ -158,7 +158,13 @@ export function EstoqueDetalhe() {
     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
       <Linha nome="No galpão" valor={L(n(e.valor_geral))} />
       <Linha nome="Nos Fulls" nota={`Amazon ${L(n(e.full?.amazon))} · Mercado Livre ${L(n(e.full?.mercado_livre))} · Shopee ${L(n(e.full?.shopee))} · a caminho ${L(n(e.full?.a_caminho))}`} valor={L(n(e.valor_full))} />
-      <Linha forte nome="Estoque a custo" nota={e.cobertura_media_dias ? `≈ ${e.cobertura_media_dias} dias de venda` : undefined} valor={L(n(e.valor_total))} />
+      <Linha forte nome={materia != null ? "Produto acabado a custo" : "Estoque a custo"} nota={e.cobertura_media_dias ? `≈ ${e.cobertura_media_dias} dias de venda` : undefined} valor={L(n(e.valor_total))} />
+      {materia != null && (
+        <>
+          <Linha nome="Matéria-prima da produção" nota="farinha nos big bags, sacos e etiquetas, pelo saldo da Produção" valor={L(n(materia))} />
+          <Linha forte nome="Estoque total a custo" valor={L(n(e.valor_total) + n(materia))} />
+        </>
+      )}
       <div style={{ ...rot, margin: "10px 8px 2px" }}>Parado</div>
       <Linha nome="Excesso (mais de 120 dias de venda)" nota={`${e.parado.excesso.produtos} produtos`} valor={L(n(e.parado.excesso.valor))} tom="warn" />
       <Linha nome="Sem giro (não vendeu em 30 dias)" nota={`${e.parado.sem_giro.produtos} produtos`} valor={L(n(e.parado.sem_giro.valor))} tom="warn" />
@@ -394,7 +400,7 @@ export function PainelFinanceiro() {
           <div style={{ ...sub, padding: "0 8px 6px" }}>Clique em uma linha para abrir.</div>
           <Linha onClick={() => setAberto("caixa")} nome="Caixa" nota="carteiras Shopee + Mercado Pago" valor={L(c.caixa)} />
           <Linha onClick={() => setAberto("receber")} nome="A receber dos marketplaces" valor={L(c.receber)} />
-          <Linha onClick={() => setAberto("estoque")} nome="Estoque a custo" nota={`${L(c.estoque_parado)} parados`} valor={L(c.estoque)} />
+          <Linha onClick={() => setAberto("estoque")} nome="Estoque a custo" nota={`${n(c.estoque_materia_prima) > 0 ? `inclui ${L(n(c.estoque_materia_prima))} de matéria-prima · ` : ""}${L(c.estoque_parado)} parados`} valor={L(c.estoque)} />
           <Linha onClick={() => setAberto("fornecedores")} nome="− Fornecedores de mercadoria" valor={L(-c.pagar_mercadoria)} tom="bad" />
           <Linha onClick={() => setAberto("outras")} nome="− Pessoal, aluguel e demais contas" valor={L(-outras)} tom="bad" />
           <Linha forte nome="Capital de giro" valor={L(c.giro)} />
@@ -443,7 +449,7 @@ export function PainelFinanceiro() {
           <Link to="/fluxo-caixa" style={{ fontSize: 12, fontWeight: 500, color: "var(--pm-at)", textDecoration: "none", padding: "6px 8px" }}>Abrir o Fluxo de Caixa ›</Link>
         </div>
       );
-      case "estoque": return <EstoqueDetalhe />;
+      case "estoque": return <EstoqueDetalhe materia={c.estoque_materia_prima ?? null} />;
       case "fornecedores": return <ContasAgrupadas filtro={ehMerc} />;
       case "outras": return <ContasAgrupadas filtro={(x) => !ehMerc(x)} />;
       case "atrasadas": return <ContasAgrupadas filtro={(x) => x.faixa === "atrasado"} />;
@@ -558,7 +564,7 @@ export function PainelFinanceiro() {
           <div style={{ ...sub, marginBottom: 6 }}>O que a empresa tem para girar contra o que deve. Clique em uma linha.</div>
           <Linha aberto={aberto === "caixa"} onClick={() => abrir("caixa")} nome="Caixa" nota="carteiras + Mercado Pago" valor={L(c.caixa)} />
           <Linha aberto={aberto === "receber"} onClick={() => abrir("receber")} nome="A receber dos marketplaces" valor={L(c.receber)} />
-          <Linha aberto={aberto === "estoque"} onClick={() => abrir("estoque")} nome="Estoque a custo" nota={`${L(c.estoque_parado)} parados`} valor={L(c.estoque)} />
+          <Linha aberto={aberto === "estoque"} onClick={() => abrir("estoque")} nome="Estoque a custo" nota={`${n(c.estoque_materia_prima) > 0 ? `inclui ${L(n(c.estoque_materia_prima))} de matéria-prima · ` : ""}${L(c.estoque_parado)} parados`} valor={L(c.estoque)} />
           <Linha aberto={aberto === "fornecedores"} onClick={() => abrir("fornecedores")} nome="− Fornecedores de mercadoria" valor={L(-c.pagar_mercadoria)} tom="bad" />
           <Linha aberto={aberto === "outras"} onClick={() => abrir("outras")} nome="− Pessoal, aluguel e demais contas" valor={L(-outras)} tom="bad" />
           <Linha forte nome="Capital de giro" valor={L(c.giro)} />

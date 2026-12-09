@@ -163,3 +163,10 @@ $$;
 
 revoke all on function public.financeiro_painel() from public, anon;
 grant execute on function public.financeiro_painel() to authenticated, service_role;
+
+-- 09/dez/2026 (pedido do dono, opção A): o estoque do painel passa a somar a MATÉRIA-PRIMA da produção
+-- (view_producao_estoque: saldo positivo × custo médio ou de referência, a mesma conta do Balanço).
+-- capital.estoque = estoque_acabado + estoque_materia_prima; giro, liquidez com estoque e dias de estoque usam o total;
+-- o aviso "dinheiro parado em estoque" continua medido só contra o produto acabado.
+-- Aplicado trocando trechos da função no ar; a definição de antes está em debug_fulfillment
+-- (modulo 'financeiro-painel-ddl', etapa 'antes-09dez'). Desfazer = executar o campo resultado->>'def' dessa linha.
