@@ -30,7 +30,7 @@ interface Linha {
   preco: string; incluir: boolean;
 }
 interface AtributoMl { id: string; nome: string; obrigatorio: boolean; valor: string; opcoes: string[]; dica: string | null }
-interface Conferido { pendencias: string[]; avisos: string[]; existentes: { item_id: string; url?: string | null }[]; titulo?: string; atributos?: AtributoMl[]; limiteTitulo?: number }
+interface Conferido { pendencias: string[]; avisos: string[]; existentes: { item_id: string; url?: string | null }[]; titulo?: string; atributos?: AtributoMl[]; limiteTitulo?: number; ean?: string | null; eanOrigem?: string | null; eanMotivo?: string | null }
 interface Feito { sku: string; ok: boolean; item_id?: string; url?: string; erro?: string; pausado?: boolean }
 
 const ehQuantidade = (grade: string, valores: string[]) =>
@@ -49,6 +49,7 @@ function encurtar(t: string, max: number): string {
 const explica = (p: string) =>
   /aprove ao menos 1 foto/.test(p) ? "nenhuma foto aprovada neste produto: aprove as fotos na aba Fotos (as variações usam as fotos do produto pai)"
   : /family_name\.length_invalid/i.test(p) ? null // o mesmo do "título com N caracteres"
+  : /invalid_product_identifier/i.test(p) ? "o Mercado Livre recusou o código de barras (já usado em anúncio de outra marca): este produto precisa de EAN próprio"
   : p;
 
 export function VariacoesML({ sku, empresa, rascunho }: { sku: string; empresa: string; rascunho: IaRascunho | null }) {
@@ -154,7 +155,8 @@ export function VariacoesML({ sku, empresa, rascunho }: { sku: string; empresa: 
       try {
         const r = (await chamarPublicar("previa", { rascunho_id: rascunho.id, destino, opcoes: opcoes(l) })) as any;
         out[l.sku] = { pendencias: r.pendencias ?? [], avisos: r.avisos ?? [], existentes: r.existentes ?? [], titulo: r.previa?.titulo,
-          atributos: (r.previa?.atributos ?? []) as AtributoMl[], limiteTitulo: Number(r.previa?.limites?.titulo) || undefined };
+          atributos: (r.previa?.atributos ?? []) as AtributoMl[], limiteTitulo: Number(r.previa?.limites?.titulo) || undefined,
+          ean: r.previa?.ean ?? null, eanOrigem: r.previa?.ean_origem ?? null, eanMotivo: r.previa?.ean_motivo ?? null };
       } catch (e) { out[l.sku] = { erro: (e as Error).message }; }
       setConf({ ...out });
     }
@@ -280,7 +282,7 @@ export function VariacoesML({ sku, empresa, rascunho }: { sku: string; empresa: 
             <table className="w-full text-xs">
               <thead><tr className="text-left text-muted-foreground">
                 <th className="py-1 pr-2" /><th className="py-1 pr-2">SKU</th><th className="py-1 pr-2">Diferença</th><th className="py-1 pr-2">Qtd. pacote</th>
-                <th className="py-1 pr-2">Preço</th><th className="py-1">Conferência</th>
+                <th className="py-1 pr-2">Preço</th><th className="py-1 pr-2">EAN</th><th className="py-1">Conferência</th>
               </tr></thead>
               <tbody>
                 {linhas.map((l) => {
@@ -295,6 +297,11 @@ export function VariacoesML({ sku, empresa, rascunho }: { sku: string; empresa: 
                       <td className="py-1.5 pr-2 tabular-nums">{a.qtd ?? "—"}</td>
                       <td className="py-1.5 pr-2"><Input className="h-7 w-24 text-right tabular-nums text-xs" inputMode="decimal" value={l.preco} disabled={!!ocupado}
                         onChange={(e) => mudar(l.sku, { preco: e.target.value })} placeholder="preço" /></td>
+                      <td className="py-1.5 pr-2">
+                        {!c || "erro" in c ? <span className="text-muted-foreground">—</span>
+                          : c.ean ? <span className="font-mono" title={c.eanOrigem === "base" ? "o do produto base (1 unidade dele)" : "código próprio deste produto"}>{c.ean}</span>
+                          : <span className="text-amber-700 dark:text-amber-400" title={c.eanMotivo ?? ""}>ainda não temos EAN</span>}
+                      </td>
                       <td className="py-1.5 space-y-0.5">
                         {f ? (f.ok
                           ? <span className="text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" />criado {f.item_id}{f.pausado ? " · pausado" : ""}

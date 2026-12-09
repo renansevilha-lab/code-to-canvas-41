@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: anuncio-publicar v22 (09/dez/2026: nome próprio no Mercado Livre — opcoes.titulo ou titulos_loja["mercado_livre:<empresa>"]) · v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
+// Edge Function: anuncio-publicar v23 (09/dez/2026: no Mercado Livre o EAN só vai se for DESTE produto; sem EAN próprio = "ainda não temos EAN") · v22 (09/dez/2026: nome próprio no Mercado Livre — opcoes.titulo ou titulos_loja["mercado_livre:<empresa>"]) · v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
 // ----------------------------------------------------------------------------
 // Envia o anúncio montado na gestão DIRETO para o marketplace (pedido do dono).
 // SHOPEE e MERCADO LIVRE (ver docs/ia-fase3-publicacao-direta.md).
@@ -899,6 +899,69 @@ function planoFotos(d: Dados, op: Opcoes, idsAtuais: string[]) {
 }
 
 // ---------------------------------------------------------------- Mercado Livre · CRIAR
+// v23 (09/dez/2026, pedido do dono): o código de barras só vai ao Mercado Livre se for DESTE produto. O cadastro do Tiny
+// repete EANs entre produtos diferentes (o 7898774450243 está na farinha Ottz 16054/16799 e nas duas bases do Ecoprime
+// 16876/16877) e o kit criado pelo app herda o do base: mandado, o ML recusa com item.attribute.invalid_product_identifier
+// ("código usado no anúncio de outra marca"). Regra: o "dono" de cada produto que tem o código é ele mesmo (simples) ou o
+// componente (kit de 1 unidade); kit de várias unidades e produto pai não contam (herdaram). O código vale se o único dono
+// for o mesmo deste produto. Kit de várias unidades só usa código próprio dele (digitado ou registrado em
+// ia_produto_extra e que nenhum produto simples tenha). Sem código próprio = "ainda não temos EAN" e vai sem GTIN.
+type EanResolvido = { ean: string | null; origem: "digitado" | "proprio" | "base" | null; motivo: string | null };
+async function eanDoProduto(d: Dados, op: Opcoes, tinyGtin: string | null): Promise<EanResolvido> {
+  const sku = String(d.r.sku);
+  const limpo = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+  const digitado = limpo(op.gtin);
+  if (digitado) return gtinValido(digitado) ? { ean: digitado, origem: "digitado", motivo: null } : { ean: null, origem: null, motivo: `o código digitado ${digitado} não é um EAN válido` };
+  const [prodR, kitR] = await Promise.all([
+    db.from("produtos").select("gtin, tipo").eq("sku", sku).maybeSingle(),
+    db.from("produto_kits").select("sku_componente, quantidade").eq("sku_kit", sku),
+  ]);
+  const kit = (kitR.data ?? []) as any[];
+  const umaUnidadeDe = kit.length === 1 && (Number(kit[0].quantidade) || 1) === 1 ? String(kit[0].sku_componente) : "";
+  const multiKit = kit.length > 0 && !umaUnidadeDe;
+  const meuDono = umaUnidadeDe || sku;
+  const baseR = umaUnidadeDe ? await db.from("produtos").select("gtin").eq("sku", umaUnidadeDe).maybeSingle() : { data: null };
+  const candidatos = [...new Set([limpo(d.extra?.gtin), limpo(tinyGtin), limpo(prodR.data?.gtin), limpo((baseR.data as any)?.gtin)].filter(Boolean))];
+  if (!candidatos.length) return { ean: null, origem: null, motivo: "ainda não temos EAN para este produto" };
+  const conflitos: string[] = [];
+  for (const ean of candidatos) {
+    if (!gtinValido(ean)) { conflitos.push(`${ean} não é um EAN válido`); continue; }
+    const [pr, ex] = await Promise.all([
+      db.from("produtos").select("sku, tipo").eq("gtin", ean).eq("ativo", true).limit(200),
+      db.from("ia_produto_extra").select("sku").eq("gtin", ean).limit(200),
+    ]);
+    const detentores = [...new Set([...((pr.data ?? []) as any[]).map((x) => String(x.sku)), ...((ex.data ?? []) as any[]).map((x) => String(x.sku))])].filter((x) => x !== sku);
+    let donos = new Set<string>();
+    if (detentores.length) {
+      const [tipos, kits] = await Promise.all([
+        db.from("produtos").select("sku, tipo, ativo").in("sku", detentores),
+        db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_kit", detentores),
+      ]);
+      const tipoDe = new Map(((tipos.data ?? []) as any[]).filter((x) => x.ativo !== false).map((x) => [String(x.sku), String(x.tipo ?? "")]));
+      const kitsDe = new Map<string, any[]>();
+      for (const k of (kits.data ?? []) as any[]) kitsDe.set(String(k.sku_kit), [...(kitsDe.get(String(k.sku_kit)) ?? []), k]);
+      for (const h of detentores) {
+        const t = tipoDe.get(h);
+        if (t == null || t === "V") continue; // inativo ou produto pai: herdou
+        const ks = kitsDe.get(h) ?? [];
+        if (ks.length === 0) { donos.add(h); continue; }
+        if (ks.length === 1 && (Number(ks[0].quantidade) || 1) === 1) donos.add(String(ks[0].sku_componente));
+        // kit de várias unidades: herdou, não conta
+      }
+    }
+    donos.delete(meuDono);
+    if (multiKit) {
+      // kit de várias unidades: o código tem de ser só dele (nenhum produto simples ou kit de 1 com o mesmo)
+      if (donos.size === 0 && ean !== limpo((baseR.data as any)?.gtin) && ean === limpo(d.extra?.gtin)) return { ean, origem: "proprio", motivo: null };
+      conflitos.push(`${ean} é o código da unidade${donos.size ? ` (${[...donos].slice(0, 3).join(", ")})` : ""}, não deste kit`);
+      continue;
+    }
+    if (donos.size === 0) return { ean, origem: umaUnidadeDe ? "base" : "proprio", motivo: null };
+    conflitos.push(`${ean} também está no cadastro de ${[...donos].slice(0, 4).join(", ")}`);
+  }
+  return { ean: null, origem: null, motivo: `ainda não temos EAN próprio para este produto: ${conflitos.join("; ")}` };
+}
+
 async function montarCriarMl(d: Dados, op: Opcoes, token: string, conta: ContaMl, existentes: Existente[]) {
   const titulo0 = String(d.r.titulo ?? "").trim();
   // categoria: o ML sugere pelo título (e já adianta algumas características)
@@ -964,7 +1027,10 @@ async function montarCriarMl(d: Dados, op: Opcoes, token: string, conta: ContaMl
   const modeloAtr = atributos.find((a) => a.id === "MODEL");
   if (modeloAtr && termos.modelo && modeloAtr.valor === termos.modelo) avisos.push(`Modelo preenchido com os termos de busca que o título não cobre: "${termos.modelo}"`);
 
-  const gtin = String(op.gtin ?? d.extra?.gtin ?? tiny.gtin ?? "").replace(/\D/g, "") || null;
+  const eanR = await eanDoProduto(d, op, tiny.gtin ?? null);
+  const gtin = eanR.ean;
+  if (!gtin && eanR.motivo) avisos.push(`${eanR.motivo} — vai sem código de barras`);
+  else if (gtin && eanR.origem === "base") avisos.push(`código de barras ${gtin}: o do produto base (esta variação é 1 unidade dele)`);
   const total = (r: RespMl) => Number(r.body?.paging?.total) || 0;
   const tipo = op.tipo_anuncio === "gold_pro" || op.tipo_anuncio === "gold_special" ? String(op.tipo_anuncio)
     : (total(nPro) > total(nEsp) ? "gold_pro" : "gold_special");
@@ -1015,7 +1081,7 @@ async function montarCriarMl(d: Dados, op: Opcoes, token: string, conta: ContaMl
       loja: conta.nome, titulo: b.titulo, descricao: b.descricao, preco: b.preco, estoque, fora_do_ar: foraDoAr, sku: String(d.r.sku), medidas,
       categoria: cat ? { id: cat.id, caminho: cat.caminho } : (categoriaId ? { id: categoriaId, caminho: categoriaId } : null),
       categorias_sugeridas: idsSug.map((id) => ({ id, caminho: cats.find((c) => c.id === id)?.caminho ?? id })),
-      fotos: b.fotos, ean: gtin, tipo_anuncio: tipo, tipos_anuncio: TIPOS_ML,
+      fotos: b.fotos, ean: gtin, ean_origem: eanR.origem, ean_motivo: eanR.motivo, tipo_anuncio: tipo, tipos_anuncio: TIPOS_ML,
       atributos: atributos.map((a) => ({ id: a.id, nome: a.nome, obrigatorio: a.obrigatorio, valor: a.valor, opcoes: a.opcoes, dica: a.dica })),
       limites: { titulo: lim.titulo, fotos: lim.fotos },
     },
@@ -1127,7 +1193,7 @@ async function fluxoMl(d: Dados, op: Opcoes, modulo: string, body: Record<string
 
   // ------------------------------------------------ CRIAR
   if (mC) {
-    await db.from("ia_produto_extra").upsert({ sku: d.r.sku, ...mC.medidasSalvar, gtin: mC.gtin, ncm: d.extra?.ncm ?? mC.tiny.ncm ?? null }, { onConflict: "sku" });
+    await db.from("ia_produto_extra").upsert({ sku: d.r.sku, ...mC.medidasSalvar, gtin: mC.gtin ?? d.extra?.gtin ?? null, ncm: d.extra?.ncm ?? mC.tiny.ncm ?? null }, { onConflict: "sku" });
     try { mC.corpo.pictures = (await subirFotosMl(token, mC.previa.fotos)).map((id) => ({ id })); }
     catch (e) { return await falhar(String(e instanceof Error ? e.message : e)); }
     // sem repetição automática: um POST repetido criaria anúncio em dobro
