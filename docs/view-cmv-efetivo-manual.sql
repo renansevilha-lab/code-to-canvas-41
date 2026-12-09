@@ -5,7 +5,7 @@
 -- da família 16878) aparecia sem custo. Mesma regra da promo_mc_base desde 10/11: manual vigente > cadastro.
 -- Kit = soma dos componentes com o custo efetivo de cada um; kit com custo manual próprio usa o próprio.
 -- Medido antes de aplicar: 127 SKUs mudam (13 com custo manual + os kits que os levam), os demais idênticos.
--- Aplicada pelo cron de uso único `view-cmv-efetivo-manual` (09/12 22h37 BRT).
+-- Aplicada à mão em 09/12/2026 de dia, a pedido do dono (o cron agendado foi desagendado).
 
 create or replace view public.view_cmv_efetivo as
  WITH man AS (
