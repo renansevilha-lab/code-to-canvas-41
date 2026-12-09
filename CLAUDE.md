@@ -1639,6 +1639,8 @@ sem NF = pedido (`ancora_tipo` diz qual). Só a base — tela e ciclo de caixa d
   (:37) · 118 `financas` 10h47/22h47 UTC · 119 `extratos&etapa=lista` 10h53 ·
   120 `extratos&etapa=transacoes` 10h59 · 121 `devolucoes` 11h13.
 
+- **Etiqueta do TikTok na Separação (09/dez/2026, pedido do dono):** edge fn **`tiktok-etiqueta`** v1 (fonte no repositório, commit fixo): `?modulo=pdf&order_id=` = pedido → package_id (`GET /order/202309/orders`) → `GET /fulfillment/202309/packages/{id}/shipping_documents` (SHIPPING_LABEL, A6 = PDF 10×15) + rastreio; sem envio organizado = `liberado:false`. O navegador converte o PDF em ZPL (`src/lib/pdfZpl.ts`) e manda `POST ?modulo=imprimir {order_id, printer_id, zpl_b64}` → `print_enfileirar_se_proprio` + `impressao_etiquetas` (loja "TikTok"): mesmo controle da Shopee/ML (confirmação, preso, liberar o embalar, "já impresso não sai" na massa). Na tela, o TikTok da ACZ ("TikTok Shop ACZ") segue a rota pedido a pedido do ML (`imprimirMlPedidos` roteia por canal; `tiktokIntegrado()`); a "TikTok Shop l Bumi Pet" continua pelo painel do TikTok (loja não autorizada). Testado: PDF real do pedido 587670212351723242 e a recusa de impressora fora da fila; **impressão real ainda não feita** (o 1º uso na bancada é o teste). Multi SKU (`MultiSkuPanel`) ainda não imprime TikTok.
+
 ## 5.8.1 Nuvemshop (loja Bumi Pet Care) — conexão pela API, fase 1 (23/nov/2026)
 
 - Loja **8014425** (www.bumipet.com.br, plano Essencial, CNPJ ACZ). O app **Olist** (Tiny) está instalado
@@ -2675,6 +2677,55 @@ semanal do Pet Shop: buscas em alta e top 20 das categorias em que não atuamos)
   catálogo quando não há anúncio próprio). **Achado:** nas 8 posições em que "aparecíamos" (18/out),
   TODAS eram catálogo em que participamos — nenhum anúncio próprio no top 20. Tela e card mostram
   "nosso anúncio" × "participamos do catálogo".
+- **Quanto vende cada produto do Top 20 de Areias — estimativa pelas avaliações (07/dez/2026, pedido do dono).** A API não dá
+  vendas de terceiro (`/products/{id}/items` = 403 agora; `/reviews/item/{id}` só para anúncio nosso) e a página pública lida do
+  servidor cai na tela de verificação (não contornar). Pelo Chrome logado do dono a página pública entrega: a lista
+  `/mais-vendidos/MLB251837` (19–20 produtos), em cada produto a faixa "+N vendidos" (só degraus: +500, +1000, +5 mil, +10 mil,
+  +50 mil, +100 mil) e o total de avaliações, e `/noindex/catalog/reviews/{pid}/search?objectId=&siteId=MLB&isItem=false|true&
+  offset=&limit=15&order=dateCreated` = avaliações COM TEXTO com a data (para de responder perto de 315; produto MLBU usa o id do
+  anúncio com `isItem=true`). **Calibração com a nossa Bumi 4 kg** (os 6 anúncios do 15984 são UM produto de catálogo, MLB70053204):
+  37 avaliações em 30 dias ÷ 519 pedidos 10 dias antes = **7,1%** (pela API, por mês de compra: 8,2% ago, 8,8% set, 6,5% out;
+  mediana de 12 dias entre compra e avaliação). Pedidos por dia estimados em 07/dez (avaliações de 07/11 a 06/12 ÷ 7,1%): 1º Kadi
+  fina ~517 · 2º Granulado Mandioca + Minerais ~291 · 3º–6º 79 a 122 · 7º–11º 42 a 66 · 12º–18º 21 a 39 · 19º ~14 · **Bumi 4 kg
+  17** (real: 501 pedidos / 578 unidades em 30 dias; nunca entrou no Top 20 em 51 dias de coleta; melhor semana 205 un).
+  Leitura: a Bumi está na linha do 19º–20º; para entrar e ficar (15º–18º) ~30 pedidos/dia; Top 10 ~45 a 65; Top 5 ~80 a 120.
+  Margem de erro ±30% (a taxa de avaliação dos concorrentes pode ser outra) e o ML não diz se o ranking conta unidades, pedidos
+  ou valor. Banco: `pesquisa_ml_vendidos` (retrato do dia), `pesquisa_ml_avaliacoes_dia` (dia em UTC),
+  `pesquisa_ml_vendidos_gravar(categoria, snapshot, series)` (só service_role) e `view_pesquisa_ml_vendas_estimadas`; resumo +
+  desfazer em `docs/pesquisa-ml-vendidos.sql`. Coleta diária = tarefa agendada LOCAL do app do Claude
+  **`pesquisa-ml-vendidos-diario`** (08h10–08h20; só roda com o app e o Chrome abertos; ~21 páginas de produto + ~80 de
+  avaliações por dia; para se o ML pedir verificação). Sem tela no app ainda. Achado: o 2º lugar (catálogo MLB69613562, R$ 24,39)
+  é o produto em que o nosso Bento Mix 16452 participava até 24/10 — hoje o anúncio está em outro catálogo (MLB2087917487).
+  **Conferência da taxa com outros 12 produtos nossos (07/dez, `/reviews/item/{mlb}` com `buying_date`, compras de ago–out ÷
+  pedidos do SKU no ML Ottz):** areias 15983 Mya 4 kg 3,1% (7/227) · 14420 Kit 2 Great Pets 6,0% · 16069 6,6% · 15919 7,9% ·
+  15989 8,8% · 15836 10,1% · 16011 11,4%; outras categorias 15227 Xô Gatinho 3,9% · 14563 6,1% · 15102 7,4% · 14560 11,1%;
+  Bumi 4 kg 7,6% (71/933). Somados sem a Bumi: **6,5%** (89/1.362; só areias 6,1%). Ou seja, a taxa central confere (as
+  estimativas subiriam ~10% com 6,5%), mas entre produtos ela vai de ~3% a ~11%: a margem de ±30% vale para a MÉDIA de um
+  grupo de posições; para UM produto isolado o real pode ser de −35% a +100% do estimado. Não servem para calibrar: anúncio em
+  catálogo dividido com outros vendedores (14751 = 37%, 14259 = 92%: as avaliações são de todos) e pai de variações (15422, a
+  venda cai nos SKUs filhos). A API de avaliações dá 429 fácil: 1 chamada a cada ~1 s (`pg_sleep`) passou.
+  **Números reais do painel do vendedor (08/dez, prints do dono — ML › Comparação com a concorrência, "Mês em andamento" =
+  01/12 a parte de 07/12, ~7 dias; a nossa linha, 316 vendas / 389 un / R$ 14.837, fica entre o acumulado de 06 e de 07/12 do
+  banco).** É ranking de VENDEDOR na categoria, valores dos outros em faixas ("+1.900" = pelo menos): 1º +R$ 179 mil · +3.500
+  vendas · +16.700 visitas; 3º +R$ 56,6 mil · +1.900 · +12.100; 12º +R$ 27,1 mil · +640 · +5.100; 24º +R$ 16,2 mil · +300 ·
+  +2.100; **nós 26º: R$ 14.837 · 316 vendas · 4.960 visitas · conversão 6,4%** (os outros, vendas ÷ visitas: 12% a 21%). O
+  anúncio principal de cada um confere a estimativa: Granulado Mandioca + Minerais +1.900 vendas ≈ 270/dia (estimado 291);
+  areia de R$ 70 do 12º +420 ≈ 60/dia (estimado 42, se for o EcoMia); Granulado de madeira +200 ≈ 29/dia (estimado 14, o
+  dobro); Kadi fina +2.100 ≈ 300/dia num anúncio (estimado 517 no produto inteiro). Linha de entrada do Top 20 = ~200 vendas
+  por semana (~29/dia); a Bumi 4 kg fez 148 pedidos em 01–07/12 (21/dia). Painel do anúncio da Bumi 4 kg (30 dias até 07/12):
+  540 vendas / 621 un / R$ 23.622 / conversão 9,1% = os 6 anúncios do 15984 juntos (banco, com cancelados: 538 / 619 /
+  R$ 23.539). A queda de 14,7% é a **falta de estoque no Full de 08 a 16/11** (10 pedidos pelo Full em 9 dias; 9,6 pedidos/dia
+  no total); nos outros 21 dias foram 21,5/dia, igual aos 30 dias anteriores (21,0). Desde 01/12 quase tudo sai pelo Full
+  (146 de 148 pedidos), ~24 un/dia; em 07/12 havia 71 un no Full e nada a caminho.
+  **Adestradores = categoria `MLB277779` "Repelentes Líquidos" (Pet Shop > Cães > Adestramento), mesma coleta feita à mão em
+  08/dez** (22 produtos gravados em `pesquisa_ml_vendidos`; a tarefa diária NÃO cobre esta categoria; a lista pública tem 18
+  produtos e mistura antipulgas e remédio). Taxa de avaliação dos nossos 4 produtos de lá: 9,7% nos últimos 30 dias (38/391)
+  e 7,0% em ago–out pela API (49/703) → usado 8% (a view usa a taxa da Bumi, 7,1%, para qualquer categoria). Poucas
+  avaliações por produto (9 a 50 em 30 dias): margem de ±40%. Pedidos/dia estimados: 1º Afasta Cães e Gatos Pet Life ~116 ·
+  3º a 7º 13 a 22 · 8º a 14º 5 a 14 · **15º a 18º 4 a 7**. Nossos (reais, 30 dias até 07/12): 15102 141 pedidos, 15227 136,
+  14563 124, 14560 104 — cada um já no nível do fim da lista, e desde 25/11 em 5 a 15 por dia; nenhum está na lista como
+  anúncio próprio (só o catálogo MLB47367435 em que participamos com o 11538, sem venda nossa). Full em 07/12: 15227, 14563 e
+  14564 zerados, 15102 com 4, 14560 com 61; o 14563 (só vende pelo Full) parou em 01/12.
 
 ## 5.9.6 Pesquisa de produtos — Amazon (19/out/2026)
 
@@ -5764,3 +5815,11 @@ dono; (2) falta de estoque → balanço 0 no Tiny + conferência na Shopee —
   começar; combine quem mexe em quê.
 - **Idioma:** português do Brasil, no código e na conversa.
 - **Ao propor decisão, ofereça opções (A/B/C)** com o trade-off de cada uma.
+
+## 5.20 Família Ecoprime: cadastro, estoque e envio à Shopee só pelo app (08/dez/2026, pedido do dono)
+
+Bases 16876 (grãos médios) e 16877 (grãos finos), pai 16878 e 8 variações-kit (16880/82/83/90 = 1–4× 16876; 16893/94/95/96 = 1–4× 16877). Decisões: saldo de partida = só o produzido no sistema; envio de estoque só à Shopee; a cada 10 min; reserva de 10 un; o 16069 fica FORA do envio (segue pelo Tiny).
+- **Saldo pelo sistema** ligado nos dois bases (`estoque_sistema_sku`, partida 0 em 05/12 17h BRT + lotes 49 e 50 = 200 e 220). A baixa é no PEDIDO pago (`sis_venda`), não na nota nem no envio; cancelado estorna sozinho.
+- **Kits no app:** 16894/95/96 gravados em `produto_kits` + `tipo = 'K'` por SQL (no Tiny seguem simples). Trava contra a leitura do Tiny: tabela `produto_cadastro_app` + gatilhos `trg_cadastro_app_produto` (tipo não muda) e `trg_cadastro_app_kit` (kit não é apagado/alterado), salvo `set_config('app.cadastro_app','1',true)`. SQL + desfazer em `docs/produto-cadastro-app.sql`; criação agendada pelo cron `produto-cadastro-app-criar` (08/dez 22h37 BRT, SQL em `debug_fulfillment` id 5796, se desagenda). Conferir: `select to_regclass('public.produto_cadastro_app')`.
+- **Envio à Shopee:** `estoque` **v6** (deploy 8, commit 52e350c) `?modulo=enviar-shopee[&confirmar=1]`: só os bases de `ENVIA_SHOPEE` (constante no código: 16876, 16877) e os kits de um componente só deles; disponível = piso((saldo − 10) ÷ unidades do kit); acha os anúncios pelo espelho e por `ia_publicacao`, lê cada um AO VIVO nas duas lojas e manda só o que difere (`product/update_stock`); registro em `debug_fulfillment` modulo `estoque-envio-shopee`. Sem `confirmar` = simulação. **Sem cron e sem envio real ainda** (a família não tem anúncio; o 1º envio real é o teste). Os anúncios têm de ser criados pelo app e NÃO ligados ao produto no Tiny (senão o Tiny regrava o estoque).
+- O pedido continua passando pelo Tiny (separação, etiqueta, endereço da nota).

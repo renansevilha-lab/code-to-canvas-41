@@ -78,6 +78,7 @@ import {
 import { rotuloCanal } from "@/lib/canais";
 import { useObsSeparacao, editarObsSeparacao, ObsLinha } from "@/lib/separacaoObs";
 import { buscarMlFlex } from "@/lib/mlFlex";
+import { pdfParaZpl } from "@/lib/pdfZpl";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { idade, int as intBR, LOGO } from "@/components/dashboard/formato";
 import {
@@ -1573,6 +1574,65 @@ async function imprimirPedidoMlApi(
 }
 
 /**
+ * TikTok: só a loja da ACZ ("TikTok Shop ACZ") está conectada ao app. A "TikTok
+ * Shop l Bumi Pet" não autorizou o app — essa segue pelo painel do TikTok.
+ */
+function tiktokIntegrado(m: string | null): boolean {
+  const s = (m ?? "").toLowerCase();
+  return s.includes("tiktok") && s.includes("acz");
+}
+
+/**
+ * Etiqueta do TikTok (09/dez/2026): o tiktok-etiqueta devolve o PDF 10×15 do
+ * pacote; aqui ele vira ZPL (lib/pdfZpl, o mesmo das etiquetas da Amazon) e
+ * volta para a função, que põe na fila da impressora e grava o mesmo controle
+ * de impressão da Shopee e do ML (confirmação, preso, liberação do embalar).
+ */
+async function imprimirPedidoTiktokApi(
+  orderId: string,
+  printerId: number,
+  printerNome?: string,
+): Promise<boolean> {
+  const base = `${EXTERNAL_URL}/functions/v1/tiktok-etiqueta`;
+  const headers = { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}`, apikey: EXTERNAL_PUBLISHABLE_KEY };
+  const resp = await fetch(`${base}?modulo=pdf&order_id=${encodeURIComponent(orderId)}`, { headers });
+  const data = (await resp.json().catch(() => ({}))) as {
+    erro?: string; liberado?: boolean; motivo?: string; status?: string;
+    etiquetas?: { pacote: string; pdf_b64: string }[];
+  };
+  if (data.liberado === false) {
+    toast.warning(`TikTok ${orderId}: etiqueta ainda não disponível`, { description: data.motivo ?? `status ${data.status ?? "?"}`, duration: 10000 });
+    return false;
+  }
+  if (!resp.ok || data.erro || !data.etiquetas?.length) {
+    toast.error(`Falha ao buscar a etiqueta TikTok ${orderId}`, { description: data.erro ?? `HTTP ${resp.status}` });
+    return false;
+  }
+  let enviadas = 0;
+  for (const e of data.etiquetas) {
+    const bin = atob(e.pdf_b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const { zpl } = await pdfParaZpl(bytes);
+    const zplB64 = btoa(unescape(encodeURIComponent(zpl)));
+    const r = await fetch(`${base}?modulo=imprimir`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ order_id: orderId, printer_id: printerId, zpl_b64: zplB64 }),
+    });
+    const j = (await r.json().catch(() => ({}))) as { enviado?: boolean; motivo?: string; erro?: string };
+    if (!r.ok || !j.enviado) {
+      toast.error(`TikTok ${orderId}: não foi para a impressora`, { description: j.erro ?? j.motivo ?? `HTTP ${r.status}` });
+      continue;
+    }
+    enviadas++;
+  }
+  if (enviadas === 0) return false;
+  toast.success(`Etiqueta TikTok ${orderId} enviada`, { description: printerNome ?? "" });
+  return true;
+}
+
+/**
  * Etiquetas do ML de uma lista de pedidos, uma a uma — o ML nao tem lote na API
  * (cada envio tem a sua etiqueta). Usado pelos dois caminhos da tela: o
  * botao do painel de lotes e o "Imprimir etiqueta" da fila (por SKU).
@@ -1586,9 +1646,13 @@ async function imprimirMlPedidos(
   let ok = 0, semConta = 0;
   const okSns: string[] = [];
   for (const p of pedidos) {
-    if (!mlContaIntegrada(p.marca_canal)) { semConta++; continue; }
+    const ehTiktok = marcaToCanal(p.marca_canal) === "tiktok";
+    if (ehTiktok ? !tiktokIntegrado(p.marca_canal) : !mlContaIntegrada(p.marca_canal)) { semConta++; continue; }
     try {
-      if (await imprimirPedidoMlApi(p.numero_ecommerce, printerId, printerNome)) { ok++; okSns.push(p.numero_ecommerce); }
+      const foi = ehTiktok
+        ? await imprimirPedidoTiktokApi(p.numero_ecommerce, printerId, printerNome)
+        : await imprimirPedidoMlApi(p.numero_ecommerce, printerId, printerNome);
+      if (foi) { ok++; okSns.push(p.numero_ecommerce); }
     } catch {
       /* imprimirPedidoMlApi ja avisa o operador; segue para o proximo */
     }
@@ -1712,7 +1776,8 @@ function PedidosDoSku({
             const loja = marcaToLoja(p.marca_canal);
             const canal = marcaToCanal(p.marca_canal);
             const mlNaoIntegrado = canal === "mercadolivre" && !mlContaIntegrada(p.marca_canal);
-            const semEtiqueta = canal === "tiktok" || canal === "outro" || mlNaoIntegrado || (canal === "shopee" && (loja === null || loja === "tiktok"));
+            const ttNaoIntegrado = canal === "tiktok" && !tiktokIntegrado(p.marca_canal);
+            const semEtiqueta = ttNaoIntegrado || canal === "outro" || mlNaoIntegrado || (canal === "shopee" && (loja === null || loja === "tiktok"));
             const key = `ped:${p.numero_ecommerce}`;
             const ocupado = imprimindoKey === key || embalandoKey === key || reportando === p.separacao_id;
             const estado: EstadoImpressao = p.separacao_id != null ? (estadosPorSep?.get(p.separacao_id) ?? "ausente") : "ausente";
@@ -1721,7 +1786,7 @@ function PedidosDoSku({
               : estado === "forcado" ? { t: "✓ forçada", c: "var(--pm-g)" }
               : estado === "sent" ? { t: "enviada · sem confirmação", c: "var(--pm-am)" }
               : estado === "error" ? { t: "erro na impressão", c: "var(--pm-r)" }
-              : { t: semEtiqueta ? (canal === "tiktok" ? "etiqueta pelo TikTok" : mlNaoIntegrado ? "pelo painel do ML" : "sem etiqueta pelo app") : "sem etiqueta", c: "var(--pm-t3)" };
+              : { t: semEtiqueta ? (ttNaoIntegrado ? "etiqueta pelo TikTok" : mlNaoIntegrado ? "pelo painel do ML" : "sem etiqueta pelo app") : "sem etiqueta", c: "var(--pm-t3)" };
             const dias = diasAtePrazo(p.ship_by_date);
             const prazo = !p.ship_by_date || dias === null ? "—" : dias < 0 ? `venceu ${fmtPrazoData(p.ship_by_date)}` : dias === 0 ? "hoje" : dias === 1 ? "amanhã" : fmtPrazoData(p.ship_by_date);
             const logo = canal === "mercadolivre" ? LOGO.mercadolivre : canal === "tiktok" ? LOGO.tiktok : canal === "shopee" ? LOGO.shopee : null;
@@ -1729,7 +1794,7 @@ function PedidosDoSku({
             const flex = p.separacao_id != null && !!flexSeps?.has(p.separacao_id);
             const menu: ItemMenu[] = [
               {
-                t: canal === "tiktok" ? "Etiqueta: o TikTok não usa o app" : mlNaoIntegrado ? "Etiqueta: conta SVL, use o painel do ML" : "Imprimir só este",
+                t: ttNaoIntegrado ? "Etiqueta: TikTok da Bumi, use o painel do TikTok" : mlNaoIntegrado ? "Etiqueta: conta SVL, use o painel do ML" : "Imprimir só este",
                 disabled: semEtiqueta || imprimindoKey !== null, onClick: () => onImprimir(p),
               },
               { t: "Marcar este embalado", sub: liberado ? undefined : estado === "sent" ? "aguardando a impressora" : "imprima antes", disabled: !liberado || embalandoKey !== null, onClick: () => onEmbalar(p) },
@@ -1816,11 +1881,11 @@ function PedidosDoSku({
           {pedidos.map((p, i) => {
             const loja = marcaToLoja(p.marca_canal);
             const canal = marcaToCanal(p.marca_canal);
-            const isTiktok = canal === "tiktok";
+            const isTiktok = canal === "tiktok" && !tiktokIntegrado(p.marca_canal);
             // Canal que o app não sabe etiquetar (Temu, etc.) — botão desligado
             // em vez de deixar clicar e falhar na cara do operador.
             const mlNaoIntegrado = canal === "mercadolivre" && !mlContaIntegrada(p.marca_canal);
-            const semEtiqueta = canal === "tiktok" || canal === "outro" || mlNaoIntegrado ||
+            const semEtiqueta = isTiktok || canal === "outro" || mlNaoIntegrado ||
               (canal === "shopee" && (loja === null || loja === "tiktok"));
             const key = `ped:${p.numero_ecommerce}`;
             const busyImp = imprimindoKey === key;
@@ -1860,7 +1925,7 @@ function PedidosDoSku({
                       >
                         <Printer className="h-3.5 w-3.5 mr-2" />
                         {isTiktok
-                          ? "Etiqueta (TikTok não usa o app)"
+                          ? "Etiqueta (TikTok da Bumi — use o painel)"
                           : mlNaoIntegrado
                             ? "Etiqueta (conta SVL — use o painel ML)"
                             : canal === "mercadolivre"
@@ -3480,7 +3545,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       let skTiktok = 0, skNoLote = 0;
       for (const p of (data ?? []) as PedidoSepRow[]) {
         const canal = marcaToCanal(p.marca_canal);
-        if (canal === "mercadolivre") {
+        if (canal === "mercadolivre" || (canal === "tiktok" && tiktokIntegrado(p.marca_canal))) {
           if (!p.numero_ecommerce) { skNoLote++; continue; }
           const chave = p.tag_lote ?? "";
           const atual = mlPorTag.get(chave) ?? [];
@@ -3782,7 +3847,10 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     const key = `ped:${p.numero_ecommerce}`;
     const canal = marcaToCanal(p.marca_canal);
     const loja = marcaToLoja(p.marca_canal);
-    if (canal === "tiktok") { toast.error("TikTok não usa etiqueta do app"); return; }
+    if (canal === "tiktok" && !tiktokIntegrado(p.marca_canal)) {
+      toast.error("TikTok da Bumi não está conectado ao app", { description: "Imprima este pedido pelo painel do TikTok.", duration: 8000 });
+      return;
+    }
     if (canal === "outro") {
       toast.error(`Canal sem etiqueta pelo app: ${rotuloCanal(p.marca_canal)}`);
       return;
@@ -3805,7 +3873,9 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     }
     setImprimindoKey(key);
     try {
-      if (canal === "mercadolivre") {
+      if (canal === "tiktok") {
+        await imprimirPedidoTiktokApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
+      } else if (canal === "mercadolivre") {
         await imprimirPedidoMlApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
       } else {
         await imprimirPedidoApi(loja as "ottz" | "svl", p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
@@ -4322,7 +4392,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           );
       } else {
         acao = { tipo: "imprimir", rotulo: "Imprimir etiqueta", onClick: () => void imprimirComTag(item), disabled: travado };
-        if (canal === "tiktok") nota = "TikTok: etiqueta pelo painel do TikTok";
+        if (canal === "tiktok") nota = "TikTok: ACZ sai pelo app, Bumi pelo painel do TikTok";
         else if ((agg?.error ?? 0) > 0) nota = `${agg?.error} com erro na impressão · imprima de novo`;
       }
       const obs = obsSepQ.data?.get(`linha|${key}`);
