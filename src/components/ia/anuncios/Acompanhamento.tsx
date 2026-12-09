@@ -15,13 +15,15 @@ import { int } from "@/components/dashboard/formato";
 import { AnaliseAnuncioAds } from "@/components/ads/AnaliseAnuncioAds";
 import { BlocoOQueFazer, PainelTestesAB, chamarTesteAb, marcacoesDoItem, useMarcacoes } from "@/components/ads/MarcacoesTeste";
 
-export type Visao = "noar" | "produtos" | "mudancas";
+export type Visao = "noar" | "produtos" | "mudancas" | "estoque";
 export type BuscaVisao = {
   ver?: string; q?: string; loja?: string; at?: string; ord?: string; mud7?: string; teste?: string; p?: number; f?: string; campo?: string;
   /** marketplace (sem valor = todos) · dias = período de Anúncios no ar ("30"; padrão 7) · per = período de Mudanças ("7"; padrão 30) */
   mk?: string; dias?: string; per?: string;
   /** composição do anúncio em Anúncios no ar: simples | kit | misto (sem valor = todos) */
   tk?: string;
+  /** visão Estoque (09/dez): gi = situação do giro, lei = leitura do estoque, sv = sem vender há, eo = ordem, loc = onde */
+  gi?: string; lei?: string; sv?: string; eo?: string; loc?: string;
 };
 
 type Mudanca = {
@@ -127,9 +129,9 @@ const selectCx: CSSProperties = { border: 0, background: "transparent", fontSize
 const cab: CSSProperties = { fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--pm-t2)" };
 const sub: CSSProperties = { fontSize: 11, color: "var(--pm-t2)" };
 
-/** Seletor das três visões da aba (Produtos · Anúncios no ar · Mudanças). */
+/** Seletor das visões da aba (Produtos · Anúncios no ar · Mudanças · Estoque). */
 export function SeletorVisao({ ver, onVer }: { ver: Visao; onVer: (v: Visao) => void }) {
-  const ops: { id: Visao; nome: string }[] = [{ id: "produtos", nome: "Produtos" }, { id: "noar", nome: "Anúncios no ar" }, { id: "mudancas", nome: "Mudanças" }];
+  const ops: { id: Visao; nome: string }[] = [{ id: "produtos", nome: "Produtos" }, { id: "noar", nome: "Anúncios no ar" }, { id: "mudancas", nome: "Mudanças" }, { id: "estoque", nome: "Estoque" }];
   return (
     <div style={{ display: "flex", gap: 2, padding: 3, border: "1px solid var(--pm-bc)", borderRadius: 12, background: "var(--pm-s)" }}>
       {ops.map((o) => {
