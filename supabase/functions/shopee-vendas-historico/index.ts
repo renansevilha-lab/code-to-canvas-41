@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-vendas-historico v4 (09/dez/2026: levantamento de perdas na logística — perdas-hist e perdas-carteira) — só LÊ na Shopee
+// Edge Function: shopee-vendas-historico v5 (09/dez/2026: levantamento de perdas — perdas-hist, perdas-dev2, perdas-travados, perdas-carteira) — só LÊ na Shopee
 // ----------------------------------------------------------------------------
 // Pedido do dono: histórico de faturamento de ANTES do Tiny. A conta Ottz só existe no Tiny
 // desde 01/01/2025; a loja Ottz da Shopee devolve pedidos pela API desde 2021 (testado: jun/2021
@@ -234,6 +234,137 @@ Deno.serve(async (req) => {
     // Uma janela de 15 dias por chamada (devoluções CRIADAS na janela): detalhe do pedido (situação do pacote),
     // repasse (escrow: reembolso descontado e ajuste/compensação) e rastreio. Grava o resultado em
     // debug_fulfillment (modulo 'shopee-perdas-hist', etapa '<loja>:<de>'), substituindo a janela. Só LÊ na Shopee.
+    // v5 (09/dez/2026) — devoluções COM o produto voltando (e as que não terminaram): detalhe da devolução
+    // (situação da logística reversa, rastreio da volta, prazo) e o repasse do pedido. etapa '<loja>:<de>[:Nd]'.
+    if (modulo === "perdas-dev2") {
+      const de = u.searchParams.get("de") ?? "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(de)) return json({ ok: false, erro: "informe de=YYYY-MM-DD" }, 400);
+      const dias = Math.min(15, Math.max(1, Number(u.searchParams.get("dias") ?? 15)));
+      const c = await ctxShopee(LOJAS[loja]);
+      const prazo = Date.now() + 42_000;
+      const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, dias)) - 1;
+      const rets: any[] = [];
+      for (let p = 0; p < 40; p++) {
+        const r = await sGet(c, "/api/v2/returns/get_return_list", { page_no: String(p), page_size: "50", create_time_from: String(ini), create_time_to: String(fim) });
+        if (r?.error) return json({ ok: false, de, erro: `devoluções: ${r.error} ${r.message ?? ""}`.trim() }, 502);
+        rets.push(...(r?.response?.return ?? []));
+        if (!r?.response?.more) break;
+      }
+      const finais = ["ACCEPTED", "REFUND_PAID", "COMPLETED", "CANCELLED", "CLOSED"];
+      const alvo = rets.filter((x) => x.needs_logistics === true && String(x.status) !== "CANCELLED" && String(x.status) !== "CLOSED" || !finais.includes(String(x.status)));
+      const det = new Map<string, any>();
+      for (let i = 0; i < alvo.length; i += 8) {
+        if (Date.now() > prazo - 14_000) break;
+        const rs = await Promise.all(alvo.slice(i, i + 8).map((x) => sGet(c, "/api/v2/returns/get_return_detail", { return_sn: String(x.return_sn) })));
+        rs.forEach((r, k) => { if (!r?.error) det.set(String(alvo[i + k].return_sn), r?.response ?? {}); });
+      }
+      // rastreio da volta só de quem não chegou
+      const voltas = new Map<string, any>();
+      const naoChegou = alvo.filter((x) => { const d = det.get(String(x.return_sn)); return d && d.logistics_status && d.logistics_status !== "LOGISTICS_DELIVERY_DONE"; });
+      for (let i = 0; i < naoChegou.length; i += 8) {
+        if (Date.now() > prazo - 8_000) break;
+        const rs = await Promise.all(naoChegou.slice(i, i + 8).map((x) => sGet(c, "/api/v2/returns/get_reverse_tracking_info", { return_sn: String(x.return_sn) })));
+        rs.forEach((r, k) => { if (!r?.error) voltas.set(String(naoChegou[i + k].return_sn), r?.response ?? {}); });
+      }
+      const sns = [...new Set(alvo.map((x) => String(x.order_sn)))];
+      const esc = new Map<string, any>();
+      for (let i = 0; i < sns.length; i += 50) {
+        if (Date.now() > prazo - 3_000) break;
+        const r = await sPost(c, "/api/v2/payment/get_escrow_detail_batch", { order_sn_list: sns.slice(i, i + 50) });
+        const resp = r?.response; const its: any[] = Array.isArray(resp) ? resp : (resp?.escrow_detail_list ?? resp?.list ?? []);
+        for (const it of its) { const d = it?.escrow_detail ?? it; if (d?.order_sn && d?.order_income) esc.set(String(d.order_sn), d.order_income); }
+      }
+      const N = (v: any) => (v == null || v === "" ? null : Number(v));
+      const linhas = alvo.map((x) => {
+        const d = det.get(String(x.return_sn)); const v = voltas.get(String(x.return_sn)); const e = esc.get(String(x.order_sn));
+        const evs: any[] = v?.tracking_info ?? [];
+        const ult = evs[0];
+        return {
+          return_sn: String(x.return_sn), order_sn: String(x.order_sn), status: x.status, motivo: x.reason, criada: diaBRT(Number(x.create_time)),
+          atualizada: x.update_time ? diaBRT(Number(x.update_time)) : null, reembolso: N(x.refund_amount), com_logistica: x.needs_logistics ?? null,
+          texto: String(x.text_reason ?? "").slice(0, 140),
+          ret_logistica: d?.logistics_status ?? null, ret_rastreio: d?.tracking_number ?? null,
+          ret_prazo_vendedor: Number(d?.return_seller_due_date) > 0 ? diaBRT(Number(d.return_seller_due_date)) : null,
+          ret_comp: d?.seller_compensation ? { status: d.seller_compensation.seller_compensation_status ?? null, valor: N(d.seller_compensation.seller_compensation_amount ?? d.seller_compensation.amount) } : null,
+          itens: (d?.item ?? []).map((it: any) => `${it.variation_sku || it.item_sku || "?"} x${it.amount} ${String(it.name ?? "").slice(0, 60)}`).join(" + "),
+          volta_status: v?.reverse_logistics_status ?? null, volta_n: evs.length,
+          volta_ult: ult ? [diaBRT(Number(ult.update_time)), String(ult.tracking_description ?? ult.description ?? "").slice(0, 100)] : null,
+          esc: e ? { escrow: N(e.escrow_amount), reembolso_vendedor: N(e.seller_return_refund), ajuste: N(e.total_adjustment_amount), frete_reverso: N(e.reverse_shipping_fee) } : null,
+        };
+      });
+      const faltou = { detalhe: alvo.length - det.size, escrow: sns.length - esc.size, volta: naoChegou.length - voltas.size };
+      const etapa = `${loja}:${de}` + (dias === 15 ? "" : `:${dias}d`);
+      await db.from("debug_fulfillment").delete().eq("modulo", "shopee-perdas-dev2").eq("etapa", etapa);
+      const ins = await db.from("debug_fulfillment").insert({ modulo: "shopee-perdas-dev2", etapa, status_http: faltou.detalhe || faltou.escrow || faltou.volta ? 206 : 200, resultado: { loja, de, dias, devolucoes: rets.length, alvo: alvo.length, faltou, linhas } });
+      return json({ ok: !ins.error, de, dias, devolucoes: rets.length, alvo: alvo.length, faltou, banco: ins.error?.message ?? null });
+    }
+    // v5 — pedidos que nunca terminaram (SHIPPED, PROCESSED, TO_RETURN, IN_CANCEL) e os CANCELADOS depois de coletados.
+    if (modulo === "perdas-travados") {
+      const de = u.searchParams.get("de") ?? "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(de)) return json({ ok: false, erro: "informe de=YYYY-MM-DD" }, 400);
+      const dias = Math.min(15, Math.max(1, Number(u.searchParams.get("dias") ?? 15)));
+      const c = await ctxShopee(LOJAS[loja]);
+      const prazo = Date.now() + 42_000;
+      const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, dias)) - 1;
+      const STATUS = ["SHIPPED", "PROCESSED", "TO_RETURN", "IN_CANCEL", "READY_TO_SHIP", "CANCELLED"];
+      const lista: { sn: string; st: string }[] = [];
+      for (const st of STATUS) {
+        let cursor = "";
+        for (let p = 0; p < 30; p++) {
+          const r = await sGet(c, "/api/v2/order/get_order_list", { time_range_field: "create_time", time_from: String(ini), time_to: String(fim), page_size: "100", cursor, order_status: st });
+          if (r?.error) return json({ ok: false, de, erro: `lista ${st}: ${r.error} ${r.message ?? ""}`.trim() }, 502);
+          for (const o of r?.response?.order_list ?? []) lista.push({ sn: String(o.order_sn), st });
+          if (!r?.response?.more) break;
+          cursor = String(r.response.next_cursor ?? ""); if (!cursor) break;
+        }
+      }
+      const ped = new Map<string, any>();
+      const sns0 = [...new Set(lista.map((x) => x.sn))];
+      for (let i = 0; i < sns0.length; i += 50) {
+        if (Date.now() > prazo - 16_000) break;
+        const r = await sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: sns0.slice(i, i + 50).join(","), response_optional_fields: "order_status,package_list,item_list,total_amount,shipping_carrier,create_time,update_time,pay_time,cancel_by,cancel_reason,buyer_cancel_reason" });
+        if (r?.error) continue;
+        for (const o of r?.response?.order_list ?? []) ped.set(String(o.order_sn), o);
+      }
+      // cancelado só interessa se o pacote chegou a ser coletado (perdido, falha, coletado)
+      const coletado = (o: any) => /PICKUP_DONE|DELIVERY_FAILED|LOST|DELIVERY_DONE/.test(String(o?.package_list?.[0]?.logistics_status ?? ""));
+      const alvo = sns0.filter((sn) => { const o = ped.get(sn); return o && (o.order_status !== "CANCELLED" || coletado(o)); });
+      const esc = new Map<string, any>();
+      for (let i = 0; i < alvo.length; i += 50) {
+        if (Date.now() > prazo - 10_000) break;
+        const r = await sPost(c, "/api/v2/payment/get_escrow_detail_batch", { order_sn_list: alvo.slice(i, i + 50) });
+        const resp = r?.response; const its: any[] = Array.isArray(resp) ? resp : (resp?.escrow_detail_list ?? resp?.list ?? []);
+        for (const it of its) { const d = it?.escrow_detail ?? it; if (d?.order_sn && d?.order_income) esc.set(String(d.order_sn), d.order_income); }
+      }
+      const trk = new Map<string, any>();
+      for (let i = 0; i < alvo.length; i += 8) {
+        if (Date.now() > prazo - 4_000) break;
+        const rs = await Promise.all(alvo.slice(i, i + 8).map((sn) => sGet(c, "/api/v2/logistics/get_tracking_info", { order_sn: sn })));
+        rs.forEach((r, k) => { if (!r?.error) trk.set(alvo[i + k], r?.response ?? {}); });
+      }
+      const N = (v: any) => (v == null || v === "" ? null : Number(v));
+      const linhas = alvo.map((sn) => {
+        const o = ped.get(sn); const e = esc.get(sn); const t = trk.get(sn); const evs: any[] = t?.tracking_info ?? []; const ult = evs[0];
+        return {
+          order_sn: sn, status: o.order_status, pedido_dia: diaBRT(Number(o.create_time)), atualizado: o.update_time ? diaBRT(Number(o.update_time)) : null,
+          pago: o.pay_time ? diaBRT(Number(o.pay_time)) : null, total: N(o.total_amount), pacote: o.package_list?.[0]?.logistics_status ?? null,
+          transportadora: o.shipping_carrier ?? o.package_list?.[0]?.shipping_carrier ?? null, cancel_by: o.cancel_by || null,
+          cancel_motivo: String(o.cancel_reason || o.buyer_cancel_reason || "").slice(0, 100) || null,
+          itens: (o.item_list ?? []).map((it: any) => `${it.model_sku || it.item_sku || "?"} x${it.model_quantity_purchased} ${String(it.item_name ?? "").slice(0, 60)}`).join(" + "),
+          esc: e ? { escrow: N(e.escrow_amount), reembolso_vendedor: N(e.seller_return_refund), ajuste: N(e.total_adjustment_amount), custo: N(e.original_cost_of_goods_sold) } : null,
+          rastreio_status: t?.logistics_status ?? null, rastreio_n: evs.length,
+          ult_evento: ult ? [diaBRT(Number(ult.update_time)), ult.logistics_status, String(ult.description ?? "").slice(0, 100)] : null,
+        };
+      });
+      const porStatus: Record<string, number> = {};
+      for (const x of lista) porStatus[x.st] = (porStatus[x.st] ?? 0) + 1;
+      const faltou = { pedido: sns0.length - ped.size, escrow: alvo.length - esc.size, rastreio: alvo.length - trk.size };
+      const etapa = `${loja}:${de}` + (dias === 15 ? "" : `:${dias}d`);
+      await db.from("debug_fulfillment").delete().eq("modulo", "shopee-perdas-travados").eq("etapa", etapa);
+      const ins = await db.from("debug_fulfillment").insert({ modulo: "shopee-perdas-travados", etapa, status_http: faltou.pedido || faltou.escrow || faltou.rastreio ? 206 : 200, resultado: { loja, de, dias, por_status: porStatus, alvo: alvo.length, faltou, linhas } });
+      return json({ ok: !ins.error, de, dias, por_status: porStatus, alvo: alvo.length, faltou, banco: ins.error?.message ?? null });
+    }
+
     if (modulo === "perdas-hist") {
       const de = u.searchParams.get("de") ?? "";
       if (!/^\d{4}-\d{2}-\d{2}$/.test(de)) return json({ ok: false, erro: "informe de=YYYY-MM-DD" }, 400);
