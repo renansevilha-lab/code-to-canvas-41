@@ -285,6 +285,41 @@ Deno.serve(async (req: Request) => {
       const r = await tt(c, "POST", path, q, filtros);
       return json({ modulo, alvo, path, http: r.http, code: r.code, message: r.message, bytes: r.txt.length, cru: r.txt.slice(0, corte) });
     }
+    if (modulo === "etiqueta-sonda") {
+      // SÓ LEITURA (09/dez/2026, pergunta do dono: dá para imprimir a etiqueta do TikTok pelo sistema?).
+      // Pedido aguardando coleta → package_id (GET order) → GET shipping_documents (SHIPPING_LABEL).
+      // Não devolve endereço nem nome: só se a etiqueta veio, o tipo e o tamanho do arquivo.
+      let pedido = url.searchParams.get("pedido") || "";
+      if (!pedido) {
+        const { data } = await db.from("tiktok_pedidos").select("id").in("status", ["AWAITING_COLLECTION"]).order("criado_em_tt", { ascending: false }).limit(1);
+        pedido = String(data?.[0]?.id ?? "");
+      }
+      if (!pedido) return json({ erro: "nenhum pedido aguardando coleta no espelho" }, 404);
+      const o = await tt(c, "GET", "/order/202309/orders", { ids: pedido });
+      let pacotes: string[] = [], status = null as unknown;
+      try {
+        const j = JSON.parse(o.txt); const ord = j?.data?.orders?.[0] ?? {};
+        status = ord.status ?? null;
+        pacotes = [...new Set([...(ord.packages ?? []).map((p: any) => String(p.id)), ...(ord.line_items ?? []).map((l: any) => String(l.package_id ?? "")).filter(Boolean)])];
+      } catch { /* resposta não é JSON */ }
+      const docs: any[] = [];
+      for (const pk of pacotes.slice(0, 2)) {
+        for (const tamanho of ["A6", "A5"]) {
+          const d = await tt(c, "GET", `/fulfillment/202309/packages/${pk}/shipping_documents`, { document_type: "SHIPPING_LABEL", document_size: tamanho });
+          let docUrl = "", tracking = "";
+          try { const j = JSON.parse(d.txt); docUrl = String(j?.data?.doc_url ?? ""); tracking = String(j?.data?.tracking_number ?? ""); } catch { /* */ }
+          let arquivo: unknown = null;
+          if (docUrl) {
+            const f = await fetch(docUrl);
+            const buf = new Uint8Array(await f.arrayBuffer());
+            arquivo = { http: f.status, tipo: f.headers.get("content-type"), bytes: buf.length, inicio: new TextDecoder().decode(buf.slice(0, 8)) };
+          }
+          docs.push({ pacote: pk, tamanho, http: d.http, code: d.code, message: d.message, tem_doc_url: !!docUrl, tem_rastreio: !!tracking, arquivo });
+          if (docUrl) break;
+        }
+      }
+      return json({ modulo, pedido, status, http_pedido: o.http, code_pedido: o.code, pacotes, docs });
+    }
     if (modulo === "get") {
       const livre = url.searchParams.get("caminho") || "";
       if (!new RegExp("^/affiliate_seller/20[0-9]{4}/[A-Za-z0-9_/-]+$").test(livre)) return json({ erro: "caminho inválido" }, 400);
