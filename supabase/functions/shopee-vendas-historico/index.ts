@@ -79,6 +79,21 @@ async function sGet(c: Ctx, path: string, params: Record<string, string>): Promi
   }
 }
 
+async function sPost(c: Ctx, path: string, body: unknown): Promise<any> {
+  for (let i = 0; ; i++) {
+    const ts = Math.floor(Date.now() / 1000);
+    const url = new URL(`${SHOPEE_HOST}${path}`);
+    url.searchParams.set("partner_id", String(c.partnerId)); url.searchParams.set("timestamp", String(ts));
+    url.searchParams.set("access_token", c.token); url.searchParams.set("shop_id", String(c.shopId));
+    url.searchParams.set("sign", await hmacHex(c.partnerKey, `${c.partnerId}${path}${ts}${c.token}${c.shopId}`));
+    let out: any;
+    try { const r = await fetch(url.toString(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); const txt = await r.text(); try { out = JSON.parse(txt); } catch { out = { error: "resposta_nao_json", message: txt.slice(0, 200) }; } }
+    catch (e) { out = { error: "rede", message: String((e as Error)?.message ?? e) }; }
+    if (out?.error && /rate|limit|server|rede|nao_json|timeout/i.test(String(out.error)) && i < 2) { await pausa(1500 * (i + 1)); continue; }
+    return out;
+  }
+}
+
 /** order_sn dos pedidos CRIADOS de `de` a `ate` (dias de Brasília, no máximo 15). */
 async function listar(c: Ctx, de: string, ate: string, maxPaginas: number, prazo: number): Promise<{ sns: string[]; mais: boolean; erro?: string }> {
   const sns: string[] = []; let cursor = "";
@@ -224,7 +239,9 @@ Deno.serve(async (req) => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(de)) return json({ ok: false, erro: "informe de=YYYY-MM-DD" }, 400);
       const c = await ctxShopee(LOJAS[loja]);
       const prazo = Date.now() + 42_000;
-      const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, 15)) - 1;
+      const dias = Math.min(15, Math.max(1, Number(u.searchParams.get("dias") ?? 15)));
+      const t0 = Date.now();
+      const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, dias)) - 1;
       const rets: any[] = [];
       for (let p = 0; p < 40; p++) {
         const r = await sGet(c, "/api/v2/returns/get_return_list", { page_no: String(p), page_size: "50", create_time_from: String(ini), create_time_to: String(fim) });
@@ -244,13 +261,22 @@ Deno.serve(async (req) => {
         if (r?.error) return json({ ok: false, de, erro: `pedido: ${r.error} ${r.message ?? ""}`.trim() }, 502);
         for (const o of r?.response?.order_list ?? []) ped.set(String(o.order_sn), o);
       }
-      // repasse (escrow) — 1 chamada por pedido, 8 ao mesmo tempo
+      const tPedido = Date.now() - t0;
+      // repasse (escrow): em lote de 50; o que o lote não trouxer vai 1 a 1
       const esc = new Map<string, any>();
-      for (let i = 0; i < sns.length; i += 8) {
-        if (Date.now() > prazo - 12_000) break;
-        const rs = await Promise.all(sns.slice(i, i + 8).map((sn) => sGet(c, "/api/v2/payment/get_escrow_detail", { order_sn: sn })));
-        rs.forEach((r, k) => { if (!r?.error) esc.set(sns[i + k], r?.response?.order_income ?? {}); });
+      for (const l of lotes) {
+        if (Date.now() > prazo - 10_000) break;
+        const r = await sPost(c, "/api/v2/payment/get_escrow_detail_batch", { order_sn_list: l });
+        const resp = r?.response; const its: any[] = Array.isArray(resp) ? resp : (resp?.escrow_detail_list ?? resp?.list ?? []);
+        for (const it of its) { const d = it?.escrow_detail ?? it; if (d?.order_sn && d?.order_income) esc.set(String(d.order_sn), d.order_income); }
       }
+      const semEsc = sns.filter((sn) => !esc.has(sn));
+      for (let i = 0; i < semEsc.length; i += 8) {
+        if (Date.now() > prazo - 8_000) break;
+        const rs = await Promise.all(semEsc.slice(i, i + 8).map((sn) => sGet(c, "/api/v2/payment/get_escrow_detail", { order_sn: sn })));
+        rs.forEach((r, k) => { if (!r?.error) esc.set(semEsc[i + k], r?.response?.order_income ?? {}); });
+      }
+      const tEscrow = Date.now() - t0;
       // rastreio só de quem não foi entregue
       const trk = new Map<string, any>();
       const semEntrega = sns.filter((sn) => { const pk = ped.get(sn)?.package_list?.[0]?.logistics_status; return pk && pk !== "LOGISTICS_DELIVERY_DONE"; });
@@ -280,10 +306,11 @@ Deno.serve(async (req) => {
         };
       });
       const faltou = { escrow: sns.length - esc.size, rastreio: semEntrega.length - trk.size, pedido: sns.length - ped.size };
-      const etapa = `${loja}:${de}`;
+      const tempos = { pedido_ms: tPedido, escrow_ms: tEscrow, total_ms: Date.now() - t0 };
+      const etapa = `${loja}:${de}` + (dias === 15 ? "" : `:${dias}d`);
       await db.from("debug_fulfillment").delete().eq("modulo", "shopee-perdas-hist").eq("etapa", etapa);
-      const ins = await db.from("debug_fulfillment").insert({ modulo: "shopee-perdas-hist", etapa, status_http: faltou.escrow || faltou.rastreio || faltou.pedido ? 206 : 200, resultado: { loja, de, devolucoes: rets.length, por_status: porStatus, reembolsadas: reemb.length, faltou, linhas } });
-      return json({ ok: !ins.error, de, devolucoes: rets.length, reembolsadas: reemb.length, faltou, banco: ins.error?.message ?? null });
+      const ins = await db.from("debug_fulfillment").insert({ modulo: "shopee-perdas-hist", etapa, status_http: faltou.escrow || faltou.rastreio || faltou.pedido ? 206 : 200, resultado: { loja, de, dias, devolucoes: rets.length, por_status: porStatus, reembolsadas: reemb.length, faltou, linhas } });
+      return json({ ok: !ins.error, de, dias, devolucoes: rets.length, reembolsadas: reemb.length, faltou, tempos, banco: ins.error?.message ?? null });
     }
     // carteira: lançamentos que não são o repasse normal (compensação, ajuste, Acelera, reembolso), por janela de 15 dias
     if (modulo === "perdas-carteira") {
