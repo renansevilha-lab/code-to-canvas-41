@@ -296,9 +296,15 @@ serve(async (req) => {
         const descAtivo = antes.lista.find((p) => String(p?.type).toUpperCase() === "PRICE_DISCOUNT" && ["started", "pending"].includes(String(p?.status)));
         linha.natal_faixa = natal ? { min: natal.min_discounted_price, max: natal.max_discounted_price, status: natal.status } : null;
         if (confirmar) {
-          linha.natal = natal ? await aplicarItem(supabase, token, { mlb: it.mlb, promocaoId: NATAL, tipo: "DEAL", dealPrice: Math.min(it.natal, Number(natal.max_discounted_price ?? it.natal)), por })
-            : { ok: false, mensagem: "o ML não oferece a campanha Natal para este anúncio agora" };
-          if (it.livre && !descAtivo) {
+          // nunca abaixo do preço combinado com o dono: se o ML só aceita menos, pula
+          const maxNatal = Number(natal?.max_discounted_price ?? 0);
+          linha.natal = !natal ? { ok: false, mensagem: "o ML não oferece a campanha Natal para este anúncio agora" }
+            : maxNatal + 0.001 < it.natal ? { pulado: `o ML só aceita até R$ ${maxNatal} (combinado R$ ${it.natal})` }
+            : await aplicarItem(supabase, token, { mlb: it.mlb, promocaoId: NATAL, tipo: "DEAL", dealPrice: it.natal, por });
+          const candLivre = antes.lista.find((p) => String(p?.type).toUpperCase() === "PRICE_DISCOUNT" && String(p?.status) === "candidate");
+          if (it.livre && !descAtivo && candLivre && Number(candLivre.max_discounted_price ?? 0) + 0.001 < it.livre) {
+            linha.livre = { pulado: `o ML só aceita até R$ ${candLivre.max_discounted_price} (combinado R$ ${it.livre})` };
+          } else if (it.livre && !descAtivo) {
             const body = { promotion_type: "PRICE_DISCOUNT", deal_price: it.livre, start_date: agoraBRT, finish_date: "2026-12-12T23:59:59" };
             const r = await mlSend(token, "POST", `/seller-promotions/items/${it.mlb}?app_version=v2`, body);
             const msg = r.ok ? null : motivoML(r.body);
