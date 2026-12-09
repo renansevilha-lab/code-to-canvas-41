@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: anuncio-publicar v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
+// Edge Function: anuncio-publicar v22 (09/dez/2026: nome próprio no Mercado Livre — opcoes.titulo ou titulos_loja["mercado_livre:<empresa>"]) · v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
 // ----------------------------------------------------------------------------
 // Envia o anúncio montado na gestão DIRETO para o marketplace (pedido do dono).
 // SHOPEE e MERCADO LIVRE (ver docs/ia-fase3-publicacao-direta.md).
@@ -1970,6 +1970,15 @@ Deno.serve(async (req) => {
       const baseAtual = String(d.r.titulo ?? "").replace(/\s+/g, " ").trim();
       if (tl?.titulo && tl.base === baseAtual) d.r = { ...d.r, titulo: tl.titulo };
       else if (tl?.titulo) d.avisosCapa.push("o título próprio desta loja foi feito para um título antigo do anúncio: vai o título do anúncio (refaça o título da loja)");
+    }
+    // v22: nome próprio no Mercado Livre (o family_name aceita só ~60 caracteres; o título do anúncio serve à Shopee, que aceita 120).
+    // opcoes.titulo vale na hora; senão o salvo em memoria_calculo.titulos_loja["mercado_livre:<empresa>"], se feito a partir do título atual.
+    if (d.r.canal === "mercado_livre") {
+      const digitado = typeof op.titulo === "string" ? op.titulo.replace(/\s+/g, " ").trim() : "";
+      const tl = d.r.memoria_calculo?.titulos_loja?.[`mercado_livre:${d.r.empresa}`] as { titulo?: string; base?: string } | undefined;
+      const baseAtual = String(d.r.titulo ?? "").replace(/\s+/g, " ").trim();
+      if (digitado) d.r = { ...d.r, titulo: digitado.slice(0, 200) };
+      else if (tl?.titulo && tl.base === baseAtual) d.r = { ...d.r, titulo: tl.titulo };
     }
     if (quem.ensaio && d.r.canal !== "amazon") return json({ erro: "faça login no app (sessão de usuário exigida)" }, 401);
     if ((d.r.canal === "mercado_livre" || d.r.canal === "amazon") && op.variacao) {
