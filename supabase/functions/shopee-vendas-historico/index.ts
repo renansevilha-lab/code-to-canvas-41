@@ -306,13 +306,14 @@ Deno.serve(async (req) => {
       const c = await ctxShopee(LOJAS[loja]);
       const prazo = Date.now() + 42_000;
       const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, dias)) - 1;
-      const STATUS = ["SHIPPED", "PROCESSED", "TO_RETURN", "IN_CANCEL", "READY_TO_SHIP", "CANCELLED"];
+      const STATUS = ["SHIPPED", "PROCESSED", "IN_CANCEL", "READY_TO_SHIP", "INVOICE_PENDING", "CANCELLED"];
+      const errosLista: string[] = [];
       const lista: { sn: string; st: string }[] = [];
       for (const st of STATUS) {
         let cursor = "";
         for (let p = 0; p < 30; p++) {
           const r = await sGet(c, "/api/v2/order/get_order_list", { time_range_field: "create_time", time_from: String(ini), time_to: String(fim), page_size: "100", cursor, order_status: st });
-          if (r?.error) return json({ ok: false, de, erro: `lista ${st}: ${r.error} ${r.message ?? ""}`.trim() }, 502);
+          if (r?.error) { errosLista.push(`${st}: ${r.error} ${r.message ?? ""}`.trim()); break; }
           for (const o of r?.response?.order_list ?? []) lista.push({ sn: String(o.order_sn), st });
           if (!r?.response?.more) break;
           cursor = String(r.response.next_cursor ?? ""); if (!cursor) break;
@@ -358,11 +359,11 @@ Deno.serve(async (req) => {
       });
       const porStatus: Record<string, number> = {};
       for (const x of lista) porStatus[x.st] = (porStatus[x.st] ?? 0) + 1;
-      const faltou = { pedido: sns0.length - ped.size, escrow: alvo.length - esc.size, rastreio: alvo.length - trk.size };
+      const faltou = { pedido: sns0.length - ped.size, escrow: alvo.length - esc.size, rastreio: alvo.length - trk.size, lista: errosLista.length };
       const etapa = `${loja}:${de}` + (dias === 15 ? "" : `:${dias}d`);
       await db.from("debug_fulfillment").delete().eq("modulo", "shopee-perdas-travados").eq("etapa", etapa);
-      const ins = await db.from("debug_fulfillment").insert({ modulo: "shopee-perdas-travados", etapa, status_http: faltou.pedido || faltou.escrow || faltou.rastreio ? 206 : 200, resultado: { loja, de, dias, por_status: porStatus, alvo: alvo.length, faltou, linhas } });
-      return json({ ok: !ins.error, de, dias, por_status: porStatus, alvo: alvo.length, faltou, banco: ins.error?.message ?? null });
+      const ins = await db.from("debug_fulfillment").insert({ modulo: "shopee-perdas-travados", etapa, status_http: faltou.pedido || faltou.escrow || faltou.rastreio || faltou.lista ? 206 : 200, resultado: { loja, de, dias, por_status: porStatus, alvo: alvo.length, faltou, erros_lista: errosLista, linhas } });
+      return json({ ok: !ins.error, de, dias, por_status: porStatus, alvo: alvo.length, faltou, erros_lista: errosLista, banco: ins.error?.message ?? null });
     }
 
     if (modulo === "perdas-hist") {
