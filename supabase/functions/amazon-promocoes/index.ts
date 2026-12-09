@@ -305,8 +305,9 @@ Deno.serve(async (req) => {
       const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(b.chave ?? "")));
       const hexChave = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
       const LISTA_09DEZ = new Set(["15984_FBA", "15987", "16330_FBA", "15820", "DF-CLWD-07BZ", "16024_FBA", "15819", "15836", "16025_FBA", "16310", "16163", "16023_FBA", "16309"]);
-      const chaveOk = modulo === "oferta" && hexChave === "5676630aecffc3c07826525e31e1ecc4655c8d97bfe29b768a1294bfedc061f5"
-        && Date.now() < Date.parse("2026-12-11T03:00:00Z") && ((b.itens ?? []) as any[]).every((x) => LISTA_09DEZ.has(String(x.sku)));
+      const skusPedido = modulo === "oferta" ? ((b.itens ?? []) as any[]).map((x) => String(x.sku)) : ((b.skus ?? []) as any[]).map((x) => String(x));
+      const chaveOk = hexChave === "5676630aecffc3c07826525e31e1ecc4655c8d97bfe29b768a1294bfedc061f5"
+        && Date.now() < Date.parse("2026-12-11T03:00:00Z") && skusPedido.length > 0 && skusPedido.every((x) => LISTA_09DEZ.has(x));
       if (confirmar) {
         if (chaveOk) quem = "Renan (pedido no chat em 09/dez/2026)";
         else { const u = await exigirUsuario(req); if (u instanceof Response) return u; quem = u.nome; }
