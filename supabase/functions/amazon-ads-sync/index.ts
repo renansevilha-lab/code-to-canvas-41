@@ -644,6 +644,65 @@ serve(async (req) => {
       return json({ ok: true, confirmar, editar, criar });
     }
 
+    if (modulo === "ajustes-09dez") {
+      // TEMPORÁRIO: itens 1 a 3 do relatório de 09/12, aprovados pelo dono no chat
+      // ("pode fazer os 3"). Lista fechada; sem &confirmar=1 = só leitura/prévia.
+      // 1) pausa as 3 campanhas de Areia Biodegradável (Gatissimo Carvão sem estoque);
+      // 2) negativa (exata, na campanha) 3 termos sem venda na Kit 2 Great Pets e lê o aumento por posição;
+      // 3) negativa o próprio ASIN da Bumi 4 kg na automática da Bumi Mandioca.
+      // Negativa que já existe não é recriada. Só o hash da chave fica no código.
+      const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(u.searchParams.get("chave") || ""));
+      const hex = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      if (hex !== "9b4739a9c64379da0f607ae465b5eabaeebeadea913d82017a991b4358c3abc6" || Date.now() > Date.parse("2026-12-11T03:00:00Z")) return json({ ok: false, erro: "fora do ar" }, 403);
+      const c = cs.find((x) => x.conta === "ottz") ?? cs[0];
+      const confirmar = u.searchParams.get("confirmar") === "1";
+      const quem: Quem = { id: null, nome: "Renan (pedido no chat em 09/dez/2026)" };
+      const BIO = ["71225181658022", "39875734606385", "177415839796572"];
+      const KIT2 = "77539496357087";
+      const TERMOS = ["areia para gato", "areia para gato mandioca", "areia biodegradável para gato"];
+      const BUMI_AUTO = "41746199959264";
+      const ASIN = "B0GZLQVHQM";
+      const CT_CNK = "application/vnd.spCampaignNegativeKeyword.v3+json";
+      const CT_NT = "application/vnd.spNegativeTargetingClause.v3+json";
+      const CT_AG = "application/vnd.spAdGroup.v3+json";
+      const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+      const out: Record<string, unknown> = { confirmar };
+
+      // 1) pausar
+      const ed = await gestaoEditar(c, { mudancas: BIO.map((id) => ({ tipo: "campanha", id, campo: "estado", para: "PAUSED" })), confirmar }, quem);
+      out.pausar = await ed.json();
+
+      // 2) Kit 2: aumento por posição + negativas
+      const camp = await api(c, "/sp/campaigns/list", { method: "POST", ct: CT_SP, accept: CT_SP, body: { campaignIdFilter: { include: [KIT2] } } });
+      out.kit2_posicao = camp.ok ? (camp.body?.campaigns?.[0]?.dynamicBidding ?? null) : { erro: camp.status, corpo: camp.body };
+      const cnk = await api(c, "/sp/campaignNegativeKeywords/list", { method: "POST", ct: CT_CNK, accept: CT_CNK, body: { campaignIdFilter: { include: [KIT2] }, maxResults: 500 } });
+      const jaNeg = new Set<string>(cnk.ok ? (cnk.body?.campaignNegativeKeywords ?? []).filter((k: any) => k.state !== "ARCHIVED").map((k: any) => norm(k.keywordText)) : []);
+      const novasNeg = TERMOS.filter((t) => !jaNeg.has(norm(t)));
+      out.kit2_negativas = { existentes: cnk.ok ? [...jaNeg] : { erro: cnk.status, corpo: cnk.body }, a_criar: novasNeg };
+      if (confirmar && cnk.ok && novasNeg.length) {
+        const r = await api(c, "/sp/campaignNegativeKeywords", { method: "POST", ct: CT_CNK, accept: CT_CNK,
+          body: { campaignNegativeKeywords: novasNeg.map((t) => ({ campaignId: KIT2, keywordText: t, matchType: "NEGATIVE_EXACT", state: "ENABLED" })) } });
+        await logGestao(`negativa:termos:${KIT2}`, r.status, { por: quem.nome, termos: novasNeg, resposta: r.body });
+        out.kit2_criadas = { status: r.status, resposta: r.body };
+      }
+
+      // 3) Bumi Mandioca automática: negativar o próprio ASIN
+      const ag = await api(c, "/sp/adGroups/list", { method: "POST", ct: CT_AG, accept: CT_AG, body: { campaignIdFilter: { include: [BUMI_AUTO] } } });
+      const grupos = ag.ok ? (ag.body?.adGroups ?? []).filter((g: any) => g.state !== "ARCHIVED") : [];
+      const nt = await api(c, "/sp/negativeTargets/list", { method: "POST", ct: CT_NT, accept: CT_NT, body: { campaignIdFilter: { include: [BUMI_AUTO] }, maxResults: 500 } });
+      const negs = nt.ok ? (nt.body?.negativeTargetingClauses ?? []).filter((t: any) => t.state !== "ARCHIVED") : [];
+      const temNeg = (gid: string) => negs.some((t: any) => String(t.adGroupId) === String(gid) && (t.expression ?? []).some((e: any) => String(e.value).toUpperCase() === ASIN));
+      const faltam = grupos.filter((g: any) => !temNeg(g.adGroupId));
+      out.bumi_auto = { grupos: grupos.map((g: any) => ({ id: g.adGroupId, nome: g.name, estado: g.state })), negativas_hoje: nt.ok ? negs.length : { erro: nt.status, corpo: nt.body }, a_criar: faltam.map((g: any) => g.adGroupId) };
+      if (confirmar && nt.ok && faltam.length) {
+        const r = await api(c, "/sp/negativeTargets", { method: "POST", ct: CT_NT, accept: CT_NT,
+          body: { negativeTargetingClauses: faltam.map((g: any) => ({ campaignId: BUMI_AUTO, adGroupId: g.adGroupId, expression: [{ type: "ASIN_SAME_AS", value: ASIN }], state: "ENABLED" })) } });
+        await logGestao(`negativa:asin:${BUMI_AUTO}`, r.status, { por: quem.nome, asin: ASIN, resposta: r.body });
+        out.bumi_criadas = { status: r.status, resposta: r.body };
+      }
+      return json({ ok: true, ...out });
+    }
+
     if (modulo === "pausar-04dez") {
       // TEMPORÁRIO: pausa as 10 campanhas ligadas cujos produtos estão com 0 na Amazon e
       // nada a caminho (pedido do dono no chat em 04/dez/2026). Lista fechada; sem
