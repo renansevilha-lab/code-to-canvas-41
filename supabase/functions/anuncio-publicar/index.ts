@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: anuncio-publicar v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
+// Edge Function: anuncio-publicar v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
 // ----------------------------------------------------------------------------
 // Envia o anúncio montado na gestão DIRETO para o marketplace (pedido do dono).
 // SHOPEE e MERCADO LIVRE (ver docs/ia-fase3-publicacao-direta.md).
@@ -648,6 +648,30 @@ async function montarCriar(d: Dados, op: Opcoes, c: Ctx, loja: { shop_id: number
     logistica = ((modelo?.logistic_info ?? []) as any[]).filter((l) => l.enabled).map((l) => ({ id: Number(l.logistic_id), nome: String(l.logistic_name ?? l.logistic_id) }));
     const comMarca = lista.find((x) => idsMarca.includes(Number(x.item_id)) && Number(x.brand?.brand_id) > 0);
     if (comMarca?.brand) marca = { brand_id: Number(comMarca.brand.brand_id), original_brand_name: String(comMarca.brand.original_brand_name) };
+  }
+  // v21 (09/dez): a marca copiada de outro anúncio pode NÃO estar cadastrada na categoria deste (a Shopee recusa com
+  // product.error_invalid_brand / "brand is not mapped to the category"). Confere na lista de marcas da categoria — pelo
+  // id copiado e, se não, pelo nome da marca do produto; sem achar, sai como "Sem marca" (com aviso), em vez de recusar.
+  if (categoriaId && (marca.brand_id > 0 || d.produto?.marca)) {
+    const norm = (x: unknown) => String(x ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const alvoNome = norm(d.produto?.marca ?? marca.original_brand_name);
+    let achou: { brand_id: number; original_brand_name: string } | null = null; let porNome: typeof achou = null; let leu = false;
+    for (let offset = 0, pag = 0; pag < 20; pag++) {
+      const r = await shopeeGet(c, "/api/v2/product/get_brand_list", { category_id: categoriaId, status: 1, offset, page_size: 100, language: "pt-BR" });
+      const lst = (r?.response?.brand_list ?? []) as any[];
+      if (r?.error) break;
+      leu = true;
+      for (const x of lst) {
+        if (marca.brand_id > 0 && Number(x.brand_id) === marca.brand_id) achou = { brand_id: Number(x.brand_id), original_brand_name: String(x.original_brand_name) };
+        else if (!porNome && alvoNome && norm(x.original_brand_name) === alvoNome) porNome = { brand_id: Number(x.brand_id), original_brand_name: String(x.original_brand_name) };
+      }
+      if (achou || !r?.response?.has_next_page) break;
+      offset = Number(r.response.next_offset ?? offset + 100);
+    }
+    if (leu && !achou) {
+      if (porNome) { avisos.push(`a marca usada é "${porNome.original_brand_name}" (o registro copiado de outro anúncio não vale nesta categoria)`); marca = porNome; }
+      else if (marca.brand_id > 0) { avisos.push(`a marca "${marca.original_brand_name}" não está cadastrada nesta categoria da Shopee: o anúncio sai como "Sem marca" (dá para pedir a marca na categoria pelo Seller Center)`); marca = { brand_id: 0, original_brand_name: "NoBrand" }; }
+    }
   }
   if (marca.brand_id === 0) avisos.push(`o anúncio sai como "Sem marca": não achei outro anúncio da marca ${d.produto?.marca ?? "(sem marca no cadastro)"} nesta loja para copiar o registro`);
   if (logistica.length === 0) pendencias.push("não consegui ler os canais de envio de um anúncio existente desta loja");
