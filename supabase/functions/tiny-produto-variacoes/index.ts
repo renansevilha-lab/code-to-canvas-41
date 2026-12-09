@@ -484,6 +484,8 @@ Deno.serve(async (req) => {
   const ensaioKit = (() => {
     // 09/dez (pedido do dono no chat): os kits Ecoprime da família 16898 nasceram com o grão trocado — "Médios"
     // tem de levar o 16876 (Grossa = grãos médios) e "Finos" o 16877. Só estes 4 trocam, só pelo módulo kit, até 11/dez.
+    // 09/dez (pedido do dono): a variação 16907 da família 16905 leva o 16877 (fino) mas nasceu "Grãos Grossos". Só ela.
+    if (modulo === "renomear-16907" && hashEnsaio === "d6d52a5c926ae0aa1b665b601765dfcadf5b71599dc20ca6b3feaf0a9b0b7d6f" && Date.now() < Date.parse("2026-12-11T03:00:00Z")) return true;
     if (modulo === "kit" && hashEnsaio === "d6d52a5c926ae0aa1b665b601765dfcadf5b71599dc20ca6b3feaf0a9b0b7d6f" && Date.now() < Date.parse("2026-12-11T03:00:00Z")) {
       const plano: Record<string, [string, number]> = { "821265311": ["16876", 1], "821265313": ["16877", 1], "821265315": ["16876", 2], "821265317": ["16877", 2] };
       const p = plano[String(body.id_variacao ?? "")];
@@ -553,6 +555,33 @@ Deno.serve(async (req) => {
   }
   try {
     const token = await tokenTiny();
+
+    if (modulo === "renomear-16907") {
+      const ID_VAR = 821271768, ID_PAI = 821271761, NOVO = "1 pacote | Grãos Finos | 4kg";
+      const antes = await v3(token, "GET", `/produtos/${ID_VAR}`);
+      const d = antes.body;
+      if (antes.status !== 200 || d?.sku !== "16907") return json({ ok: false, erro: "não li a variação 16907", status: antes.status, body: d });
+      const grade = ((d.grade ?? []) as any[]);
+      const chave = String(grade[0]?.chave ?? "tamanho");
+      const kit = ((d.kit ?? []) as any[]).map((k) => ({ item: { id_produto: Number(k.produto?.id), quantidade: Number(k.quantidade) } }));
+      const pai = await v3(token, "GET", `/produtos/${ID_PAI}`);
+      const nomePai = String(pai.body?.descricao ?? "Farinha de Milho");
+      const produto: Record<string, unknown> = {
+        sequencia: "1", id: ID_VAR, codigo: d.sku, nome: `${nomePai} - ${NOVO}`, unidade: d.unidade || "UN", preco: Number(d.precos?.preco ?? 0),
+        origem: String(d.origem ?? 0), situacao: "A", tipo: "P", classe_produto: "K",
+        ...(d.ncm ? { ncm: d.ncm } : {}), ...(d.gtin ? { gtin: d.gtin } : {}),
+        grade: { [chave]: NOVO }, kit,
+      };
+      if (body.confirmar !== true) return json({ ok: true, previa: true, antes: { descricao: d.descricao, grade, kit: d.kit, tipo: d.tipo }, vai: produto });
+      const ret = await v2("produto.alterar.php", { produto: JSON.stringify({ produtos: [{ produto }] }) });
+      await sleep(1500);
+      const depois = await v3(token, "GET", `/produtos/${ID_VAR}`);
+      const paiDepois = await v3(token, "GET", `/produtos/${ID_PAI}`);
+      const res = { quem: quem.nome, retorno: ret, depois: { descricao: depois.body?.descricao, grade: depois.body?.grade, kit: depois.body?.kit, tipo: depois.body?.tipo },
+        pai: ((paiDepois.body?.variacoes ?? []) as any[]).map((v) => ({ id: v.id, sku: v.sku, descricao: v.descricao, grade: v.grade })) };
+      await db.from("debug_fulfillment").insert({ modulo: "tiny-produto-variacoes", etapa: "renomear-16907", status_http: 200, resultado: { antes: { descricao: d.descricao, grade }, ...res } });
+      return json({ ok: true, ...res });
+    }
 
     if (modulo === "sugerir") {
       const base = await carregarBase(token, String(body.base_sku ?? "").trim());
