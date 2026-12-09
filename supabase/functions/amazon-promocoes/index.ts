@@ -304,7 +304,7 @@ Deno.serve(async (req) => {
       // limitações de listagem"), que aparece em todos os nossos anúncios, não bloqueia esses envios.
       const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(b.chave ?? "")));
       const hexChave = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
-      const LISTA_09DEZ = new Set(["15984_FBA", "15987", "16330_FBA"]);
+      const LISTA_09DEZ = new Set(["15984_FBA", "15987", "16330_FBA", "15820", "DF-CLWD-07BZ", "16024_FBA", "15819", "15836", "16025_FBA", "16310", "16163", "16023_FBA", "16309"]);
       const chaveOk = modulo === "oferta" && hexChave === "5676630aecffc3c07826525e31e1ecc4655c8d97bfe29b768a1294bfedc061f5"
         && Date.now() < Date.parse("2026-12-11T03:00:00Z") && ((b.itens ?? []) as any[]).every((x) => LISTA_09DEZ.has(String(x.sku)));
       if (confirmar) {
