@@ -299,7 +299,18 @@ Deno.serve(async (req) => {
       const c = await contaDe(p("conta") || "acz");
       const confirmar = p("confirmar") === "1" || b.confirmar === true;
       let quem = "prévia";
-      if (confirmar) { const u = await exigirUsuario(req); if (u instanceof Response) return u; quem = u.nome; }
+      // TEMPORÁRIO (09/dez/2026, pedido do dono no chat): preço de oferta da Bumi Mandioca até 24/12 sem
+      // login, só para os SKUs da lista e com a chave (só o hash fica no código); o aviso 18076 ("outras
+      // limitações de listagem"), que aparece em todos os nossos anúncios, não bloqueia esses envios.
+      const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(b.chave ?? "")));
+      const hexChave = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      const LISTA_09DEZ = new Set(["15984_FBA", "15987", "16330_FBA"]);
+      const chaveOk = modulo === "oferta" && hexChave === "5676630aecffc3c07826525e31e1ecc4655c8d97bfe29b768a1294bfedc061f5"
+        && Date.now() < Date.parse("2026-12-11T03:00:00Z") && ((b.itens ?? []) as any[]).every((x) => LISTA_09DEZ.has(String(x.sku)));
+      if (confirmar) {
+        if (chaveOk) quem = "Renan (pedido no chat em 09/dez/2026)";
+        else { const u = await exigirUsuario(req); if (u instanceof Response) return u; quem = u.nome; }
+      }
       const remover = modulo === "remover-oferta";
       const pedidos = remover
         ? ((b.skus ?? []) as any[]).map((s) => ({ sku: String(s), preco: 0, inicio: "", fim: "" }))
@@ -341,7 +352,8 @@ Deno.serve(async (req) => {
         const prev = await sp(c.token, "PATCH", path, { marketplaceIds: c.mkt, mode: "VALIDATION_PREVIEW", issueLocale: "pt_BR" }, corpo);
         const problemas = ((prev.body?.issues ?? []) as any[]).filter((i) => i.severity === "ERROR").map((i) => `${i.code}: ${String(i.message).slice(0, 200)}`);
         res.validacao = { status: prev.status, resultado: prev.body?.status ?? null, problemas };
-        if (!prev.ok || prev.body?.status !== "VALID") { res.pendencias.push(problemas[0] ?? `a Amazon recusou na conferência (${prev.body?.status ?? prev.status})`); continue; }
+        const so18076 = problemas.length > 0 && problemas.every((x: string) => x.startsWith("18076:"));
+        if (!prev.ok || (prev.body?.status !== "VALID" && !(chaveOk && so18076))) { res.pendencias.push(problemas[0] ?? `a Amazon recusou na conferência (${prev.body?.status ?? prev.status})`); continue; }
         if (!confirmar) continue;
         const real = await sp(c.token, "PATCH", path, { marketplaceIds: c.mkt, issueLocale: "pt_BR" }, corpo);
         res.aplicado = { status: real.status, resultado: real.body?.status ?? null, submissao: real.body?.submissionId ?? null,
