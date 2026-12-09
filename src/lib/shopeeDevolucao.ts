@@ -213,6 +213,8 @@ const NOME_MOTIVO_DISPUTA: Record<number, string> = {
   48: "Pacote voltou vazio ou faltando item",
   49: "Produto que voltou é diferente do anunciado",
   50: "Outro motivo (com prova)",
+  53: "Enviei o pedido completo (itens e identificação do pedido)",
+  54: "Tenho foto ou vídeo da expedição",
   56: "Produto voltou com sinais de uso",
 };
 export function nomeMotivoDisputa(m: { dispute_reason: number; dispute_requirement?: string | null; evidence_module_list?: { requirement: string; is_required: boolean }[] | null }): string {

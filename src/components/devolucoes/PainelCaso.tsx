@@ -9,7 +9,7 @@
 // plano). Toda resposta vai para devolucao_resposta — é o que ensina o sistema.
 // ============================================================================
 import { Copiavel } from "./Copiavel";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -20,6 +20,7 @@ import { InfoDevolucaoCampos } from "@/components/InfoDevolucaoShopee";
 import type { InfoDevolucao } from "@/lib/shopeeDevolucao";
 import { AcoesMl } from "./AcoesMl";
 import { GaleriaAnexos } from "./Anexos";
+import { alegaPedidoIncompleto, fotosDoCliente, imagemRegistro, lerRegistroSeparacao, textoRegistro, type RegistroSep } from "./registroSeparacao";
 import {
   acaoEsperada, arquivoParaBase64, brl, chamarShopee, contarUsoModelo, dia, diaHora, lerCaso, lerSugestoes, linkMarketplace, lojaDe,
   marcarCausaNaEntrada, modoEnvioPt, motivoPt, prazoTexto, registrarResposta, salvarModelo, GRUPO_CAUSA_PT, SOLUCAO_PT,
@@ -107,6 +108,45 @@ export function PainelCaso({ caso, causas, onFechar, onMudou, embutido }: { caso
   }, [det, caso]);
 
   const podeResponderShopee = caso.marketplace === "shopee" && ["responder", "validar_reembolso", "validar_produto"].includes(caso.acao_esperada);
+
+  // --- cliente diz que não recebeu o pedido completo (09/dez/2026, pedido do dono) ----------
+  // A resposta já vem pronta: texto com quem separou e quando, a imagem do registro da
+  // separação e as fotos do cliente, prontas para a disputa (nada é enviado sem o clique).
+  const incompleto = alegaPedidoIncompleto(caso.marketplace, caso.motivo_nome ?? caso.motivo);
+  const packId = (det?.pedido as { pack_id?: string | null } | null | undefined)?.pack_id ?? null;
+  const regQ = useQuery({
+    queryKey: ["devolucoes", "registro-separacao", caso.order_sn, packId],
+    enabled: incompleto && !!caso.order_sn && !!det,
+    staleTime: 5 * 60_000, placeholderData: undefined, gcTime: 0,
+    queryFn: () => lerRegistroSeparacao(caso.order_sn!, packId),
+  });
+  const registro = regQ.data ?? null;
+  const [imgRegistro, setImgRegistro] = useState<File | null>(null);
+  const preparadoPara = useRef<string | null>(null);
+  useEffect(() => { preparadoPara.current = null; setImgRegistro(null); setDispFotos([]); setDisputando(false); setDispMotivo(""); }, [caso.case_id]);
+  useEffect(() => {
+    if (!incompleto || !det || !(regQ.isSuccess || regQ.isError) || preparadoPara.current === caso.case_id) return;
+    preparadoPara.current = caso.case_id;
+    const nf = det.tiny?.numero_nota_fiscal ? `${det.tiny.numero_nota_fiscal}${det.tiny.serie_nfe ? "/" + det.tiny.serie_nfe : ""}` : null;
+    const rastreio = det.tiny?.codigo_rastreamento ?? null;
+    const id = caso.case_id;
+    if (registro) setTexto((t) => (t.trim() ? t : textoRegistro(registro, { nf, rastreio })));
+    if (caso.marketplace === "shopee" && podeResponderShopee) { setDisputando(true); setDispMotivo((m) => m || "53"); }
+    const vivo = () => preparadoPara.current === id;
+    void (async () => {
+      const fotos: File[] = [];
+      if (registro) {
+        try {
+          const img = await imagemRegistro(registro, { loja: lojaDe(caso), marketplace: caso.marketplace, nf, rastreio, tiny: det.tiny?.numero_pedido ? String(det.tiny.numero_pedido) : null });
+          fotos.push(img);
+          if (vivo()) setImgRegistro(img);
+        } catch (e) { toast.warning("Não consegui montar a imagem do registro da separação", { description: (e as Error).message }); }
+      }
+      const urls = (det.shopee?.images as string[] | null | undefined) ?? [];
+      if (urls.length) fotos.push(...(await fotosDoCliente(urls)));
+      if (vivo() && fotos.length) setDispFotos((atual) => (atual.length ? atual : fotos.slice(0, 9)));
+    })();
+  }, [incompleto, det, regQ.isSuccess, regQ.isError, registro, caso, podeResponderShopee]);
   const causaObj = causas.find((c) => c.codigo === causa);
   const causasPorGrupo = useMemo(() => {
     const m = new Map<string, Causa[]>();
@@ -379,6 +419,8 @@ export function PainelCaso({ caso, causas, onFechar, onMudou, embutido }: { caso
             );
           })()}
 
+          {incompleto && <BlocoRegistro carregando={regQ.isLoading} erro={regQ.error as Error | null} registro={registro} imagem={imgRegistro} />}
+
           {/* galpão e Tiny */}
           {secao("Galpão e Tiny")}
           <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -610,5 +652,50 @@ function FotosDisputa({ fotos, setFotos }: { fotos: File[]; setFotos: (f: File[]
         </div>
       )}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Registro da separação (09/dez/2026): o que saiu do galpão, quem separou e quando.
+// ---------------------------------------------------------------------------
+function BlocoRegistro({ carregando, erro, registro, imagem }: { carregando: boolean; erro: Error | null; registro: RegistroSep | null; imagem: File | null }) {
+  const url = useMemo(() => (imagem ? URL.createObjectURL(imagem) : null), [imagem]);
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  return (
+    <>
+      {secao("Registro da separação")}
+      <div style={{ background: "var(--pm-gs)", border: "1px solid var(--pm-g)", borderRadius: 12, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+        {carregando ? <div style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--pm-t3)" }}><Spinner /> lendo a separação do pedido…</div>
+          : erro ? <div style={{ color: "var(--pm-r)", fontSize: 12.5 }}>Não consegui ler a separação: {erro.message}</div>
+            : !registro ? <div style={{ fontSize: 12.5, color: "var(--pm-am)" }}>Este pedido não passou pela nossa separação (Full ou separado fora do sistema): sem registro para anexar.</div>
+              : (
+                <>
+                  <div style={{ fontSize: 13 }}>
+                    Separado por <b>{registro.separador ?? "sem registro"}</b>{registro.separado_em ? <> em <b>{diaHora(registro.separado_em)}</b></> : null}{registro.tag ? <> · lote {registro.tag}</> : null}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--pm-t2)" }}>
+                    {registro.itens.map((i) => `${i.qtd} un ${i.sku}`).join(" · ")}{registro.peso_total ? ` · pacote ~${registro.peso_total.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} kg` : ""}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 12 }}>
+                    {registro.etapas.map((e, k) => (
+                      <div key={k} style={{ display: "flex", gap: 8 }}>
+                        <span style={{ color: "var(--pm-t3)", minWidth: 118 }}>{diaHora(e.em)}</span>
+                        <span>{e.rotulo}{e.usuario ? <> — <b>{e.usuario}</b></> : null}{e.detalhe ? ` (${e.detalhe})` : ""}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {url && (
+                    <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 4 }}>
+                      <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="registro da separação" style={{ width: 120, borderRadius: 8, border: "1px solid var(--pm-b)" }} /></a>
+                      <div style={{ fontSize: 12, color: "var(--pm-t2)", display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span>Imagem já colocada nas fotos da disputa, junto das fotos do cliente.</span>
+                        <a href={url} download={imagem?.name} style={{ color: "var(--pm-at)", fontWeight: 600 }}>Baixar imagem</a>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+      </div>
+    </>
   );
 }
