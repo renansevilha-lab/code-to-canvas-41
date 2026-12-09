@@ -482,15 +482,15 @@ Deno.serve(async (req) => {
     return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
   })();
   const ensaioKit = (() => {
-    if (hashEnsaio !== "cb427082a6e6049294c1a7fad4657d381c8f5ba4bafac7ba22079fa642bb5025" || Date.now() > Date.parse("2026-12-11T03:00:00Z")) return false;
-    if (modulo === "ref-kit") return true;
     // 09/dez (pedido do dono no chat): os kits Ecoprime da família 16898 nasceram com o grão trocado — "Médios"
-    // tem de levar o 16876 (Grossa = grãos médios) e "Finos" o 16877. Só estes 4 trocam, só pelo módulo kit.
-    if (modulo === "kit") {
+    // tem de levar o 16876 (Grossa = grãos médios) e "Finos" o 16877. Só estes 4 trocam, só pelo módulo kit, até 11/dez.
+    if (modulo === "kit" && hashEnsaio === "d6d52a5c926ae0aa1b665b601765dfcadf5b71599dc20ca6b3feaf0a9b0b7d6f" && Date.now() < Date.parse("2026-12-11T03:00:00Z")) {
       const plano: Record<string, [string, number]> = { "821265311": ["16876", 1], "821265313": ["16877", 1], "821265315": ["16876", 2], "821265317": ["16877", 2] };
       const p = plano[String(body.id_variacao ?? "")];
       return !!p && String(body.base_sku ?? "") === p[0] && Number(body.quantidade) === p[1];
     }
+    if (hashEnsaio !== "cb427082a6e6049294c1a7fad4657d381c8f5ba4bafac7ba22079fa642bb5025" || Date.now() > Date.parse("2026-12-11T03:00:00Z")) return false;
+    if (modulo === "ref-kit") return true;
     if (!["previa", "criar", "completar-kits", "foto"].includes(modulo)) return false;
     if (modulo === "completar-kits" || modulo === "foto") return /^[0-9]{5}$/.test(String(body.sku_pai ?? ""));
     const vs = Array.isArray(body.variacoes) ? body.variacoes : [];
