@@ -483,6 +483,7 @@ Deno.serve(async (req) => {
   })();
   const ensaioKit = (() => {
     if (hashEnsaio !== "cb427082a6e6049294c1a7fad4657d381c8f5ba4bafac7ba22079fa642bb5025" || Date.now() > Date.parse("2026-12-11T03:00:00Z")) return false;
+    if (modulo === "ref-kit") return true;
     if (!["previa", "criar", "completar-kits", "foto"].includes(modulo)) return false;
     if (modulo === "completar-kits" || modulo === "foto") return /^[0-9]{5}$/.test(String(body.sku_pai ?? ""));
     const vs = Array.isArray(body.variacoes) ? body.variacoes : [];
@@ -494,6 +495,55 @@ Deno.serve(async (req) => {
   })();
   const quem = ensaioKit ? { id: "", nome: "Renan (aprovado no chat em 09/dez)" } : await exigirAcesso(req);
   if (quem instanceof Response) return quem;
+  // 09/dez (pedido do dono): referências da IA do kit KITDENT — fotos reais de TODOS os componentes. Plano fixo no código:
+  // pai = 3 cremes + espuma como fotos reais e a dedeira como imagem de referência; cada variação = creme dela + espuma +
+  // dedeira como fotos reais. Copia a foto do produto (view_foto_produto) para o bucket ia-anuncios (ref/<kit>/<comp>.<ext>).
+  if (modulo === "ref-kit") {
+    if (!ensaioKit) return json({ erro: "encerrado" }, 410);
+    const planos: { destino: string; fotos: string[]; ctx: string[] }[] = [
+      { destino: "KITDENT-BUMI", fotos: ["15814", "15815", "15816", "15511"], ctx: ["14074"] },
+      { destino: "KITDENT-MENTA", fotos: ["15814", "15511", "14074"], ctx: [] },
+      { destino: "KITDENT-MORANGO", fotos: ["15815", "15511", "14074"], ctx: [] },
+      { destino: "KITDENT-TUTTI", fotos: ["15816", "15511", "14074"], ctx: [] },
+    ];
+    const comps = [...new Set(planos.flatMap((p) => [...p.fotos, ...p.ctx]))];
+    const { data: fs } = await db.from("view_foto_produto").select("sku, foto").in("sku", comps);
+    const { data: ns } = await db.from("produtos").select("sku, nome").in("sku", comps);
+    const nome = new Map(((ns ?? []) as any[]).map((x) => [String(x.sku), String(x.nome ?? "")]));
+    const arq = new Map<string, { bytes: Uint8Array; mime: string; ext: string }>();
+    for (const f of (fs ?? []) as any[]) {
+      const r = await fetch(String(f.foto)); if (!r.ok) continue;
+      const mime = (r.headers.get("content-type") ?? "image/jpeg").split(";")[0].trim();
+      if (!/^image\/(jpeg|png|webp)$/.test(mime)) continue;
+      arq.set(String(f.sku), { bytes: new Uint8Array(await r.arrayBuffer()), mime, ext: mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg" });
+    }
+    const out: Record<string, unknown>[] = [];
+    for (const p of planos) {
+      const caminhos: string[] = []; const faltou: string[] = [];
+      for (const c of p.fotos) {
+        const a = arq.get(c); if (!a) { faltou.push(c); continue; }
+        const path = `ref/${p.destino}/${c}.${a.ext}`;
+        const up = await db.storage.from("ia-anuncios").upload(path, a.bytes, { contentType: a.mime, upsert: true });
+        if (up.error) faltou.push(`${c}: ${up.error.message}`); else caminhos.push(path);
+      }
+      const ctxs: string[] = [];
+      for (const c of p.ctx) {
+        const a = arq.get(c); if (!a) { faltou.push(c); continue; }
+        const path = `sku/${p.destino}/${c}.${a.ext}`;
+        const up = await db.storage.from("ia-contexto").upload(path, a.bytes, { contentType: a.mime, upsert: true });
+        if (up.error) { faltou.push(`${c}: ${up.error.message}`); continue; }
+        const nomeCtx = `Foto do componente ${c} (${nome.get(c) ?? ""})`.slice(0, 200);
+        await db.from("ia_contexto").delete().eq("escopo", "sku").eq("chave", p.destino).eq("storage_path", path);
+        const ins = await db.from("ia_contexto").insert({ nome: nomeCtx, escopo: "sku", chave: p.destino, tipo: "imagem", storage_path: path, media_type: a.mime,
+          aplica_em: ["briefing", "titulo", "descricao", "bullet_points", "imagem"], prioridade: 100, ativo: true, papel: "referencia_produto" });
+        if (ins.error) faltou.push(`${c}: ${ins.error.message}`); else ctxs.push(path);
+      }
+      if (caminhos.length) await db.from("ia_produto_extra").upsert({ sku: p.destino, foto_ref_path: caminhos[0], fotos_ref: caminhos }, { onConflict: "sku" });
+      out.push({ destino: p.destino, fotos_ref: caminhos, contexto: ctxs, faltou });
+    }
+    await db.from("debug_fulfillment").insert({ modulo: "tiny-produto-variacoes", etapa: "ref-kit:KITDENT", status_http: 200, resultado: { out } });
+    return json({ ok: true, out });
+  }
   try {
     const token = await tokenTiny();
 
