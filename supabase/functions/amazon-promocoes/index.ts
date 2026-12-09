@@ -376,7 +376,14 @@ Deno.serve(async (req) => {
       const c = await contaDe(p("conta") || "acz");
       const exp = "61c2affe-631b-460f-a27f-25e46738750b"; // promoção "BUMI" EXPIRADA em 28/10
       const base = "/promotions/2025-12-01";
-      const testes: [string, string, unknown][] = [
+      const so = p("so");
+      const testes: [string, string, unknown][] = so === "patch" ? [
+        ["PATCH", base + "/promotions/" + exp, {}],
+        ["GET", base + "/promotions/" + exp, undefined],
+        ["PATCH", base + "/promotions/" + exp, { promotionName: "x" }],
+        ["POST", base + "/promotions", { marketplaceId: c.mkt }],
+        ["DELETE", base + "/promotions/00000000-0000-0000-0000-000000000000", undefined],
+      ] : [
         ["POST", base + "/promotions", {}],
         ["POST", base + "/promotions", { promotionType: "PRICE_DISCOUNT" }],
         ["PUT", base + "/promotions/" + exp, {}],
@@ -391,7 +398,7 @@ Deno.serve(async (req) => {
       for (const [m, path, corpo] of testes) {
         const r = await sp(c.token, m, path, { marketplaceIds: c.mkt }, corpo);
         out.push({ metodo: m, path, status: r.status, erros: r.erros, corpo: r.erros.length ? undefined : JSON.stringify(r.body).slice(0, 300) });
-        await sleep(1200);
+        await sleep(so === "patch" ? 11000 : 1200);
       }
       return json({ ok: true, testes: out });
     }
