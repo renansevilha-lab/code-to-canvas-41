@@ -272,6 +272,46 @@ serve(async (req) => {
   const DET_ATTR = "id,category_id,listing_type_id,sold_quantity,date_created,shipping";
 
   try {
+    if (modulo === "natal-09dez") {
+      // TEMPORÁRIO: pedido do dono no chat em 09/dez/2026 — inscrever a Bumi 4 kg (15984) na
+      // campanha "Natal" (13 a 24/12) no preço máximo aceito e pôr desconto livre (PRICE_DISCOUNT)
+      // a R$ 37,99 até 12/12 nos anúncios que ainda não têm. Lista fechada; sem &confirmar=1 = prévia.
+      const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url.searchParams.get("chave") || ""));
+      const hex = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      if (hex !== "01290f65445f3747e47fbbe933e6e68d645be11b3654f59f5d63ce1e3cae046f" || Date.now() > Date.parse("2026-12-11T03:00:00Z")) return json({ erro: "fora do ar" }, { status: 403 });
+      const confirmar = url.searchParams.get("confirmar") === "1";
+      const por = "Renan (pedido no chat em 09/dez/2026)";
+      const NATAL = "P-MLB18407186";
+      const ITENS = [
+        { mlb: "MLB4908814821", natal: 37.99, livre: 37.99 },
+        { mlb: "MLB6845638228", natal: 37.99, livre: 37.99 },
+        { mlb: "MLB6813757928", natal: 37.39, livre: null }, // já tem desconto livre a R$ 36 até 11/12
+      ];
+      const agoraBRT = new Date(Date.now() - 3 * 3600_000 + 10 * 60_000).toISOString().slice(0, 19);
+      const out: any[] = [];
+      for (const it of ITENS) {
+        const antes = await promosDoItem(token, it.mlb);
+        const linha: any = { mlb: it.mlb, antes: antes.lista.map(resumoPromo) };
+        const natal = antes.lista.find((p) => p?.id === NATAL);
+        const descAtivo = antes.lista.find((p) => String(p?.type).toUpperCase() === "PRICE_DISCOUNT" && ["started", "pending"].includes(String(p?.status)));
+        linha.natal_faixa = natal ? { min: natal.min_discounted_price, max: natal.max_discounted_price, status: natal.status } : null;
+        if (confirmar) {
+          linha.natal = natal ? await aplicarItem(supabase, token, { mlb: it.mlb, promocaoId: NATAL, tipo: "DEAL", dealPrice: Math.min(it.natal, Number(natal.max_discounted_price ?? it.natal)), por })
+            : { ok: false, mensagem: "o ML não oferece a campanha Natal para este anúncio agora" };
+          if (it.livre && !descAtivo) {
+            const body = { promotion_type: "PRICE_DISCOUNT", deal_price: it.livre, start_date: agoraBRT, finish_date: "2026-12-12T23:59:59" };
+            const r = await mlSend(token, "POST", `/seller-promotions/items/${it.mlb}?app_version=v2`, body);
+            const msg = r.ok ? null : motivoML(r.body);
+            await supabase.from("ml_promocao_acoes").insert({ mlb: it.mlb, promocao_id: "PRICE_DISCOUNT", tipo: "PRICE_DISCOUNT", acao: "aplicar", enviado: body, http_status: r.status, ok: r.ok, mensagem: msg, resposta: r.body, por });
+            linha.livre = { ok: r.ok, mensagem: msg, enviado: body, status: r.status };
+          } else linha.livre = it.livre ? { pulado: "já tem desconto livre ativo ou programado" } : { pulado: "fora da lista" };
+          linha.depois = (await promosDoItem(token, it.mlb)).lista.map(resumoPromo);
+        }
+        out.push(linha);
+      }
+      return json({ modulo, confirmar, itens: out });
+    }
+
     if (modulo === "estado") {
       const mlb = url.searchParams.get("mlb");
       if (!mlb) return json({ erro: "faltam mlb" }, { status: 400 });
