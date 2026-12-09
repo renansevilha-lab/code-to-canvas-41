@@ -1,5 +1,14 @@
 // ============================================================================
-// Edge Function: estoque v6 (08/dez/2026, pedido do dono)
+// Edge Function: estoque v7 (09/dez/2026, pedido do dono)
+// v7: SAÍDA NO TINY DOS KITS CADASTRADOS SÓ NO APP. ?modulo=kits-app[&confirmar=1] — kit que existe só no app
+//   (produto_cadastro_app, tipo K, sem id do Tiny; ex.: KITDENT-* = creme dental Bumi + espuma 15511 + dedeira 14074) não
+//   é conhecido pelo Tiny, então a venda dele não baixa nada lá. Para cada venda VÁLIDA que sai do galpão (Shopee/ML/
+//   TikTok; Full/FBA/Amazon fora; só pedidos depois da criação do kit) lança no depósito Geral a SAÍDA de cada componente
+//   (quantidade do item × quantidade no kit), uma vez: livro estoque_movimento origem "kit_app", ref "p:<pedido>:<kit>" ou
+//   "t:<tiktok>:<kit>". Pedido que deixou de ser válido depois da saída = ENTRADA de volta (origem "kit_app_estorno").
+//   Antes de cada envio a linha vira "conferir" (sem resposta do Tiny = fica assim e uma pessoa confere; nunca repete
+//   sozinha); 429 = volta para "pendente" e para a rodada; recusa do Tiny = "conferir" + aviso no Discord (canal estoque).
+//   Sem confirmar = só mostra. Aceita a chave publicável (regra fixa). Cron "estoque-kits-app" a cada 10 min.
 // v6: ENVIO DO ESTOQUE DO SISTEMA À SHOPEE. ?modulo=enviar-shopee[&confirmar=1][&reserva=10] — para os produtos de
 //   estoque_sistema_sku (e os kits de um componente só deles): disponível = piso((saldo − reserva) ÷ unidades do kit),
 //   lido contra cada anúncio AO VIVO nas duas lojas; só manda o que difere (product/update_stock). Sem confirmar =
@@ -216,6 +225,116 @@ async function avisar(titulo: string, linhas: string[], nivel: "ok" | "aviso") {
   } catch { /* melhor-esforço */ }
 }
 
+// ---------------------------------------------------------------- v7: saída no Tiny dos kits só do app
+async function emLotes<T>(vals: string[], f: (lote: string[]) => Promise<T[]>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < vals.length; i += 200) out.push(...await f(vals.slice(i, i + 200)));
+  return out;
+}
+async function kitsApp(enviar: boolean, inicio: number) {
+  // 1) kits só do app (sem id do Tiny) e a composição deles
+  const { data: travados, error: e1 } = await db.from("produto_cadastro_app").select("sku");
+  if (e1) throw new Error("não li os cadastros do app: " + e1.message);
+  const { data: kp, error: e2 } = await db.from("produtos").select("sku, nome, criado_app_em").in("sku", ((travados ?? []) as any[]).map((x) => String(x.sku))).eq("tipo", "K").is("id_tiny", null);
+  if (e2) throw new Error("não li os kits: " + e2.message);
+  const kits = new Map(((kp ?? []) as any[]).map((k) => [String(k.sku), { nome: String(k.nome ?? ""), desde: String(k.criado_app_em ?? "2100-01-01") }]));
+  if (!kits.size) return { ok: true, enviar, kits: 0, nada: "nenhum kit só do app" };
+  const { data: comp, error: e3 } = await db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_kit", [...kits.keys()]);
+  if (e3) throw new Error("não li a composição: " + e3.message);
+  const compDe = new Map<string, { sku: string; q: number }[]>();
+  for (const c of (comp ?? []) as any[]) compDe.set(String(c.sku_kit), [...(compDe.get(String(c.sku_kit)) ?? []), { sku: String(c.sku_componente), q: Number(c.quantidade) || 1 }]);
+  const skusKit = [...kits.keys()].filter((k) => compDe.has(k));
+
+  // 2) vendas: pedidos dos marketplaces (sku vendido = sku_filho, ou sku_pai) e TikTok
+  const its1 = await emLotes(skusKit, async (l) => { const r = await db.from("pedido_itens").select("pedido_id, sku_pai, sku_filho, quantidade").in("sku_filho", l); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; });
+  const its2 = await emLotes(skusKit, async (l) => { const r = await db.from("pedido_itens").select("pedido_id, sku_pai, sku_filho, quantidade").in("sku_pai", l).or("sku_filho.is.null,sku_filho.eq."); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; });
+  const itens = [...its1, ...its2];
+  const pids = [...new Set(itens.map((i) => String(i.pedido_id)))];
+  const peds = await emLotes(pids, async (l) => { const r = await db.from("pedidos").select("id, marketplace, data_pedido, logistica_tipo, opcao_envio").in("id", l); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; });
+  const vals = await emLotes(pids, async (l) => { const r = await db.from("pedidos_validos").select("id").in("id", l); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; });
+  const pedido = new Map(peds.map((x) => [String(x.id), x]));
+  const valido = new Set(vals.map((x) => String(x.id)));
+  const forafull = (x: any) => !(["fulfillment", "FBA"].includes(String(x?.logistica_tipo ?? "")) || x?.marketplace === "amazon" || (x?.marketplace === "shopee" && /full/i.test(String(x?.opcao_envio ?? ""))));
+  type Esp = { ref: string; kit: string; qtdKit: number; em: string; descricao: string; ativo: boolean };
+  const esperado = new Map<string, Esp>();
+  for (const i of itens) {
+    const ped = pedido.get(String(i.pedido_id)); if (!ped) continue;
+    const kit = String(i.sku_filho || i.sku_pai); const k = kits.get(kit); if (!k || !compDe.has(kit)) continue;
+    if (String(ped.data_pedido) < k.desde || !forafull(ped)) continue;
+    const ref = `p:${ped.id}:${kit}`;
+    const e = esperado.get(ref) ?? { ref, kit, qtdKit: 0, em: String(ped.data_pedido), descricao: `venda ${ped.marketplace ?? ""} · ${ped.id} · kit ${kit}`, ativo: valido.has(String(ped.id)) };
+    e.qtdKit += Number(i.quantidade) || 0; esperado.set(ref, e);
+  }
+  const tts = await emLotes(skusKit, async (l) => { const r = await db.from("tiktok_pedido_itens").select("pedido_id, sku, display_status").in("sku", l); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; });
+  if (tts.length) {
+    const tids = [...new Set(tts.map((t) => String(t.pedido_id)))];
+    const tps = await emLotes(tids, async (l) => { const r = await db.from("tiktok_pedidos").select("id, status, pago_em, criado_em_tt, fulfillment_type").in("id", l); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; });
+    const tp = new Map(tps.map((x) => [String(x.id), x]));
+    for (const t of tts) {
+      const ped = tp.get(String(t.pedido_id)); const kit = String(t.sku); const k = kits.get(kit);
+      if (!ped || !k || /platform/i.test(String(ped.fulfillment_type ?? ""))) continue;
+      const em = String(ped.pago_em ?? ped.criado_em_tt ?? ""); if (!em || em < k.desde) continue;
+      const ref = `t:${ped.id}:${kit}`;
+      const ativo = !["CANCELLED", "UNPAID"].includes(String(ped.status ?? "")) && String(t.display_status ?? "") !== "CANCELLED";
+      const e = esperado.get(ref) ?? { ref, kit, qtdKit: 0, em, descricao: `venda tiktok · ${ped.id} · kit ${kit}`, ativo };
+      if (ativo) e.qtdKit += 1; e.ativo = e.ativo || ativo; esperado.set(ref, e);
+    }
+  }
+
+  // 3) o que já está no livro
+  const refs = [...esperado.keys()];
+  const livro = refs.length ? await emLotes(refs, async (l) => { const r = await db.from("estoque_movimento").select("id, sku, origem, ref, tipo, quantidade, tiny_estado").in("origem", ["kit_app", "kit_app_estorno"]).in("ref", l); if (r.error) throw new Error(r.error.message); return (r.data ?? []) as any[]; }) : [];
+  const temLinha = (origem: string, ref: string, sku: string) => livro.find((m) => m.origem === origem && m.ref === ref && m.sku === sku);
+  const novas: any[] = [];
+  for (const e of esperado.values()) for (const c of compDe.get(e.kit)!) {
+    const qtd = e.qtdKit * c.q;
+    const saida = temLinha("kit_app", e.ref, c.sku);
+    if (e.ativo && qtd > 0 && !saida) novas.push({ sku: c.sku, deposito: "Geral", tipo: "S", quantidade: qtd, origem: "kit_app", ref: e.ref, descricao: e.descricao, obs: `kit ${e.kit} × ${e.qtdKit}`, por: "automático", em: e.em, tiny_estado: "pendente" });
+    if (!e.ativo && saida && saida.tiny_estado === "pendente") novas.push({ _nao_vai: saida.id });
+    if (!e.ativo && saida && saida.tiny_estado === "lancado" && !temLinha("kit_app_estorno", e.ref, c.sku))
+      novas.push({ sku: c.sku, deposito: "Geral", tipo: "E", quantidade: Number(saida.quantidade), origem: "kit_app_estorno", ref: e.ref, descricao: `${e.descricao} · pedido cancelado: volta ao estoque`, obs: `kit ${e.kit}`, por: "automático", em: new Date().toISOString(), tiny_estado: "pendente" });
+  }
+  if (!enviar) return { ok: true, enviar, kits: skusKit, vendas: esperado.size, novas: novas.filter((x) => !x._nao_vai), cancelar: novas.filter((x) => x._nao_vai).length };
+  for (const n of novas) {
+    if (n._nao_vai) { await db.from("estoque_movimento").update({ tiny_estado: "nao_vai", obs: "pedido cancelado antes da saída" }).eq("id", n._nao_vai).eq("tiny_estado", "pendente"); continue; }
+    await db.from("estoque_movimento").insert(n).then(() => null, () => null); // índice único (origem, ref, sku): não duplica
+  }
+
+  // 4) manda ao Tiny o que está pendente
+  const { data: pend, error: e4 } = await db.from("estoque_movimento").select("id, sku, tipo, quantidade, origem, ref, descricao").in("origem", ["kit_app", "kit_app_estorno"]).eq("tiny_estado", "pendente").order("id").limit(60);
+  if (e4) throw new Error("não li o livro: " + e4.message);
+  const lista = (pend ?? []) as any[];
+  if (!lista.length) return { ok: true, enviar, vendas: esperado.size, enviados: 0 };
+  const { data: ps } = await db.from("produtos").select("sku, id_tiny, custo").in("sku", [...new Set(lista.map((m) => String(m.sku)))]);
+  const prod = new Map(((ps ?? []) as any[]).map((x) => [String(x.sku), x]));
+  const token = await tokenOttz(); const res: any[] = []; const problemas: string[] = [];
+  for (const m of lista) {
+    if (Date.now() - inicio > 40_000) break;
+    const pr = prod.get(String(m.sku));
+    if (!pr?.id_tiny) { await db.from("estoque_movimento").update({ tiny_estado: "conferir", obs: "componente sem cadastro no Tiny" }).eq("id", m.id); problemas.push(`${m.sku}: sem cadastro no Tiny`); continue; }
+    const marcou = await db.from("estoque_movimento").update({ tiny_estado: "conferir", obs: "enviando ao Tiny" }).eq("id", m.id).eq("tiny_estado", "pendente").select("id");
+    if (!marcou.data?.length) continue; // outra rodada pegou
+    let r: { status: number; body: any } | null = null;
+    try {
+      r = await tiny(token, "POST", `/estoque/${pr.id_tiny}`, { deposito: { id: GERAL }, tipo: m.tipo, data: agoraBRT(), quantidade: Number(m.quantidade),
+        precoUnitario: Math.round(Number(pr.custo ?? 0) * 10000) / 10000, observacoes: String(m.descricao ?? "").slice(0, 180) + " (app)" });
+    } catch {
+      await db.from("estoque_movimento").update({ obs: "o Tiny não respondeu: confira o extrato do produto antes de lançar à mão" }).eq("id", m.id);
+      problemas.push(`${m.sku} (${m.ref}): o Tiny não respondeu — conferir`); continue;
+    }
+    if (r.status === 429) { await db.from("estoque_movimento").update({ tiny_estado: "pendente", obs: null }).eq("id", m.id); break; }
+    const okT = r.status >= 200 && r.status < 300;
+    await db.from("estoque_movimento").update(okT ? { tiny_estado: "lancado", tiny_em: new Date().toISOString(), obs: `lançamento ${r.body?.idLancamento ?? ""}`.trim() }
+      : { obs: `o Tiny recusou: ${erroTiny(r.body) || r.status}` }).eq("id", m.id);
+    if (!okT) problemas.push(`${m.sku} (${m.ref}): o Tiny recusou — ${erroTiny(r.body) || r.status}`);
+    await db.from("debug_fulfillment").insert({ modulo: "estoque-kits-app", etapa: `${m.ref}:${m.sku}`, status_http: r.status, resultado: { tipo: m.tipo, quantidade: m.quantidade, resposta: r.body } });
+    res.push({ sku: m.sku, ref: m.ref, tipo: m.tipo, qtd: m.quantidade, ok: okT });
+    await pausa(600);
+  }
+  if (problemas.length) await avisar("Kits do app: saída no Tiny precisa de conferência", problemas.slice(0, 15).map((x) => "• " + x), "aviso");
+  return { ok: problemas.length === 0, enviar, vendas: esperado.size, enviados: res.filter((x) => x.ok).length, itens: res, problemas };
+}
+
 // ---------------------------------------------------------------- v6: envio do estoque do sistema à Shopee
 const SHOPEE_HOST = "https://partner.shopeemobile.com";
 // Produtos base cujo estoque o app manda à Shopee (decisão do dono, 08/dez: só a família Ecoprime; o 16069 segue pelo Tiny).
@@ -343,6 +462,10 @@ Deno.serve(async (req) => {
       const reserva = Math.max(0, Number(corpoReq.reserva ?? u.searchParams.get("reserva") ?? RESERVA_PADRAO) || 0);
       const enviar = String(corpoReq.confirmar ?? u.searchParams.get("confirmar") ?? "") === "1" || corpoReq.confirmar === true;
       return json(await enviarShopee(enviar, enviar ? RESERVA_PADRAO : reserva, inicio)); // no envio real a reserva é sempre a fixa
+    }
+    if (modulo === "kits-app") {
+      const enviar = String(corpoReq.confirmar ?? u.searchParams.get("confirmar") ?? "") === "1" || corpoReq.confirmar === true;
+      return json(await kitsApp(enviar, inicio));
     }
     if (modulo === "saldo") {
       const sku = (u.searchParams.get("sku") ?? "").trim();
