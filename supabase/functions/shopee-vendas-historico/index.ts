@@ -306,7 +306,8 @@ Deno.serve(async (req) => {
       const c = await ctxShopee(LOJAS[loja]);
       const prazo = Date.now() + 42_000;
       const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, dias)) - 1;
-      const STATUS = ["SHIPPED", "PROCESSED", "IN_CANCEL", "READY_TO_SHIP", "INVOICE_PENDING", "CANCELLED"];
+      // READY_TO_SHIP e INVOICE_PENDING ignoram o período na API (devolvem os pedidos de hoje): ficam de fora
+      const STATUS = ["SHIPPED", "PROCESSED", "IN_CANCEL", "CANCELLED"];
       const errosLista: string[] = [];
       const lista: { sn: string; st: string }[] = [];
       for (const st of STATUS) {
@@ -321,11 +322,11 @@ Deno.serve(async (req) => {
       }
       const ped = new Map<string, any>();
       const sns0 = [...new Set(lista.map((x) => x.sn))];
-      for (let i = 0; i < sns0.length; i += 50) {
+      const lotesP: string[][] = []; for (let i = 0; i < sns0.length; i += 50) lotesP.push(sns0.slice(i, i + 50));
+      for (let i = 0; i < lotesP.length; i += 4) {
         if (Date.now() > prazo - 16_000) break;
-        const r = await sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: sns0.slice(i, i + 50).join(","), response_optional_fields: "order_status,package_list,item_list,total_amount,shipping_carrier,create_time,update_time,pay_time,cancel_by,cancel_reason,buyer_cancel_reason" });
-        if (r?.error) continue;
-        for (const o of r?.response?.order_list ?? []) ped.set(String(o.order_sn), o);
+        const rs = await Promise.all(lotesP.slice(i, i + 4).map((l) => sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: l.join(","), response_optional_fields: "order_status,package_list,item_list,total_amount,shipping_carrier,create_time,update_time,pay_time,cancel_by,cancel_reason,buyer_cancel_reason" })));
+        for (const r of rs) { if (r?.error) continue; for (const o of r?.response?.order_list ?? []) ped.set(String(o.order_sn), o); }
       }
       // cancelado só interessa se o pacote chegou a ser coletado (perdido, falha, coletado)
       const coletado = (o: any) => /PICKUP_DONE|DELIVERY_FAILED|LOST|DELIVERY_DONE/.test(String(o?.package_list?.[0]?.logistics_status ?? ""));
