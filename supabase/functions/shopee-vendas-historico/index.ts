@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-vendas-historico v2 (24/nov/2026) — só LÊ na Shopee
+// Edge Function: shopee-vendas-historico v3 (09/dez/2026: sondas de perdas na logística) — só LÊ na Shopee
 // ----------------------------------------------------------------------------
 // Pedido do dono: histórico de faturamento de ANTES do Tiny. A conta Ottz só existe no Tiny
 // desde 01/01/2025; a loja Ottz da Shopee devolve pedidos pela API desde 2021 (testado: jun/2021
@@ -13,6 +13,7 @@
 //   ?modulo=status                          → dias lidos/faltando
 //   ?modulo=rodar[&loja=ottz]               → lê os próximos dias pendentes, do mais NOVO para o mais antigo
 //   ?modulo=sonda&loja=ottz|svl&de=YYYY-MM-DD[&dias=15] → olhar um período sem gravar
+//   ?modulo=sonda-dev&de= · sonda-pedido&order_sn= · sonda-carteira&de= → leitura para o levantamento de perdas
 //
 // Como lê: primeiro tenta o bloco de até 15 dias pendentes numa chamada (get_order_list aceita no
 // máximo 15 dias); se coube em uma página (período de pouco movimento ou vazio), fecha os 15 dias de
@@ -172,6 +173,46 @@ Deno.serve(async (req) => {
       const r2 = (n: number) => Math.round(n * 100) / 100;
       for (const p of d.peds) { const x = porStatus[p.status] ?? { pedidos: 0, valor: 0, itens: 0, frete: 0 }; x.pedidos++; x.valor = r2(x.valor + p.valor); x.itens = r2(x.itens + p.itens); x.frete = r2(x.frete + p.frete); porStatus[p.status] = x; }
       return json({ ok: !l.erro && !d.erro, loja, de, dias, pedidos: l.sns.length, erro: l.erro ?? d.erro ?? null, por_status: porStatus });
+    }
+
+    // v3 (09/dez/2026) — sondas SÓ DE LEITURA para o levantamento de pedidos perdidos pela logística.
+    if (modulo === "sonda-dev") {
+      // devoluções criadas em [de, de+dias): quantas e de que tipo (a API aceita 15 dias por chamada)
+      const de = u.searchParams.get("de") ?? "";
+      const dias = Math.min(15, Math.max(1, Number(u.searchParams.get("dias") ?? 15)));
+      const c = await ctxShopee(LOJAS[loja]);
+      const ini = inicioBRT(de), fim = inicioBRT(somaDias(de, dias)) - 1;
+      const todos: any[] = []; let erro: string | null = null;
+      for (let p = 0; p < 20; p++) {
+        const r = await sGet(c, "/api/v2/returns/get_return_list", { page_no: String(p), page_size: "50", create_time_from: String(ini), create_time_to: String(fim) });
+        if (r?.error) { erro = `${r.error} ${r.message ?? ""}`.trim(); break; }
+        todos.push(...(r?.response?.return ?? []));
+        if (!r?.response?.more) break;
+      }
+      const conta = (k: string) => todos.reduce((a: Record<string, number>, x: any) => { const v = String(x[k] ?? ""); a[v] = (a[v] ?? 0) + 1; return a; }, {});
+      return json({ ok: !erro, loja, de, dias, erro, devolucoes: todos.length, por_status: conta("status"), por_motivo: conta("reason"), amostra: todos.slice(0, 3).map((x: any) => ({ return_sn: x.return_sn, order_sn: x.order_sn, status: x.status, reason: x.reason, refund_amount: x.refund_amount, needs_logistics: x.needs_logistics, create_time: x.create_time })) });
+    }
+    if (modulo === "sonda-pedido") {
+      const sn = (u.searchParams.get("order_sn") ?? "").trim();
+      const c = await ctxShopee(LOJAS[loja]);
+      const det = await sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: sn, response_optional_fields: "order_status,cancel_by,cancel_reason,buyer_cancel_reason,package_list,shipping_carrier,total_amount,pay_time,create_time,update_time" });
+      const o = det?.response?.order_list?.[0] ?? null;
+      const tr = await sGet(c, "/api/v2/logistics/get_tracking_info", { order_sn: sn });
+      const es = await sGet(c, "/api/v2/payment/get_escrow_detail", { order_sn: sn });
+      const inc = es?.response?.order_income ?? {};
+      const naoZero: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(inc)) if ((typeof v === "number" && v !== 0) || (typeof v === "string" && v)) naoZero[k] = v;
+      return json({ loja, order_sn: sn, detalhe_erro: det?.error || null, pedido: o && { status: o.order_status, cancel_by: o.cancel_by, cancel_reason: o.cancel_reason, buyer_cancel_reason: o.buyer_cancel_reason, carrier: o.shipping_carrier, total: o.total_amount, criado: o.create_time, atualizado: o.update_time, pacotes: (o.package_list ?? []).map((p: any) => ({ logistics_status: p.logistics_status, carrier: p.shipping_carrier })) },
+        rastreio_erro: tr?.error || null, rastreio: (tr?.response?.tracking_info ?? []).map((e: any) => [diaBRT(Number(e.update_time)), e.logistics_status, e.description]), rastreio_status: tr?.response?.logistics_status ?? null,
+        escrow_erro: es?.error || null, escrow: naoZero });
+    }
+    if (modulo === "sonda-carteira") {
+      const de = u.searchParams.get("de") ?? "";
+      const c = await ctxShopee(LOJAS[loja]);
+      const r = await sGet(c, "/api/v2/payment/get_wallet_transaction_list", { page_no: "0", page_size: "100", create_time_from: String(inicioBRT(de)), create_time_to: String(inicioBRT(somaDias(de, 14))) });
+      const lista = r?.response?.transaction_list ?? [];
+      const conta = lista.reduce((a: Record<string, number>, x: any) => { const v = String(x.transaction_type ?? ""); a[v] = (a[v] ?? 0) + 1; return a; }, {});
+      return json({ loja, de, erro: r?.error || null, mensagem: r?.message || null, n: lista.length, mais: r?.response?.more ?? null, por_tipo: conta, amostra: lista.filter((x: any) => /lost|perdid|compens|adjust/i.test(JSON.stringify(x))).slice(0, 5) });
     }
 
     if (!ALVO[loja]) return json({ ok: false, erro: `a carga não está ligada para a loja ${loja}` }, 400);
