@@ -365,6 +365,37 @@ Deno.serve(async (req) => {
       return json({ ok: true, confirmar, imposto: c.imposto, resultados, tempo_ms: Date.now() - inicio });
     }
 
+    // ------------------------------------------------------------ sonda-escrita (TEMPORÁRIA, 09/dez/2026)
+    // Pergunta do dono: a Promotions API deixa criar/alterar promoção? A doc só lista leitura. Esta sonda
+    // manda pedidos que NÃO podem criar nada (corpo vazio ou inválido; PATCH/PUT só em promoção EXPIRADA)
+    // e devolve o HTTP de cada um: 404/403 = o caminho não existe; 400/422 = existe e só recusou o corpo.
+    if (modulo === "sonda-escrita") {
+      const dig = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(p("chave") ?? "")));
+      const hex = [...new Uint8Array(dig)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      if (hex !== "f292d0a449112bbe6114d376654e0e690e4e297e68837695db41b8f72f88563d" || Date.now() > Date.parse("2026-12-11T03:00:00Z")) return json({ ok: false, erro: "fora do ar" }, 403);
+      const c = await contaDe(p("conta") || "acz");
+      const exp = "61c2affe-631b-460f-a27f-25e46738750b"; // promoção "BUMI" EXPIRADA em 28/10
+      const base = "/promotions/2025-12-01";
+      const testes: [string, string, unknown][] = [
+        ["POST", base + "/promotions", {}],
+        ["POST", base + "/promotions", { promotionType: "PRICE_DISCOUNT" }],
+        ["PUT", base + "/promotions/" + exp, {}],
+        ["PATCH", base + "/promotions/" + exp, {}],
+        ["POST", base + "/promotions/" + exp + "/selections", {}],
+        ["POST", base + "/coupons", {}],
+        ["POST", base + "/deals", {}],
+        ["POST", "/promotions/v1/promotions", {}],
+        ["POST", "/coupons/2024-01-01/coupons", {}],
+      ];
+      const out: any[] = [];
+      for (const [m, path, corpo] of testes) {
+        const r = await sp(c.token, m, path, { marketplaceIds: c.mkt }, corpo);
+        out.push({ metodo: m, path, status: r.status, erros: r.erros, corpo: r.erros.length ? undefined : JSON.stringify(r.body).slice(0, 300) });
+        await sleep(1200);
+      }
+      return json({ ok: true, testes: out });
+    }
+
     // ------------------------------------------------------------ teste (diagnóstico, só leitura)
     if (modulo === "teste") {
       const out: any[] = [];
