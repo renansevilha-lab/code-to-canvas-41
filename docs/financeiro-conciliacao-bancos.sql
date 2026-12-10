@@ -98,7 +98,7 @@ returns jsonb language plpgsql security definer set search_path = public as $f$
 declare
   v_hoje date := (now() at time zone 'America/Sao_Paulo')::date;
   v_de date; v_ol_de date; v_ol_ate date; v_ol_lido timestamptz; v_ol_saldo numeric; v_mp_de date; v_mp_ate date;
-  c record; s record; g record; v_avisos jsonb := '[]'::jsonb;
+  c record; s record; g record; v_ant int; v_avisos jsonb := '[]'::jsonb;
 begin
   if auth.uid() is not null and not tem_modulo('financeiro') then raise exception 'sem acesso ao financeiro'; end if;
   v_de := v_hoje - greatest(coalesce(p_dias, 45), 1);
@@ -126,9 +126,11 @@ begin
     from contas_pagar p left join contas_pagar_conta cc on cc.tiny_id = p.tiny_id
     where p.status = 'pago' and p.data_pagamento::date between v_de and v_hoje;
 
-  for c in select * from _cb_c order by data_pagamento, valor desc loop
+  -- 1a passada: saída perto da baixa; 2a: a baixa no Tiny costuma ser feita dias depois do pagamento (até 7)
+  foreach v_ant in array array[3, 7] loop
+  for c in select * from _cb_c where estado is null order by data_pagamento, valor desc loop
     select * into s from _cb_s x
-     where not x.usado and abs(x.valor - c.valor) <= 0.05 and x.dia between c.data_pagamento - 3 and c.data_pagamento + 4
+     where not x.usado and abs(x.valor - c.valor) <= 0.05 and x.dia between c.data_pagamento - v_ant and c.data_pagamento + 4
      order by (x.fonte = c.esperado) desc nulls last, abs(x.dia - c.data_pagamento), x.proprio limit 1;
     if found then
       update _cb_s set usado = true where ref = s.ref;
@@ -136,6 +138,7 @@ begin
              estado = case when c.esperado is null or c.esperado = s.fonte then 'ok' else 'ok_outra_conta' end
        where tiny_id = c.tiny_id;
     end if;
+  end loop;
   end loop;
 
   -- várias contas do mesmo fornecedor pagas no mesmo dia numa saída só
