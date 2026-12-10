@@ -116,30 +116,24 @@ async function tinyToken(): Promise<string> {
 async function mandarXml(c: Ctx, orderSn: string): Promise<{ ok: boolean; detalhe: string }> {
   const { data: pt } = await db.from("pedidos_tiny").select("tiny_pedido_id").eq("numero_ecommerce", orderSn).maybeSingle();
   if (!pt?.tiny_pedido_id) return { ok: false, detalhe: "pedido fora do espelho do Tiny" };
+  const x = await xmlDaNotaOttz(String(pt.tiny_pedido_id));
+  if (!x.xml) return { ok: false, detalhe: x.detalhe, leitura: x.leitura } as { ok: boolean; detalhe: string };
+  return await subirXml(c, orderSn, x.xml, x.rotulo);
+}
+/** XML da NF do pedido no Tiny da Ottz (v3, com nova tentativa no limite de chamadas).
+ *  10/dez/2026: a versão antiga lia o pedido sem tratar o 429 e, com o Tiny ocupado, dizia "o pedido não tem NF" — 185
+ *  pedidos faturados e COM nota ficaram sem os dados fiscais na Shopee. `leitura: true` = não deu para ler (tentar de novo). */
+async function xmlDaNotaOttz(tinyPedidoId: string): Promise<{ xml?: string; rotulo: string; detalhe: string; leitura?: boolean }> {
   const tk = await tinyToken();
-  const pr = await fetch(`${TINY_HOST}/pedidos/${pt.tiny_pedido_id}`, { headers: { Authorization: `Bearer ${tk}`, Accept: "application/json" } });
-  const ped = await pr.json().catch(() => null);
+  const ped = await tinyFetch(tk, `/pedidos/${tinyPedidoId}`);
+  if (!ped?.id) return { rotulo: "", detalhe: "não consegui ler o pedido no Tiny da Ottz", leitura: true };
   const idNota = ped?.notaFiscal?.id ?? ped?.idNotaFiscal;
-  if (!idNota) return { ok: false, detalhe: "o pedido não tem NF no Tiny da Ottz" };
-  if (String(ped?.notaFiscal?.situacao ?? "") !== "6" && String(ped?.notaFiscal?.situacao ?? "") !== "7") return { ok: false, detalhe: `NF ${ped?.notaFiscal?.numero} na situação ${ped?.notaFiscal?.situacao} no Tiny` };
-  const v2 = (Deno.env.get("TINY_V2_TOKEN") || "").trim();
-  if (!v2) return { ok: false, detalhe: "falta o secret TINY_V2_TOKEN" };
-  const r = await fetch("https://api.tiny.com.br/api2/nota.fiscal.obter.xml.php", {
-    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: v2, id: String(idNota) }).toString(),
-  });
-  let txt = await r.text();
-  if (!txt.includes("<nfeProc") && txt.includes("&lt;nfeProc")) txt = txt.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-  const i = txt.indexOf("<nfeProc"); const f = txt.lastIndexOf("</nfeProc>");
-  if (i < 0 || f < 0) return { ok: false, detalhe: "o Tiny não devolveu o XML da NF" };
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>${txt.slice(i, f + 10)}`;
-  const fd = new FormData();
-  fd.append("order_sn", orderSn); fd.append("file_type", "4");
-  fd.append("file", new Blob([xml], { type: "text/xml" }), `NFe-${orderSn}.xml`);
-  const up = await lerJson(await fetch((await urlLoja(c, "/api/v2/order/upload_invoice_doc")).toString(), { method: "POST", body: fd }));
-  if (up?.error) return { ok: false, detalhe: `a Shopee recusou o XML: ${up.error} ${up.message ?? ""}`.trim() };
-  const det = await sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: orderSn, response_optional_fields: "invoice_data" });
-  const st = det?.response?.order_list?.[0]?.invoice_data?.status ?? "?";
-  return { ok: st === "valid", detalhe: `XML da NF ${ped?.notaFiscal?.numero} enviado; nota na Shopee: ${st}` };
+  if (!idNota) return { rotulo: "", detalhe: "o pedido não tem NF no Tiny da Ottz" };
+  if (String(ped?.notaFiscal?.situacao ?? "") !== "6" && String(ped?.notaFiscal?.situacao ?? "") !== "7") return { rotulo: "", detalhe: `NF ${ped?.notaFiscal?.numero} na situação ${ped?.notaFiscal?.situacao} no Tiny` };
+  const xj = await tinyFetch(tk, `/notas/${idNota}/xml`);
+  const xml = String(xj?.xmlNfe ?? "");
+  if (!xml.includes("<nfeProc")) return { rotulo: "", detalhe: "o Tiny não devolveu o XML da NF", leitura: true };
+  return { xml, rotulo: `NF ${ped?.notaFiscal?.numero}`, detalhe: "ok" };
 }
 
 // ---------------------------------------------------------------- Bumi: a NF fica no Tiny da SVL (v3)
@@ -437,7 +431,7 @@ async function tratar(p: { order_sn: string; shop_id: number }, executar: boolea
   }
   const x = xmlPronto ? await subirXml(c, p.order_sn, xmlPronto.xml, xmlPronto.rotulo)
     : p.shop_id === OTTZ ? await mandarXml(c, p.order_sn) : await mandarXmlBumi(c, p.order_sn);
-  if (!x.ok) return { order_sn: p.order_sn, loja, resultado: "nota_invalida", detalhe: x.detalhe };
+  if (!x.ok) return { order_sn: p.order_sn, loja, resultado: (x as { leitura?: boolean }).leitura ? "erro_leitura" : "nota_invalida", detalhe: x.detalhe };
   await pausa(1500);
   so = await sPost(c, "/api/v2/logistics/ship_order", { order_sn: p.order_sn, pickup: coleta });
   if (!so?.error) return { order_sn: p.order_sn, loja, resultado: "confirmado", detalhe: `${x.detalhe}; envio confirmado` };
@@ -474,6 +468,73 @@ Deno.serve(async (req) => {
     const c = await ctxShopee(shop);
     const det = await sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: lista.join(","), response_optional_fields: "order_status,invoice_data,total_amount,package_list" });
     return json({ ok: !det?.error, erro: det?.error || null, pedidos: ((det?.response?.order_list ?? []) as any[]).map((o) => ({ order_sn: o.order_sn, status: o.order_status, total: o.total_amount, nota: o.invoice_data, pacote: o.package_list?.[0]?.logistics_status ?? null })) });
+  }
+  // ?modulo=xml-lote[&confirmar=1][&pedidos=A,B] → Ottz: pedido faturado no Tiny (COM nota) e com a nota "pending" na Shopee:
+  // manda o XML da nota do Tiny à Shopee e, aceito, confirma o envio UMA vez. Sem confirmar = só a lista. Cada pedido
+  // é tentado de novo depois de 15 min enquanto a Shopee recusar ("cannot accept invoices yet" no pico); log shopee-xml-lote.
+  if (modulo === "xml-lote") {
+    const inicio = Date.now(); const ORC = 40_000;
+    const executar = url.searchParams.get("confirmar") === "1";
+    const pedidosPedidos = (url.searchParams.get("pedidos") || "").split(",").map((s) => s.trim().toUpperCase()).filter((s) => /^[0-9A-Z]{10,20}$/.test(s));
+    let q = db.from("pedidos").select("id, opcao_envio, ship_by_date").eq("shop_id", OTTZ).eq("status_pedido", "READY_TO_SHIP");
+    q = pedidosPedidos.length ? q.in("id", pedidosPedidos)
+      : q.gte("data_pedido", new Date(Date.now() - 6 * 86400_000).toISOString()).lte("data_pedido", new Date(Date.now() - 30 * 60_000).toISOString());
+    const { data: peds, error: ePeds } = await q.order("ship_by_date", { ascending: true }).limit(500);
+    if (ePeds) return json({ ok: false, erro: ePeds.message }, 500);
+    const lista = ((peds ?? []) as any[]).filter((p) => !/full|turbo/i.test(String(p.opcao_envio ?? "")));
+    const ids = lista.map((p) => String(p.id));
+    const { data: tiny, error: eTiny } = ids.length ? await db.from("pedidos_tiny").select("numero_ecommerce, situacao, tiny_pedido_id").in("numero_ecommerce", ids) : { data: [], error: null };
+    if (eTiny) return json({ ok: false, erro: eTiny.message }, 500);
+    const tinyDe = new Map(((tiny ?? []) as any[]).filter((t) => t.situacao === "faturada" && t.tiny_pedido_id).map((t) => [String(t.numero_ecommerce), String(t.tiny_pedido_id)]));
+    const { data: logs } = ids.length ? await db.from("debug_fulfillment").select("etapa, status_http, criado_em").eq("modulo", "shopee-xml-lote").in("etapa", ids).gte("criado_em", new Date(Date.now() - 86400_000).toISOString()) : { data: [] };
+    const recente = new Set(((logs ?? []) as any[]).filter((l) => Number(l.status_http) === 200 || Date.parse(l.criado_em) > Date.now() - 15 * 60_000).map((l) => String(l.etapa)));
+    const cands = lista.filter((p) => tinyDe.has(String(p.id)) && !recente.has(String(p.id)));
+    if (!executar) return json({ ok: true, modulo, candidatos: cands.length, pedidos: cands.slice(0, 300).map((p) => p.id) });
+    const c = await ctxShopee(OTTZ);
+    const res: Resultado[] = [];
+    for (let i = 0; i < cands.length && Date.now() - inicio < ORC; i += 50) {
+      const bloco = cands.slice(i, i + 50).map((p) => String(p.id));
+      const det = await sGet(c, "/api/v2/order/get_order_detail", { order_sn_list: bloco.join(","), response_optional_fields: "order_status,invoice_data" });
+      if (det?.error) return json({ ok: false, erro: `Shopee: ${det.error} ${det.message ?? ""}`, resultados: res }, 502);
+      const vivo = new Map(((det?.response?.order_list ?? []) as any[]).map((o) => [String(o.order_sn), o]));
+      for (const sn of bloco) {
+        if (Date.now() - inicio > ORC) break;
+        const o = vivo.get(sn);
+        let r: Resultado;
+        try {
+          if (!o) r = { order_sn: sn, loja: "Ottz", resultado: "erro_leitura", detalhe: "a Shopee não devolveu o pedido" };
+          else if (String(o.order_status) !== "READY_TO_SHIP") r = { order_sn: sn, loja: "Ottz", resultado: "ja_confirmado", detalhe: `status ${o.order_status} na Shopee` };
+          else {
+            let nota = o.invoice_data?.status === "valid" ? { ok: true, detalhe: "a Shopee já tinha a nota" } : null;
+            if (!nota) {
+              const x = await xmlDaNotaOttz(tinyDe.get(sn)!);
+              nota = x.xml ? await subirXml(c, sn, x.xml, x.rotulo) : { ok: false, detalhe: x.detalhe };
+            }
+            if (!nota.ok) r = { order_sn: sn, loja: "Ottz", resultado: "nota_invalida", detalhe: nota.detalhe };
+            else {
+              const par = await sGet(c, "/api/v2/logistics/get_shipping_parameter", { order_sn: sn });
+              const coleta = par?.error ? null : escolherColeta(par);
+              if (!coleta) {
+                const msg = par?.error ? `${par.error} ${par.message ?? ""}`.trim() : JSON.stringify(par?.response?.info_needed ?? {});
+                r = { order_sn: sn, loja: "Ottz", resultado: /not eligible|already|package/i.test(msg) ? "ja_confirmado" : "sem_coleta", detalhe: `${nota.detalhe}; sem coleta: ${msg}` };
+              } else {
+                await pausa(800);
+                const so = await sPost(c, "/api/v2/logistics/ship_order", { order_sn: sn, pickup: coleta });
+                r = so?.error ? { order_sn: sn, loja: "Ottz", resultado: "recusado", detalhe: `${nota.detalhe}; confirmação recusada: ${so.error} ${so.message ?? ""}`.trim() }
+                  : { order_sn: sn, loja: "Ottz", resultado: "confirmado", detalhe: `${nota.detalhe}; envio confirmado` };
+              }
+            }
+          }
+        } catch (e) { r = { order_sn: sn, loja: "Ottz", resultado: "erro", detalhe: String(e instanceof Error ? e.message : e).slice(0, 200) }; }
+        res.push(r);
+        // 200 = resolvido (nota aceita); o resto volta em 15 min
+        const resolvido = ["confirmado", "ja_confirmado", "sem_coleta", "recusado"].includes(r.resultado);
+        await db.from("debug_fulfillment").insert({ modulo: "shopee-xml-lote", etapa: sn, status_http: resolvido ? 200 : 409, resultado: r });
+      }
+    }
+    const conta = (k: string) => res.filter((r) => r.resultado === k).length;
+    return json({ ok: true, modulo, candidatos: cands.length, tratados: res.length, confirmados: conta("confirmado"), ja: conta("ja_confirmado"),
+      sem_coleta: conta("sem_coleta"), recusados_envio: conta("recusado"), nota_recusada: conta("nota_invalida"), erros: conta("erro") + conta("erro_leitura"), resultados: res });
   }
   if (modulo !== "previa" && modulo !== "rotina") return json({ ok: false, erro: "use ?modulo=previa ou rotina" }, 400);
   const inicio = Date.now();
