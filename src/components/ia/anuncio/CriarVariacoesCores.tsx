@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL } from "@/lib/format";
-import { chamarVariacoes } from "@/lib/iaAnuncio";
+import { chamarVariacoes, importarCriadosDoTiny } from "@/lib/iaAnuncio";
 import { extrairPeso } from "@/lib/prazo";
 import { rotuloQuantidade, rotulosDasCores, unidadesComuns } from "@/lib/rotulosVariacao";
 
@@ -180,7 +180,7 @@ export function CriarVariacoesCores({ skus, onFechar }: { skus: string[]; onFech
     }
     setProgresso("");
     setOcupado("");
-    void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+    importarDepois([atual.pai.sku, ...atual.variacoes.map((v) => v.sku)], qc);
     const ruins = atual.variacoes.filter((v) => !v.ok).length;
     if (ruins) toast.warning(`${ruins} variação(ões) não viraram kit`, { description: "Elas aparecem em vermelho: ajuste no Tiny antes de vender.", duration: 15000 });
     else toast.success("Todas as variações viraram kit no Tiny", { description: "Cada uma baixa o estoque do produto da cor dela.", duration: 10000 });
@@ -389,4 +389,13 @@ export function CriarVariacoesCores({ skus, onFechar }: { skus: string[]; onFech
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Traz para o sistema, na hora, o que acabou de ser criado no Tiny (sem esperar o "Importar do Tiny"). */
+function importarDepois(skus: string[], qc: ReturnType<typeof useQueryClient>) {
+  void importarCriadosDoTiny(skus).then(({ importados, falharam }) => {
+    void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+    if (falharam.length) toast.warning("Criado no Tiny, mas não consegui trazer tudo para o sistema", { description: `${falharam.join(" · ")} — use "Importar do Tiny"`, duration: 15000 });
+    else if (importados) toast.success(`${importados} produto(s) importados do Tiny`, { description: "Cadastro do sistema igual ao do Tiny.", duration: 6000 });
+  });
 }

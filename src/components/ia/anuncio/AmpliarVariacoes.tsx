@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL } from "@/lib/format";
-import { chamarPublicar, chamarVariacoes, chamarVariacoesShopee } from "@/lib/iaAnuncio";
+import { chamarPublicar, chamarVariacoes, chamarVariacoesShopee, importarCriadosDoTiny } from "@/lib/iaAnuncio";
 import { extrairPeso } from "@/lib/prazo";
 
 // ============================================================================
@@ -318,6 +318,7 @@ function DialogoAmpliar({ sku, empresa, onFechar }: { sku: string; empresa: stri
           const f = await chamarVariacoes("foto", { sku_pai: tiny.pai.sku, confirmar: true }).catch(() => null);
           if (!f || !((f.itens ?? []) as { pendente?: boolean }[]).some((i) => i.pendente)) break;
         }
+        importarDepois([tiny.pai.sku, ...tiny.variacoes.map((v) => v.sku)], qc);
         if (tiny.variacoes.some((v) => !v.ok)) {
           setFim({ tiny, shopee: [], erro: "o pai foi criado no Tiny, mas nem todas as variações viraram kit — a Shopee NÃO foi alterada. Resolva no Tiny e aplique de novo escolhendo este pai." });
           return;
@@ -509,4 +510,13 @@ function DialogoAmpliar({ sku, empresa, onFechar }: { sku: string; empresa: stri
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Traz para o sistema, na hora, o que acabou de ser criado no Tiny (sem esperar o "Importar do Tiny"). */
+function importarDepois(skus: string[], qc: ReturnType<typeof useQueryClient>) {
+  void importarCriadosDoTiny(skus).then(({ importados, falharam }) => {
+    void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+    if (falharam.length) toast.warning("Criado no Tiny, mas não consegui trazer tudo para o sistema", { description: `${falharam.join(" · ")} — use "Importar do Tiny"`, duration: 15000 });
+    else if (importados) toast.success(`${importados} produto(s) importados do Tiny`, { description: "Cadastro do sistema igual ao do Tiny.", duration: 6000 });
+  });
 }

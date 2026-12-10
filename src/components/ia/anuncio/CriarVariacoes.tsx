@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { formatBRL } from "@/lib/format";
-import { chamarVariacoes } from "@/lib/iaAnuncio";
+import { chamarVariacoes, importarCriadosDoTiny } from "@/lib/iaAnuncio";
 import { extrairPeso } from "@/lib/prazo";
 
 // ============================================================================
@@ -140,7 +140,7 @@ export function CriarVariacoes({ sku, onFechar }: { sku: string; onFechar: () =>
       if (r.ok === false) throw new Error(r.erro ?? "recusado");
       setKitResultado(r);
       (r.aviso ? toast.warning : toast.success)(`Kit ${r.kit.sku} criado no Tiny`, { description: r.aviso ?? `${r.kit.quantidade}× ${sku}`, duration: 12000 });
-      void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+      importarDepois([r.kit.sku], qc);
     } catch (e) { toast.error("O Tiny não criou o kit", { description: (e as Error).message, duration: 15000 }); }
     finally { setOcupado(""); }
   }
@@ -187,7 +187,7 @@ export function CriarVariacoes({ sku, onFechar }: { sku: string; onFechar: () =>
       const r = (await chamarVariacoes("criar", { ...corpo(), confirmar: true })) as Resultado;
       setResultado(r);
       (r.aviso ? toast.warning : toast.success)(`Produto ${r.pai.sku} criado no Tiny`, { description: r.aviso ?? `${r.variacoes.length} ${r.variacoes.length === 1 ? "variação" : "variações"}, cada uma como kit do ${sku}`, duration: 12000 });
-      void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+      importarDepois([r.pai.sku, ...r.variacoes.map((v) => v.sku)], qc);
     } catch (e) { toast.error("O Tiny não criou o produto", { description: (e as Error).message, duration: 15000 }); }
     finally { setOcupado(""); }
   }
@@ -197,7 +197,7 @@ export function CriarVariacoes({ sku, onFechar }: { sku: string; onFechar: () =>
     try {
       const r = await chamarVariacoes("kit", { id_variacao: v.id, quantidade: v.quantidade, base_sku: resultado.base_sku, confirmar: true });
       setResultado({ ...resultado, variacoes: resultado.variacoes.map((x) => (x.sku === v.sku ? { ...x, ok: r.ok === true, erro: r.erro ?? null } : x)) });
-      void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+      if (r.ok === true) importarDepois([v.sku], qc);
     } catch (e) { toast.error("Ainda não deu", { description: (e as Error).message, duration: 12000 }); }
     finally { setRefazendo(null); }
   }
@@ -424,4 +424,13 @@ export function CriarVariacoes({ sku, onFechar }: { sku: string; onFechar: () =>
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Traz para o sistema, na hora, o que acabou de ser criado no Tiny (sem esperar o "Importar do Tiny"). */
+function importarDepois(skus: string[], qc: ReturnType<typeof useQueryClient>) {
+  void importarCriadosDoTiny(skus).then(({ importados, falharam }) => {
+    void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
+    if (falharam.length) toast.warning("Criado no Tiny, mas não consegui trazer tudo para o sistema", { description: `${falharam.join(" · ")} — use "Importar do Tiny"`, duration: 15000 });
+    else if (importados) toast.success(`${importados} produto(s) importados do Tiny`, { description: "Cadastro do sistema igual ao do Tiny.", duration: 6000 });
+  });
 }

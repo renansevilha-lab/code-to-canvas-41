@@ -23,7 +23,7 @@ import { AnunciosAchados } from "@/components/ia/anuncio/AnunciosAchados";
 import { EtiquetaMarcacao, PainelTestesAB, marcacoesDoSku, useMarcacoes } from "@/components/ads/MarcacoesTeste";
 import { AnunciosNoAr, MudancasAnuncios, SeletorVisao, type Visao } from "@/components/ia/anuncios/Acompanhamento";
 import { EstoqueFinanceiro } from "@/components/ia/anuncios/EstoqueFinanceiro";
-import { chamarVariacoes } from "@/lib/iaAnuncio";
+import { chamarVariacoes, importarCriadosDoTiny } from "@/lib/iaAnuncio";
 import {
   CANAIS, CANAIS_COM_HISTORICO, ROTULO_ETAPA, nomeCanal, nomeEmpresa,
   type IaCanalHist, type IaCatalogo, type IaCatalogoLinha, type IaRascunhoResumo,
@@ -441,7 +441,7 @@ async function terminarKits(sku: string, qc: ReturnType<typeof useQueryClient>) 
   if (!window.confirm(`Transformar em kit, no Tiny, as variações de ${sku} que ficaram como produto simples?`)) return;
   const aviso = toast.loading("Transformando as variações em kit no Tiny…");
   try {
-    let feitos = 0; let erros: string[] = []; let pendentes = 0; let jaEram = 0;
+    let feitos = 0; let erros: string[] = []; let pendentes = 0; let jaEram = 0; const viraram: string[] = [];
     for (let rodada = 0; rodada < 8; rodada++) {
       const r = (await chamarVariacoes("completar-kits", { sku_pai: sku, confirmar: true })) as {
         ok: boolean; erro?: string; ja_eram_kit?: number; pendentes?: number; itens?: { sku: string; ok: boolean; pendente?: boolean; espera?: number; erro?: string | null }[];
@@ -450,6 +450,7 @@ async function terminarKits(sku: string, qc: ReturnType<typeof useQueryClient>) 
       if (rodada === 0) jaEram = r.ja_eram_kit ?? 0;
       const itens = r.itens ?? [];
       feitos += itens.filter((i) => i.ok).length;
+      viraram.push(...itens.filter((i) => i.ok).map((i) => i.sku));
       erros = itens.filter((i) => !i.ok && !i.pendente).map((i) => `${i.sku}: ${i.erro}`);
       pendentes = r.pendentes ?? 0;
       if (!pendentes) break;
@@ -457,6 +458,7 @@ async function terminarKits(sku: string, qc: ReturnType<typeof useQueryClient>) 
       toast.loading(`${feitos} viraram kit · o Tiny pediu para esperar, retomo em ${espera} s…`, { id: aviso });
       await new Promise((ok) => setTimeout(ok, espera * 1000));
     }
+    if (viraram.length) await importarCriadosDoTiny(viraram); // cadastro do sistema passa a ver o kit na hora
     void qc.invalidateQueries({ queryKey: ["ia-anuncio"] });
     if (erros.length || pendentes) toast.error(`${feitos} viraram kit; ${erros.length + pendentes} ainda não`, { id: aviso, description: erros.join(" · ") || "o Tiny segue pedindo para esperar: tente de novo em 1 minuto", duration: 20000 });
     else toast.success(feitos ? `${feitos} variação(ões) viraram kit` : `Nada a fazer: as ${jaEram} variações já eram kit`, { id: aviso, duration: 8000 });

@@ -219,6 +219,27 @@ export interface ItemImportado {
 export const importarDoTiny = (skus: string[]) =>
   chamarFuncao("tiny-produto-importar", "importar", { skus }) as Promise<{ itens: ItemImportado[]; faltam: string[]; tudo_ok: boolean }>;
 /**
+ * Produto recém-criado no Tiny pelo app (variações, kit avulso, ampliar anúncio): importa na hora o que acabou
+ * de ser criado, para o cadastro do sistema ficar igual ao Tiny (tipo, kit, foto, preço) sem o "Importar do Tiny"
+ * manual. Repete enquanto a função disser que faltou (ela para aos ~22 s). Nunca lança erro: devolve quem falhou.
+ */
+export async function importarCriadosDoTiny(skus: string[]): Promise<{ importados: number; falharam: string[] }> {
+  let fila = [...new Set(skus.map((s) => s.trim()).filter(Boolean))];
+  const ok = new Set<string>(); const ruins = new Map<string, string>();
+  for (let rodada = 0; rodada < 5 && fila.length; rodada++) {
+    try {
+      const r = await importarDoTiny(fila);
+      for (const i of r.itens ?? []) { if (i.ok) { ok.add(i.sku); ruins.delete(i.sku); } else ruins.set(i.sku, i.erro ?? "não importou"); }
+      fila = (r.faltam ?? []).filter((s) => !ok.has(s));
+    } catch (e) {
+      for (const s of fila) ruins.set(s, (e as Error).message);
+      if (rodada >= 1) break;
+      await new Promise((res) => setTimeout(res, 2000));
+    }
+  }
+  return { importados: ok.size, falharam: [...ruins.entries()].filter(([s]) => !ok.has(s)).map(([s, m]) => `${s}: ${m}`) };
+}
+/**
  * Variações na Amazon (edge fn `amazon-variacoes`, 18/out/2026): `ler` e `previa` só leem/validam; `aplicar`
  * escreve. Devolve a resposta mesmo com `ok: false` (o `aplicar` diz o que já foi feito antes de parar).
  */
