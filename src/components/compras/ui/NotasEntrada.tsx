@@ -23,7 +23,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 
-import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { EXTERNAL_PUBLISHABLE_KEY, EXTERNAL_URL, supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL, formatNumber } from "@/lib/format";
 import { abrirArquivoNota, chamarEmissor } from "@/lib/fiscal";
 import { parseNfe } from "@/lib/nfe";
@@ -153,6 +153,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
   const [limite, setLimite] = useState(POR_PAGINA);
   const [entradaMp, setEntradaMp] = useState<NotaParaEntrada | null>(null);
   const [salvandoEtapa, setSalvandoEtapa] = useState<string | null>(null);
+  const [buscando, setBuscando] = useState(false);
 
   const de = desde(Number(janela));
 
@@ -436,6 +437,48 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
   });
   const valorLista = lista.reduce((s, l) => s + num(l.tipo === "tiny" ? l.n.valor : l.rec.valor), 0);
 
+  // "Buscar notas agora" (10/dez/2026, pedido do dono): lê as notas de entrada novas do Tiny (compras-sync, últimos 10
+  // dias) e a fila da Receita (nfe-emissor ?modulo=recebidas&so=dist) sem esperar as rotinas. A Receita só aceita uma
+  // nova consulta depois da hora que ela mesma marcou (proxima_em): pedir antes dá 656 e bloqueia por 1 h, por isso a
+  // consulta à Receita nunca é forçada — só vai para a empresa cuja hora já passou.
+  async function buscarAgora() {
+    setBuscando(true);
+    const partes: string[] = [];
+    try {
+      try {
+        const rn = await fetch(`${EXTERNAL_URL}/functions/v1/compras-sync?modulo=nf&dias=10&max=12`,
+          { method: "POST", headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } });
+        const dn = (await rn.json().catch(() => ({}))) as { inseridas?: number; conciliadas?: number; erro?: string };
+        partes.push(rn.ok && !dn.erro
+          ? `Tiny: ${dn.inseridas ?? 0} nota(s) nova(s), ${dn.conciliadas ?? 0} ligada(s) a ordem`
+          : `Tiny: falhou (${dn.erro ?? `HTTP ${rn.status}`})`);
+      } catch (e) { partes.push(`Tiny: falhou (${(e as Error).message})`); }
+      if (temReceita) {
+        const agora = Date.now();
+        for (const d of distQ.data ?? []) {
+          const nome = d.empresa.toUpperCase();
+          if (d.proxima_em && Date.parse(d.proxima_em) > agora) {
+            partes.push(`Receita ${nome}: só aceita nova consulta às ${diaHora(d.proxima_em)}`);
+            continue;
+          }
+          try {
+            const r = await chamarEmissor({ modulo: "recebidas", so: "dist", empresa: d.empresa });
+            const j = r ? await r.json().catch(() => null) : null;
+            const res = (j?.dist ?? [])[0] as { notas?: number; completadas?: number; cStat?: string | null; xMotivo?: string | null } | undefined;
+            if (!r || !r.ok || !res) partes.push(`Receita ${nome}: falhou (${j?.erro ?? (r ? `HTTP ${r.status}` : "sem login")})`);
+            else if (res.cStat === "138" || res.cStat === "137") partes.push(`Receita ${nome}: ${res.notas ?? 0} nota(s) nova(s)${res.completadas ? `, ${res.completadas} com XML completo` : ""}`);
+            else partes.push(`Receita ${nome}: ${res.xMotivo ?? res.cStat ?? "sem resposta"} (tenta de novo sozinha)`);
+          } catch (e) { partes.push(`Receita ${nome}: falhou (${(e as Error).message})`); }
+        }
+      }
+      toast.success("Busca de notas feita", { description: partes.join(" · "), duration: 12000 });
+    } finally {
+      setBuscando(false);
+      recarregar();
+      void qc.invalidateQueries({ queryKey: ["compras", "notas-receita-estado"] });
+    }
+  }
+
   const recarregar = () => {
     void qc.invalidateQueries({ queryKey: ["compras", "notas"] });
     void qc.invalidateQueries({ queryKey: ["compras", "notas-receita"] });
@@ -550,6 +593,10 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
           {ultimaLeitura && (
             <span style={mini}>Receita lida em {diaHora(ultimaLeitura)}{proximaLeitura && Date.parse(proximaLeitura) > Date.now() ? ` · próxima em ${diaHora(proximaLeitura)}` : ""}</span>
           )}
+          <BotaoR pequeno onClick={() => void buscarAgora()} disabled={buscando}
+            title="Lê agora as notas de entrada novas do Tiny e da Receita, sem esperar as rotinas automáticas">
+            {buscando ? <><Spinner /> Buscando notas…</> : "Buscar notas agora"}
+          </BotaoR>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--pm-b)", flexWrap: "wrap" }}>
           <Pilulas<Filtro> valor={filtro} onValor={(v) => { setFiltro(v); setLimite(POR_PAGINA); }} ops={[
