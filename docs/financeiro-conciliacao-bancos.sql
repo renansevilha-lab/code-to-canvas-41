@@ -122,13 +122,13 @@ begin
     select p.tiny_id, p.fornecedor_nome, left(p.descricao, 90) descricao, coalesce(nullif(p.valor_pago, 0), p.valor_total) valor,
            p.data_vencimento, p.data_pagamento::date data_pagamento, cc.conta conta_tiny,
            case when cc.conta ilike 'olist%' then 'olist' when cc.conta ilike 'mercado pago%' then 'mercado_pago' when cc.conta is null then null else 'outro' end esperado,
-           null::text estado, null::text achou_fonte, null::date achou_dia
+           null::text estado, null::text achou_fonte, null::date achou_dia, null::numeric achou_valor
     from contas_pagar p left join contas_pagar_conta cc on cc.tiny_id = p.tiny_id
     where p.status = 'pago' and p.data_pagamento::date between v_de and v_hoje;
 
   for c in select * from _cb_c order by data_pagamento, valor desc loop
     select * into s from _cb_s x
-     where not x.usado and abs(x.valor - c.valor) <= 0.01 and x.dia between c.data_pagamento - 3 and c.data_pagamento + 4
+     where not x.usado and abs(x.valor - c.valor) <= 0.05 and x.dia between c.data_pagamento - 3 and c.data_pagamento + 4
      order by (x.fonte = c.esperado) desc nulls last, abs(x.dia - c.data_pagamento), x.proprio limit 1;
     if found then
       update _cb_s set usado = true where ref = s.ref;
@@ -141,12 +141,24 @@ begin
   -- várias contas do mesmo fornecedor pagas no mesmo dia numa saída só
   for g in select fornecedor_nome, data_pagamento, sum(valor) total from _cb_c where estado is null group by 1, 2 having count(*) > 1 loop
     select * into s from _cb_s x
-     where not x.usado and abs(x.valor - g.total) <= 0.01 and x.dia between g.data_pagamento - 3 and g.data_pagamento + 4
+     where not x.usado and abs(x.valor - g.total) <= 0.05 and x.dia between g.data_pagamento - 3 and g.data_pagamento + 4
      order by abs(x.dia - g.data_pagamento) limit 1;
     if found then
       update _cb_s set usado = true where ref = s.ref;
       update _cb_c set estado = 'ok_agrupado', achou_fonte = s.fonte, achou_dia = s.dia
        where estado is null and fornecedor_nome is not distinct from g.fornecedor_nome and data_pagamento = g.data_pagamento;
+    end if;
+  end loop;
+
+  -- paga com atraso e saída um pouco maior (até 2%): provável pagamento com juros, fica para conferir
+  for c in select * from _cb_c where estado is null and data_pagamento > data_vencimento order by data_pagamento, valor desc loop
+    select * into s from _cb_s x
+     where not x.usado and x.valor > c.valor + 0.05 and x.valor <= c.valor * 1.02 and x.dia between c.data_pagamento - 3 and c.data_pagamento + 4
+       and (c.esperado is null or c.esperado = 'outro' or x.fonte = c.esperado)
+     order by x.valor - c.valor, abs(x.dia - c.data_pagamento) limit 1;
+    if found then
+      update _cb_s set usado = true where ref = s.ref;
+      update _cb_c set estado = 'possivel_acrescimo', achou_fonte = s.fonte, achou_dia = s.dia, achou_valor = s.valor where tiny_id = c.tiny_id;
     end if;
   end loop;
 
@@ -179,6 +191,7 @@ begin
         'outra_conta', count(*) filter (where estado = 'ok_outra_conta'),
         'sem_saida', count(*) filter (where estado = 'sem_saida'), 'sem_saida_valor', coalesce(sum(valor) filter (where estado = 'sem_saida'), 0),
         'sem_extrato', count(*) filter (where estado = 'sem_extrato'), 'sem_extrato_valor', coalesce(sum(valor) filter (where estado = 'sem_extrato'), 0),
+        'possivel_acrescimo', count(*) filter (where estado = 'possivel_acrescimo'),
         'sem_conta_tiny', count(*) filter (where estado = 'sem_conta_tiny'),
         'aguardando', count(*) filter (where estado = 'aguardando'),
         'fora_cobertura', count(*) filter (where estado = 'fora_cobertura')) from _cb_c),
@@ -188,14 +201,17 @@ begin
     'outra_conta', coalesce((select jsonb_agg(jsonb_build_object('fornecedor', fornecedor_nome, 'descricao', descricao, 'valor', valor,
         'pago_em', data_pagamento, 'conta_tiny', conta_tiny, 'saiu_de', achou_fonte, 'saiu_em', achou_dia) order by data_pagamento desc)
         from _cb_c where estado = 'ok_outra_conta'), '[]'::jsonb),
+    'possivel_acrescimo', coalesce((select jsonb_agg(jsonb_build_object('fornecedor', fornecedor_nome, 'descricao', descricao, 'valor', valor, 'vencimento', data_vencimento,
+        'pago_em', data_pagamento, 'conta_tiny', conta_tiny, 'saida_valor', achou_valor, 'saida_dia', achou_dia, 'saiu_de', achou_fonte, 'diferenca', achou_valor - valor) order by data_pagamento desc)
+        from _cb_c where estado = 'possivel_acrescimo'), '[]'::jsonb),
     'sem_extrato', coalesce((select jsonb_agg(x) from (select jsonb_build_object('fornecedor', fornecedor_nome, 'descricao', descricao, 'valor', valor,
         'pago_em', data_pagamento, 'conta_tiny', conta_tiny) x from _cb_c where estado = 'sem_extrato' order by valor desc limit 25) q), '[]'::jsonb),
     'sem_conta_tiny', coalesce((select jsonb_agg(x) from (select jsonb_build_object('fornecedor', fornecedor_nome, 'descricao', descricao, 'valor', valor,
         'pago_em', data_pagamento) x from _cb_c where estado = 'sem_conta_tiny' order by valor desc limit 25) q), '[]'::jsonb),
     'saidas_sem_conta', coalesce((select jsonb_agg(x) from (select jsonb_build_object('banco', fonte, 'dia', dia, 'para', nome, 'tipo', descricao, 'valor', valor) x
-        from _cb_s where not usado and not proprio and dia >= v_de and dia >= coalesce(case fonte when 'olist' then v_ol_de else v_mp_de end, dia)
+        from _cb_s where not usado and not proprio and valor >= 50 and dia >= v_de and dia >= coalesce(case fonte when 'olist' then v_ol_de else v_mp_de end, dia)
         order by dia desc, valor desc limit 60) q), '[]'::jsonb),
-    'saidas_sem_conta_total', (select jsonb_build_object('n', count(*), 'valor', coalesce(sum(valor), 0)) from _cb_s where not usado and not proprio and dia >= v_de),
+    'saidas_sem_conta_total', (select jsonb_build_object('n', count(*), 'valor', coalesce(sum(valor), 0)) from _cb_s where not usado and not proprio and valor >= 50 and dia >= v_de),
     'avisos', v_avisos);
 end $f$;
 
