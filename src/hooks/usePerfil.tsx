@@ -65,7 +65,7 @@ export function PerfilProvider({ children }: { children: ReactNode }) {
     // "financeiro" é superconjunto de "devolucoes": quem tem o financeiro
     // completo continua vendo a aba de Devoluções sem precisar do módulo à parte.
     if (slug === "devolucoes" && perfil.modulos.includes("financeiro")) return true;
-    // "tv" = só o painel da TV da expedição; quem tem o galpão também abre.
+    // "tv" = só a tela Monitor (TV); quem tem o galpão também abre.
     if (slug === "tv" && perfil.modulos.includes("galpao")) return true;
     return false;
   };
@@ -89,7 +89,7 @@ export const MODULOS: Array<{ slug: string; label: string; desc: string }> = [
   { slug: "financeiro", label: "Financeiro", desc: "DRE, Fluxo de Caixa, Contas a Pagar, Carteira (inclui Devoluções)" },
   { slug: "ia", label: "IA · Anúncios", desc: "Prompts e contextos do gerador de anúncios com IA" },
   { slug: "custos", label: "Custos e Preços", desc: "Produção › Custos e Preços: custo dos fabricados, cenários e tabela de atacado (precisa também do Galpão para abrir a Produção)" },
-  { slug: "tv", label: "TV da expedição", desc: "Só o painel da TV da expedição. Use num login próprio da TV: ele não é desconectado por inatividade" },
+  { slug: "tv", label: "Monitor (TV)", desc: "Só a tela Monitor (expedição e compras, sem valores). Use num login próprio da TV: ele não é desconectado por inatividade" },
   { slug: "todos", label: "Administrador", desc: "Acesso total + gestão de usuários" },
 ];
 
@@ -104,6 +104,7 @@ const ROTA_MODULO: Array<[string, string]> = [
   ["/pedidos", "separacao"],
   ["/separacao", "galpao"],
   ["/monitoramento", "galpao"],
+  ["/monitor", "tv"],
   ["/tv-expedicao", "tv"],
   ["/historico-separacao", "galpao"],
   ["/risco-cancelamento", "galpao"],
@@ -168,7 +169,7 @@ export function primeiraRotaPermitida(modulos: string[]): string {
     ["ads", "/ads-shopee"],
     ["devolucoes", "/devolucoes"],
     ["ia", "/ia/anuncios"],
-    ["tv", "/tv-expedicao"],
+    ["tv", "/monitor"],
   ];
   if (modulos.includes("todos")) return "/";
   for (const [slug, rota] of preferencia) {

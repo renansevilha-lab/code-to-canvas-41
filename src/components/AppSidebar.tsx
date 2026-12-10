@@ -12,6 +12,7 @@ import {
   ClipboardCheck,
   Boxes,
   PackageCheck,
+  Tv,
   ShoppingCart,
   Target,
   AlertTriangle,
@@ -87,10 +88,10 @@ export const NAV_GROUPS: NavGroup[] = [
         abas: [
           { nome: "Fila", url: "/separacao" },
           { nome: "Monitoramento", url: "/monitoramento" },
-          { nome: "TV da expedição", url: "/tv-expedicao" },
           { nome: "Histórico", url: "/historico-separacao" },
         ],
       },
+      { title: "Monitor", url: "/monitor", icon: Tv, modulo: "tv" },
       {
         title: "Pedidos Shopee a enviar", url: "/a-enviar", icon: Truck, modulo: "galpao",
         abas: [

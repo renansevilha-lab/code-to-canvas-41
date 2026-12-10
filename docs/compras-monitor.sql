@@ -1,0 +1,26 @@
+-- Monitor de Compras e Recebimento (painel "Compras e recebimento" de /monitor) — 10/dez/2026, pedido do dono.
+-- Funcao so de leitura: public.compras_monitor() -> jsonb. NAO devolve nenhum valor em R$ (a tela fica na TV).
+-- Acesso: modulo galpao ou tv (security definer; sem anon).
+--
+-- Migracoes aplicadas (o texto completo esta no historico de migracoes do banco):
+--   compras_monitor_funcao
+--   compras_monitor_nota_real_e_mais_rapido
+-- Para ler a definicao que esta valendo:
+--   select pg_get_functiondef('public.compras_monitor()'::regprocedure);
+--   select name, statements from supabase_migrations.schema_migrations where name like 'compras_monitor%';
+--
+-- Desfazer:
+--   drop function if exists public.compras_monitor();
+--
+-- O que ela devolve:
+--   contadores      a_caminho, a_caminho_com_nota, atrasadas, maior_atraso_dias, falta_conferir, conferir_mais_antiga,
+--                   divergentes, falta_estoque, falta_contas, falta_custo, notas_sem_ordem, notas_pequenas, pedido_x_nota
+--   ordens[]        rotulo (OC 733 / Sug. 13 / NF 724), fornecedor, status, grupo (1 atrasada, 2 a caminho, 3 falta conferir,
+--                   4 divergencia, 5 falta lancar), data_prevista, atraso_dias, dias_para, recebido_em, tem_nf, nf, nf_em,
+--                   nota_x_pedido (igual | maior | menor | itens), passos[6] (ok | agora | ruim | depois | na), falta[]
+--   chegadas[]      ordens a caminho com previsao nos proximos 14 dias
+--   notas_sem_ordem[]  notas de fornecedor (Tiny e Receita) dos ultimos 30 dias, de R$ 500 ou mais, sem ordem ligada
+--   pedido_x_nota[] notas dos ultimos 45 dias ligadas a uma ordem com diferenca de valor (so o sentido)
+--
+-- Fontes: view_compras_quadro + compras_ordens (ordens e passos), compras_nf_entrada / nfe_recebidas / compras_nf_aplicada
+-- (nota ligada de verdade), view_compras_notas_entrada e view_nfe_recebidas (notas sem ordem), view_compras_conciliacao.

@@ -282,8 +282,8 @@ function AppShell() {
     </main>
   );
 
-  // Painel da TV da expedição: tela cheia, sem menu nem cabeçalho.
-  if (pathname.startsWith("/tv-expedicao")) {
+  // Monitor (TV): tela cheia, sem menu nem cabeçalho. Igualdade exata: "/monitoramento" é outra tela.
+  if (pathname === "/monitor" || pathname.startsWith("/tv-expedicao")) {
     return (
       <PerfilGate>
         <RouteErrorBoundary key={pathname}>
