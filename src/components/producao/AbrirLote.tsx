@@ -1,4 +1,4 @@
-// Iniciar produção (abre o lote): SKU → big bag da farinha dele (só os com saldo) → embalagem → quem está em cada etapa.
+// Iniciar produção (abre o lote): SKU → big bag (qualquer um com saldo; os da farinha da ficha primeiro) → embalagem → quem está em cada etapa.
 // O código do lote (prefixo-AAAAMMDD-NN) nasce no banco (producao_abrir_lote).
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -72,12 +72,15 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
   const daFicha = embalagensDaFicha(par, insumos.data);
   const [outraEmb, setOutraEmb] = useState(false);
   const bagsDoSku = useMemo(
-    () => (bags.data ?? []).filter((b) => par && b.insumo_id === par.farinha_id && !b.lote_aberto && b.saldo_kg >= farinhaPorSaco(par)),
+    // 10/dez/2026 (dono): qualquer big bag classificado e com saldo; os da farinha da ficha primeiro
+    () => (bags.data ?? []).filter((b) => par && !b.a_classificar && !b.lote_aberto && b.saldo_kg >= farinhaPorSaco(par))
+      .sort((a, b) => Number(b.insumo_id === par?.farinha_id) - Number(a.insumo_id === par?.farinha_id)),
     [bags.data, par],
   );
   const duas = !!(par?.farinha2_id && par.farinha2_pct);
   const bagsDoSku2 = useMemo(
-    () => (bags.data ?? []).filter((b) => par && duas && b.insumo_id === par.farinha2_id && !b.lote_aberto && b.saldo_kg >= farinha2PorSaco(par)),
+    () => (bags.data ?? []).filter((b) => par && duas && !b.a_classificar && !b.lote_aberto && b.saldo_kg >= farinha2PorSaco(par))
+      .sort((a, b) => Number(b.insumo_id === par?.farinha2_id) - Number(a.insumo_id === par?.farinha2_id)),
     [bags.data, par, duas],
   );
   const aClassificar = (bags.data ?? []).filter((b) => b.a_classificar).length;
@@ -196,13 +199,14 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
           <Campo
             rotulo={duas ? `Big bag de ${farinhaCurta(nomeInsumo(par?.farinha_id))} (${100 - Number(par?.farinha2_pct)}%)` : "Big bag de origem"}
             dica={par && !bagsDoSku.length
-              ? (aClassificar ? `Nenhum big bag de ${farinhaCurta(nomeInsumo(par.farinha_id)) || "farinha desta ficha"}. Há ${aClassificar} big bag(s) a classificar em Entradas.` : `Nenhum big bag de ${farinhaCurta(nomeInsumo(par.farinha_id)) || "farinha desta ficha"} com saldo.`)
-              : par ? `Só aparecem os big bags de ${farinhaCurta(nomeInsumo(par.farinha_id))}.` : undefined}
+              ? (aClassificar ? `Nenhum big bag com saldo. Há ${aClassificar} big bag(s) a classificar em Entradas.` : "Nenhum big bag com saldo.")
+              : par && bagSel && bagSel.insumo_id !== par.farinha_id ? `Atenção: este big bag é de ${farinhaCurta(bagSel.insumo)}; a ficha pede ${farinhaCurta(nomeInsumo(par.farinha_id)) || "outra farinha"}.`
+              : par ? `A ficha pede ${farinhaCurta(nomeInsumo(par.farinha_id)) || "farinha não definida"} (aparecem primeiro); dá para escolher qualquer big bag.` : undefined}
           >
             <Escolha value={bag} onChange={(e) => setBag(e.target.value)} disabled={!par}>
               <option value="">Escolha…</option>
               {bagsDoSku.map((b) => (
-                <option key={b.id} value={b.id}>{b.codigo} · {farinhaCurta(b.insumo)} · {kg(b.saldo_kg, 0)} · rende {int(Math.floor(b.saldo_kg / farinhaPorSaco(par!)))} sacos</option>
+                <option key={b.id} value={b.id}>{b.insumo_id === par?.farinha_id ? "" : "(outra farinha) "}{b.codigo} · {farinhaCurta(b.insumo)} · {kg(b.saldo_kg, 0)} · rende {int(Math.floor(b.saldo_kg / farinhaPorSaco(par!)))} sacos</option>
               ))}
             </Escolha>
           </Campo>
@@ -210,13 +214,13 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
             <Campo
               rotulo={`Big bag de ${farinhaCurta(nomeInsumo(par.farinha2_id))} (${Number(par.farinha2_pct)}%)`}
               dica={!bagsDoSku2.length
-                ? `Nenhum big bag de ${farinhaCurta(nomeInsumo(par.farinha2_id))} com saldo.`
+                ? "Nenhum big bag com saldo."
                 : `Cada saco leva ${kg(farinhaPorSaco(par), 3)} da 1ª farinha + ${kg(farinha2PorSaco(par), 3)} desta.${bagSel && bagSel2 ? ` Os dois bags rendem ${int(rendeBags)} sacos.` : ""}`}
             >
               <Escolha value={bag2} onChange={(e) => setBag2(e.target.value)}>
                 <option value="">Escolha…</option>
                 {bagsDoSku2.map((b) => (
-                  <option key={b.id} value={b.id}>{b.codigo} · {farinhaCurta(b.insumo)} · {kg(b.saldo_kg, 0)} · rende {int(Math.floor(b.saldo_kg / farinha2PorSaco(par)))} sacos</option>
+                  <option key={b.id} value={b.id}>{b.insumo_id === par.farinha2_id ? "" : "(outra farinha) "}{b.codigo} · {farinhaCurta(b.insumo)} · {kg(b.saldo_kg, 0)} · rende {int(Math.floor(b.saldo_kg / farinha2PorSaco(par)))} sacos</option>
                 ))}
               </Escolha>
             </Campo>
