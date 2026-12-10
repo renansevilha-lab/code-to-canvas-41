@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: tiny-produto-importar v1 (19/out/2026)
+// Edge Function: tiny-produto-importar v1.1 (10/dez/2026: prazo de resposta nas chamadas ao Tiny; v1 19/out/2026)
 // ----------------------------------------------------------------------------
 // Pedido do dono: produto cadastrado no Tiny durante o dia só chegava ao sistema na
 // listagem da madrugada (cron 19, 05h BRT) — e desde a tiny-sync-produtos v29 a
@@ -56,8 +56,16 @@ async function tokenTiny(): Promise<string> {
 }
 async function tinyGet(token: string, path: string): Promise<{ status: number; body: any }> {
   for (let i = 0; i < 3; i++) {
-    const r = await fetch(`${TINY}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
-    const txt = await r.text();
+    // v1.1 (10/dez): o Tiny às vezes não responde (0 bytes por 20–30 s, e a mesma chamada responde em 0,2 s na
+    // seguinte). Sem prazo, a tela ficava em "Lendo no Tiny…" até cair. Prazo de 10 s e nova tentativa (é só leitura).
+    let r: Response; let txt: string;
+    try {
+      r = await fetch(`${TINY}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
+      txt = await r.text();
+    } catch (e) {
+      if (i < 2) { await sleep(500); continue; }
+      return { status: 0, body: { mensagem: `o Tiny não respondeu (${(e as Error).name === "TimeoutError" ? "tempo esgotado" : (e as Error).message}) — tente de novo` } };
+    }
     let body: any = null; try { body = txt ? JSON.parse(txt) : null; } catch { body = { mensagem: txt.slice(0, 200) }; }
     await sleep(600); // ~1 chamada/s do Tiny
     if (r.status === 429 && i < 2) { await sleep(2000 * (i + 1)); continue; } // leitura: repetir não tem efeito colateral
