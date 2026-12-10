@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: tiny-produto-variacoes v11 (09/dez/2026; v10 29/out; v9 29/out; v8 28/out)
+// Edge Function: tiny-produto-variacoes v11.4 (10/dez/2026: prazo de resposta em toda chamada ao Tiny; v11 09/dez/2026; v10 29/out; v9 29/out; v8 28/out)
 // v11 (09/dez, pedido do dono: kit Creme Dental Bumi + Espuma Mento Cão + Dedeira, uma variação por fragrância):
 //   cada variação aceita `extras: [{sku, quantidade}]` = OUTROS componentes do kit além do produto base dela. A
 //   variação vira kit com todos (base × quantidade + extras); estoque, custo e conferência levam todos em conta.
@@ -101,12 +101,22 @@ async function tokenTiny(): Promise<string> {
 }
 async function v3(token: string, metodo: string, path: string, corpo?: unknown) {
   for (let tentativa = 0; ; tentativa++) {
-    const r = await fetch(`${TINY}${path}`, {
-      method: metodo,
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(corpo !== undefined ? { "Content-Type": "application/json" } : {}) },
-      body: corpo !== undefined ? JSON.stringify(corpo) : undefined,
-    });
-    const txt = await r.text();
+    // v11.4 (10/dez): o Tiny às vezes não responde a chamada (nem erro); sem prazo a função ficava presa até os
+    // 150 s do servidor e a tela em "Lendo o produto no Tiny…". Leitura: prazo de 15 s e mais uma tentativa.
+    // Escrita: prazo de 30 s e NÃO repete (o Tiny pode ter gravado) — devolve status 0, quem chamou trata como erro.
+    let r: Response; let txt: string;
+    try {
+      r = await fetch(`${TINY}${path}`, {
+        method: metodo,
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(corpo !== undefined ? { "Content-Type": "application/json" } : {}) },
+        body: corpo !== undefined ? JSON.stringify(corpo) : undefined,
+        signal: AbortSignal.timeout(metodo === "GET" ? 15000 : 30000),
+      });
+      txt = await r.text();
+    } catch (e) {
+      if (metodo === "GET" && tentativa < 1) { await sleep(1000); continue; }
+      return { status: 0, body: { mensagem: `o Tiny não respondeu (${(e as Error).name === "TimeoutError" ? "tempo esgotado" : (e as Error).message})` } };
+    }
     let body: any = null; try { body = txt ? JSON.parse(txt) : null; } catch { body = { mensagem: txt.slice(0, 300) }; }
     await sleep(600); // ~1 chamada/s do Tiny
     // v7 (22/out): 429 = o Tiny recusou SEM processar (limite de chamadas por minuto) — esperar e repetir é seguro,
@@ -122,8 +132,13 @@ async function v3(token: string, metodo: string, path: string, corpo?: unknown) 
 /** API v2 (uma chamada, sem repetir: no código 6 o Tiny reinicia a espera a cada tentativa). */
 async function v2(servico: string, campos: Record<string, string>) {
   const fd = new URLSearchParams({ token: V2_TOKEN, formato: "json", ...campos });
-  const r = await fetch(`${V2}/${servico}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: fd.toString() });
-  const txt = await r.text();
+  let txt: string;
+  try {
+    const r = await fetch(`${V2}/${servico}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: fd.toString(), signal: AbortSignal.timeout(30000) });
+    txt = await r.text();
+  } catch (e) {
+    return { status: "Erro", erros: [{ erro: `o Tiny não respondeu (${(e as Error).name === "TimeoutError" ? "tempo esgotado" : (e as Error).message})` }] };
+  }
   let body: any = null; try { body = JSON.parse(txt); } catch { body = { retorno: { status: "Erro", erros: [{ erro: txt.slice(0, 200) }] } }; }
   await sleep(1100);
   return body?.retorno ?? {};
@@ -194,7 +209,7 @@ async function skusOcupados(token: string, skus: string[]): Promise<Map<string, 
 /** Este SKU já é de algum produto no Tiny? (sem espera embutida: para sondar alguns de uma vez; null = não deu para saber) */
 async function ocupadoNoTiny(token: string, sku: string): Promise<boolean | null> {
   try {
-    const r = await fetch(`${TINY}/produtos?codigo=${encodeURIComponent(sku)}&limit=1`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+    const r = await fetch(`${TINY}/produtos?codigo=${encodeURIComponent(sku)}&limit=1`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const b = await r.json().catch(() => null);
     return String(b?.itens?.[0]?.sku ?? "") === sku;
