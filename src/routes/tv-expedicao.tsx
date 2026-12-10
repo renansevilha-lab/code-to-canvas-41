@@ -160,6 +160,16 @@ function TvExpedicao() {
     ["Impressão com erro ou presa", n(p.impressao)],
   ];
   const a = d.atencao;
+  // Números do dia: depois do corte de um envio, o que entrou depois dele é de amanhã e fica fora daqui.
+  const doDia = d.cortes.reduce(
+    (acc, c) => {
+      const passou = new Date(c.corte_em).getTime() <= agora.getTime();
+      acc.falta += passou ? n(c.antes) : n(c.pendentes);
+      acc.separar += passou ? n(c.antes_prontos) : n(c.prontos);
+      return acc;
+    },
+    { falta: n(d.outros.pendentes), separar: 0 },
+  );
 
   return (
     <div className="tvx">
@@ -191,8 +201,8 @@ function TvExpedicao() {
             </div>
             <div className="tvx-ritmo">
               <span><b>{fmt(d.embalados.ultima_hora)}</b>na última hora</span>
-              <span><b>{fmt(n(d.fila.pendentes))}</b>ainda na fila</span>
-              <span><b>{fmt(d.fila.prontos)}</b>prontos para separar</span>
+              <span><b>{fmt(doDia.falta)}</b>do dia, falta embalar</span>
+              <span><b>{fmt(doDia.separar)}</b>a separar agora</span>
             </div>
           </div>
 
@@ -329,7 +339,7 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
         {partes.map(([cls, v]) => v > 0 && <span key={cls} className={cls} style={{ width: `${(v / total) * 100}%` }} />)}
       </div>
       <div className="tvx-det">
-        <b>{fmt(emb)}</b> embalados · <b>{fmt(prontos)}</b> prontos{trav > 0 && <> · <b>{fmt(trav)}</b> travados</>}
+        <b>{fmt(emb)}</b> embalados · <b>{fmt(prontos)}</b> a separar{trav > 0 && <> · <b>{fmt(trav)}</b> travados</>}
       </div>
       <div className="tvx-novos">{extra}</div>
     </div>
