@@ -1,7 +1,7 @@
 -- Conciliação de bancos e dados do agente financeiro (10/dez/2026, pedido do dono).
 -- Extrato da Olist Conta Digital e a conta de cada baixa do Tiny são lidos da TELA (tarefa diária do Claude no Chrome):
 -- a API do Tiny não informa a conta da baixa e o extrato bancário dá 403.
--- Desfazer: drop function financeiro_agente_gravar(text,text,text), financeiro_agente_dados(), financeiro_conciliacao_bancos(int),
+-- Desfazer: drop function financeiro_agente_gravar(text,text,text), financeiro_agente_dados(), financeiro_notas_lancamento(int), financeiro_conciliacao_bancos(int),
 --   contas_pagar_conta_gravar(text,text), banco_extrato_leitura_registrar(text,date,date,numeric,text), banco_extrato_gravar(text,text);
 --   drop table contas_pagar_conta, banco_extrato_leitura, banco_extrato;
 
@@ -218,16 +218,79 @@ begin
     'avisos', v_avisos);
 end $f$;
 
+-- Notas de entrada de fornecedor x conta a pagar: lançada, lançada em parte, paga sem lançamento (há saída do mesmo valor no extrato) ou sem lançamento.
+create or replace function public.financeiro_notas_lancamento(p_dias int default 60)
+returns jsonb language plpgsql security definer set search_path = public as $f$
+declare
+  v_hoje date := (now() at time zone 'America/Sao_Paulo')::date;
+  g record; s record;
+begin
+  if auth.uid() is not null and not tem_modulo('financeiro') then raise exception 'sem acesso ao financeiro'; end if;
+  drop table if exists _nl; drop table if exists _nl_s;
+  create temp table _nl_s on commit drop as
+    select 'Mercado Pago'::text banco, (e.data at time zone 'America/Sao_Paulo')::date dia, e.debito valor
+      from mp_extrato e where e.descricao in ('payment', 'payout') and e.debito >= 50 and e.data >= now() - make_interval(days => p_dias + 15)
+    union all
+    select 'Olist', b.dia, -b.valor from banco_extrato b where b.conta = 'olist' and b.valor <= -50 and b.dia >= v_hoje - (p_dias + 15);
+  create temp table _nl on commit drop as
+    select e.tiny_id, e.numero, e.data_emissao::date emissao, e.fornecedor_nome fornecedor,
+           regexp_replace(coalesce(e.fornecedor_cnpj, ''), '\D', '', 'g') cnpj, e.valor, e.ordem_numero ordem, coalesce(e.materia_prima, false) materia_prima,
+           coalesce(c.cp_parcelas, 0) parcelas, coalesce(c.cp_valor, 0) lancado, coalesce(c.cp_pago, 0) pago, coalesce(c.cp_abertas, 0) abertas,
+           c.cp_proximo_vencimento proximo, null::text situacao, null::numeric falta, null::text saida_banco, null::date saida_dia
+    from view_compras_notas_entrada e
+    left join view_compras_nota_controle c on c.chave_ref = coalesce(e.chave_acesso, 'tiny:' || e.tiny_id)
+    where not coalesce(e.ignorar, false) and e.nao_compra_em is null and e.fornecedor_cnpj is not null and e.data_emissao::date >= v_hoje - p_dias;
+
+  update _nl set situacao = case when parcelas > 0 and lancado >= valor - 1 then 'lancada' when parcelas > 0 then 'lancada_parcial' end,
+                 falta = case when parcelas > 0 and lancado < valor - 1 then valor - lancado end;
+  update _nl n set situacao = 'conta_mesmo_valor'
+   where n.situacao is null and exists (select 1 from contas_pagar p
+         where regexp_replace(coalesce(p.fornecedor_cnpj_cpf, ''), '\D', '', 'g') = n.cnpj and p.status <> 'cancelada'
+           and abs(p.valor_total - n.valor) < 0.05 and p.data_emissao::date >= n.emissao - 5);
+
+  -- saída do mesmo valor (ou do valor que falta lançar) perto da emissão: paga sem conta lançada
+  for g in select tiny_id, emissao, coalesce(falta, valor) alvo from _nl where situacao is null or situacao = 'lancada_parcial' loop
+    select * into s from _nl_s x where abs(x.valor - g.alvo) < 0.05 and x.dia between g.emissao - 7 and g.emissao + 45
+     order by abs(x.dia - g.emissao) limit 1;
+    if found then
+      update _nl set saida_banco = s.banco, saida_dia = s.dia, situacao = coalesce(situacao, 'paga_sem_lancamento') where tiny_id = g.tiny_id;
+    end if;
+  end loop;
+  -- notas do mesmo fornecedor e do mesmo dia pagas numa saída só
+  for g in select cnpj, emissao, sum(valor) total from _nl where situacao is null group by 1, 2 having count(*) > 1 loop
+    select * into s from _nl_s x where abs(x.valor - g.total) < 0.05 and x.dia between g.emissao - 7 and g.emissao + 45
+     order by abs(x.dia - g.emissao) limit 1;
+    if found then
+      update _nl set saida_banco = s.banco, saida_dia = s.dia, situacao = 'paga_sem_lancamento'
+       where situacao is null and cnpj = g.cnpj and emissao = g.emissao;
+    end if;
+  end loop;
+  update _nl set situacao = 'sem_lancamento' where situacao is null;
+
+  return jsonb_build_object('de', v_hoje - p_dias, 'ate', v_hoje,
+    'resumo', (select jsonb_object_agg(q.situacao, jsonb_build_object('n', q.n, 'valor', q.v))
+                 from (select situacao, count(*) n, sum(valor) v from _nl where valor >= 500 group by 1) q),
+    'notas', coalesce((select jsonb_agg(jsonb_build_object('situacao', situacao, 'fornecedor', left(fornecedor, 45), 'nota', numero, 'emissao', emissao,
+                 'dias', v_hoje - emissao, 'valor', valor, 'ordem', ordem, 'materia_prima', materia_prima, 'parcelas', parcelas, 'lancado', lancado,
+                 'pago', pago, 'em_aberto', abertas, 'proximo_vencimento', proximo, 'falta_lancar', falta, 'saida_banco', saida_banco, 'saida_dia', saida_dia)
+                 order by case situacao when 'sem_lancamento' then 1 when 'paga_sem_lancamento' then 2 when 'lancada_parcial' then 3 when 'conta_mesmo_valor' then 4 else 5 end, valor desc)
+               from _nl where valor >= 500), '[]'::jsonb),
+    'pequenas', (select jsonb_build_object('n', count(*), 'valor', coalesce(sum(valor), 0),
+                   'sem_lancamento', count(*) filter (where situacao = 'sem_lancamento')) from _nl where valor < 500),
+    'nota', 'Só notas a partir de R$ 500 entram na lista. A saída do extrato é achada só pelo valor e pela data: confira antes de dar como paga. Nubank, Inter e Itaú não têm extrato no sistema.');
+end $f$;
+
 -- Tudo o que o agente financeiro precisa para o relatório do dia, numa chamada. Só para as rotinas (service_role).
 create or replace function public.financeiro_agente_dados()
 returns jsonb language plpgsql security definer set search_path = public as $f$
 declare
   v_hoje date := (now() at time zone 'America/Sao_Paulo')::date;
-  j jsonb; k jsonb; b jsonb; bal jsonb; v_pagos jsonb; v_rec jsonb; v_admin uuid;
+  j jsonb; k jsonb; b jsonb; nl jsonb; bal jsonb; v_pagos jsonb; v_rec jsonb; v_admin uuid;
 begin
   j := financeiro_relatorio_diario();
   begin k := financeiro_conciliacao(7); exception when others then k := jsonb_build_object('erro', sqlerrm); end;
   begin b := financeiro_conciliacao_bancos(45); exception when others then b := jsonb_build_object('erro', sqlerrm); end;
+  begin nl := financeiro_notas_lancamento(60); exception when others then nl := jsonb_build_object('erro', sqlerrm); end;
   if jsonb_typeof(k -> 'mercado_pago') = 'object' then
     k := jsonb_set(k, '{mercado_pago}', coalesce((select jsonb_object_agg(e.key, e.value) from jsonb_each(k -> 'mercado_pago') e
           where jsonb_typeof(e.value) <> 'array' or jsonb_array_length(e.value) <= 6), '{}'::jsonb));
@@ -262,7 +325,7 @@ begin
       and not coalesce(r.de_marketplace, false) and r.situacao is distinct from 'cancelada' and r.dh_emi >= now() - interval '30 days';
   exception when others then v_rec := jsonb_build_object('erro', sqlerrm); end;
   return jsonb_build_object('data', v_hoje, 'diario', j - 'fluxo_30d', 'fluxo_30d', j -> 'fluxo_30d',
-    'conciliacao', k, 'bancos', b, 'pagos_recentes', v_pagos, 'balanco', bal, 'notas_so_na_receita', v_rec);
+    'conciliacao', k, 'bancos', b, 'notas_entrada', nl, 'pagos_recentes', v_pagos, 'balanco', bal, 'notas_so_na_receita', v_rec);
 end $f$;
 
 -- Grava o relatório do dia escrito pelo agente (substitui o automático do mesmo dia).
@@ -292,3 +355,5 @@ revoke all on function public.banco_extrato_gravar(text, text), public.banco_ext
 grant execute on function public.banco_extrato_gravar(text, text), public.banco_extrato_leitura_registrar(text, date, date, numeric, text),
   public.contas_pagar_conta_gravar(text, text), public.financeiro_agente_dados(), public.financeiro_agente_gravar(text, text, text) to service_role;
 grant execute on function public.financeiro_conciliacao_bancos(int) to authenticated, service_role;
+revoke all on function public.financeiro_notas_lancamento(int) from public, anon;
+grant execute on function public.financeiro_notas_lancamento(int) to authenticated, service_role;
