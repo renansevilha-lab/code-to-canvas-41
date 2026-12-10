@@ -21,7 +21,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { AvisoSiteAntigo } from "@/components/AvisoSiteAntigo";
 import { useLogoutInatividade } from "@/hooks/useLogoutInatividade";
 import { useAuth } from "@/hooks/useAuth";
-import { PerfilProvider } from "@/hooks/usePerfil";
+import { PerfilProvider, usePerfil } from "@/hooks/usePerfil";
 import { PerfilGate } from "@/components/PerfilGate";
 import { Button } from "@/components/ui/button";
 
@@ -218,7 +218,10 @@ function AppShell() {
   const { user, signOut } = useAuth();
   // Sessão do Supabase se renova sozinha: sem isto ninguém nunca é desconectado.
   // Só age fora do expediente (18h–7h) para não derrubar a bancada no meio do dia.
-  useLogoutInatividade(signOut);
+  // Exceção: login que só tem o módulo "tv" (o da TV da expedição) fica ligado sem interação.
+  const { perfil } = usePerfil();
+  const soTv = !!perfil && perfil.modulos.length > 0 && perfil.modulos.every((m) => m === "tv");
+  useLogoutInatividade(signOut, !soTv);
   const pathname = useRouterState({ select: (r) => r.location.pathname });
   const { grupo, titulo } = crumbDaRota(pathname);
   // Título da aba = tela atual (várias abas do sistema abertas ficam distinguíveis).
@@ -278,6 +281,17 @@ function AppShell() {
       </PerfilGate>
     </main>
   );
+
+  // Painel da TV da expedição: tela cheia, sem menu nem cabeçalho.
+  if (pathname.startsWith("/tv-expedicao")) {
+    return (
+      <PerfilGate>
+        <RouteErrorBoundary key={pathname}>
+          <Outlet />
+        </RouteErrorBoundary>
+      </PerfilGate>
+    );
+  }
 
   if (estilo === "lateral") {
     return (

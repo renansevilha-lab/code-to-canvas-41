@@ -1,0 +1,386 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { supabaseExternal } from "@/integrations/supabase/external-client";
+import "@/components/separacao/tv-expedicao.css";
+
+// ============================================================================
+// Painel da expedição para a TV (10/dez/2026, pedido do dono; proposta aprovada em
+// https://claude.ai/artifact/Cy1pgzkKjiWMtAw9FSdQTS). Tela cheia, sem menu (o __root tira o
+// shell nesta rota), relida a cada 15 s. Tudo vem da função expedicao_tv() do banco:
+// cortes por envio (expedicao_corte), embalados do dia (separacao_log), fila e pedidos com
+// problema (fora do Tiny, sem nota, sem etiqueta, impressão com erro). Aqui só se desenha.
+// ============================================================================
+
+export const Route = createFileRoute("/tv-expedicao")({ component: TvExpedicao });
+
+const INTERVALO_MS = 15_000;
+
+type Corte = {
+  grupo: string; nome: string; sigla: string; hora: string; corte_em: string;
+  embalados: number; embalados_ate_corte: number;
+  pendentes: number; prontos: number; aguardando: number; travados: number;
+  antes: number; antes_prontos: number; antes_aguardando: number; antes_travados: number;
+  novos: number; flex: number;
+};
+type Painel = {
+  agora: string;
+  prazos: { importacao_min: number; etiqueta_min: number };
+  cortes: Corte[];
+  outros: { pendentes: number; embalados: number };
+  embalados: {
+    pedidos: number; unidades: number; ultima_hora: number; ontem_hora: number;
+    por_hora: Array<{ h: number; n: number }>; ontem_por_hora: Array<{ h: number; n: number }>;
+    pessoas: Array<{ nome: string; pedidos: number; unidades: number; ultimo: string }>;
+    ultimos: Array<{ em: string; quem: string | null; produto: string | null; unidades: number | null; grupo: string }>;
+  };
+  fila: { pendentes: number; prontos: number; impressos: number; aguardando: number };
+  problemas: {
+    total: number; nao_importado: number; tiny_nao_aprovou: number; sem_nota: number;
+    shopee_nao_liberou: number; shopee_recusou: number; impressao: number;
+  };
+  atencao: {
+    prazo_vencido: number; vence_hoje: number; falta_estoque: number; cancelados_na_fila: number;
+    cancela_hoje: number; cancela_amanha: number; cancela_amanha_fila: number; ml_programados: number;
+  };
+};
+
+const n = (v: unknown) => Number(v ?? 0) || 0;
+const fmt = (v: unknown) => n(v).toLocaleString("pt-BR");
+const SP = "America/Sao_Paulo";
+const horaSP = (d: Date | string) =>
+  new Date(d).toLocaleTimeString("pt-BR", { timeZone: SP, hour: "2-digit", minute: "2-digit" });
+const horaCheiaSP = (d: Date) => Number(d.toLocaleString("en-US", { timeZone: SP, hour: "2-digit", hour12: false })) % 24;
+
+function duracao(min: number): string {
+  const m = Math.max(0, Math.round(min));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return r ? `${h}h${String(r).padStart(2, "0")}` : `${h}h`;
+}
+function prazoTexto(min: number): string {
+  if (min % 60 === 0) return min === 60 ? "1 hora" : `${min / 60} horas`;
+  return `${min} min`;
+}
+
+const CLASSE_SIGLA: Record<string, string> = { ER: "er", SPX: "spx", ML: "ml", TIKTOK: "tt" };
+
+function TvExpedicao() {
+  const q = useQuery({
+    queryKey: ["tv-expedicao"],
+    queryFn: async (): Promise<{ dados: Painel; lidoEm: number }> => {
+      const { data, error } = await supabaseExternal.rpc("expedicao_tv");
+      if (error) throw new Error(error.message);
+      return { dados: data as unknown as Painel, lidoEm: Date.now() };
+    },
+    refetchInterval: INTERVALO_MS,
+    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnReconnect: true,
+    staleTime: 0,
+    retry: 0,
+  });
+
+  // relógio da tela (1 s): hora, contagem dos cortes e o "atualizado há"
+  const [agora, setAgora] = useState(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setAgora(new Date()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // a TV não pode apagar a tela sozinha (onde o navegador deixa)
+  useEffect(() => {
+    let trava: { release?: () => Promise<void> } | null = null;
+    const pedir = async () => {
+      try {
+        const wl = (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock;
+        if (wl && document.visibilityState === "visible") trava = await wl.request("screen");
+      } catch { /* sem permissão: segue sem a trava */ }
+    };
+    void pedir();
+    document.addEventListener("visibilitychange", pedir);
+    return () => {
+      document.removeEventListener("visibilitychange", pedir);
+      void trava?.release?.();
+    };
+  }, []);
+
+  // barra de comandos só aparece com o mouse mexendo
+  const [comandos, setComandos] = useState(false);
+  const some = useRef<number | null>(null);
+  useEffect(() => {
+    const mexeu = () => {
+      setComandos(true);
+      if (some.current) window.clearTimeout(some.current);
+      some.current = window.setTimeout(() => setComandos(false), 3500);
+    };
+    window.addEventListener("mousemove", mexeu);
+    window.addEventListener("touchstart", mexeu);
+    return () => {
+      window.removeEventListener("mousemove", mexeu);
+      window.removeEventListener("touchstart", mexeu);
+      if (some.current) window.clearTimeout(some.current);
+    };
+  }, []);
+  function telaCheia() {
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else void document.documentElement.requestFullscreen();
+    } catch { /* o navegador não deixou */ }
+  }
+
+  useEffect(() => { document.title = "Expedição · TV"; }, []);
+
+  const d = q.data?.dados;
+  const lidoEm = q.data?.lidoEm ?? 0;
+  const segundos = lidoEm ? Math.max(0, Math.round((agora.getTime() - lidoEm) / 1000)) : null;
+  const semSinal = segundos != null && segundos > 60;
+
+  if (!d) {
+    return (
+      <div className="tvx">
+        <div className="tvx-tela tvx-vazia">
+          {q.isError
+            ? <><b>Não consegui ler o painel.</b><span>{(q.error as Error)?.message}</span><span>Nova tentativa a cada 15 segundos.</span></>
+            : <span>Carregando o painel da expedição…</span>}
+        </div>
+      </div>
+    );
+  }
+
+  const dataExtenso = agora.toLocaleDateString("pt-BR", { timeZone: SP, weekday: "long", day: "numeric", month: "long" });
+  const dif = n(d.embalados.pedidos) - n(d.embalados.ontem_hora);
+  const p = d.problemas;
+  const motivos: Array<[string, number]> = [
+    ["Não importados ou sem aprovação no Tiny", n(p.nao_importado) + n(p.tiny_nao_aprovou)],
+    [`Sem nota fiscal há mais de ${prazoTexto(n(d.prazos.etiqueta_min))}`, n(p.sem_nota)],
+    ["Com nota, Shopee não liberou o envio", n(p.shopee_nao_liberou)],
+    ["Envio liberado, etiqueta não gerada", n(p.shopee_recusou)],
+    ["Impressão com erro ou presa", n(p.impressao)],
+  ];
+  const a = d.atencao;
+
+  return (
+    <div className="tvx">
+      <div className="tvx-tela">
+        <div className="tvx-topo">
+          <div className="tvx-esq"><h1>Expedição</h1><span className="tvx-data">{dataExtenso}</span></div>
+          <div className="tvx-dir">
+            <span className={"tvx-vivo" + (semSinal || q.isError ? " ruim" : "")}>
+              <i />
+              {q.isError || semSinal
+                ? `sem atualizar há ${duracao((segundos ?? 0) / 60)}`
+                : segundos == null || segundos < 2 ? "atualizado agora" : `atualizado há ${segundos} s`}
+            </span>
+            <span className="tvx-relogio">{horaSP(agora)}</span>
+          </div>
+        </div>
+
+        <div className="tvx-linha tvx-l1" style={{ gridTemplateColumns: `repeat(${Math.max(1, d.cortes.length)}, 1fr)` }}>
+          {d.cortes.map((c) => <CartaoCorte key={c.grupo} c={c} agora={agora} />)}
+        </div>
+
+        <div className="tvx-linha tvx-l2">
+          <div className="tvx-cx tvx-heroi">
+            <p className="tvx-rot">Embalados hoje</p>
+            <div className="tvx-gigante">{fmt(d.embalados.pedidos)}<small>pedidos</small></div>
+            <div className="tvx-sub">
+              <b>{fmt(d.embalados.unidades)}</b> unidades · ontem a esta hora: <b>{fmt(d.embalados.ontem_hora)}</b>{" "}
+              {dif !== 0 && <span className={dif > 0 ? "tvx-sobe" : "tvx-desce"}>{dif > 0 ? "▲" : "▼"} {fmt(Math.abs(dif))}</span>}
+            </div>
+            <div className="tvx-ritmo">
+              <span><b>{fmt(d.embalados.ultima_hora)}</b>na última hora</span>
+              <span><b>{fmt(n(d.fila.pendentes))}</b>ainda na fila</span>
+              <span><b>{fmt(d.fila.prontos)}</b>prontos para separar</span>
+            </div>
+          </div>
+
+          <div className={"tvx-cx tvx-alerta" + (n(p.total) === 0 ? " limpo" : "")}>
+            <p className="tvx-rot">Pedidos com problema</p>
+            <div className="tvx-topo2">
+              <div className="tvx-num">{fmt(p.total)}</div>
+              <span>{n(p.total) === 0 ? <>nenhum pedido<br />travado agora</> : <>passaram do prazo normal<br />e não dá para separar</>}</span>
+            </div>
+            <ul className="tvx-motivos">
+              {motivos.map(([rot, v]) => (
+                <li key={rot} className={v ? undefined : "zero"}><span>{rot}</span><b>{fmt(v)}</b></li>
+              ))}
+            </ul>
+          </div>
+
+          <GraficoHoras d={d} agora={agora} />
+        </div>
+
+        <div className="tvx-linha tvx-l3">
+          <div className="tvx-cx">
+            <p className="tvx-rot">Quem embalou</p>
+            <div className="tvx-lista">
+              {d.embalados.pessoas.length === 0 && <div className="tvx-nada">Ninguém embalou ainda hoje.</div>}
+              {d.embalados.pessoas.slice(0, 3).map((pe) => {
+                const maior = Math.max(1, ...d.embalados.pessoas.map((x) => n(x.pedidos)));
+                return (
+                  <div className="tvx-pes" key={pe.nome}>
+                    <div className="tvx-nome"><span>{pe.nome}</span><b>{fmt(pe.pedidos)}</b></div>
+                    <div className="tvx-trilho"><span style={{ width: `${(n(pe.pedidos) / maior) * 100}%` }} /></div>
+                    <div className="tvx-det">{fmt(pe.unidades)} unidades · último às {horaSP(pe.ultimo)}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="tvx-cx">
+            <p className="tvx-rot">Últimos embalados</p>
+            <ul className="tvx-fluxo">
+              {d.embalados.ultimos.length === 0 && <li className="tvx-nada">Nenhum pedido embalado ainda hoje.</li>}
+              {d.embalados.ultimos.slice(0, 5).map((u, i) => (
+                <li key={u.em + i}>
+                  <span className="h">{horaSP(u.em)}</span>
+                  <span className="p">{u.quem || "—"}</span>
+                  <span className="n">{u.produto || "Pedido com vários produtos"}</span>
+                  <span className="x">{fmt(u.unidades)} un</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="tvx-cx">
+            <p className="tvx-rot">Pede atenção</p>
+            <div className="tvx-tres">
+              <Mini valor={n(a.prazo_vencido)} tom="verm" leg="com prazo de envio vencido" />
+              {n(a.cancela_hoje) > 0
+                ? <Mini valor={n(a.cancela_hoje)} tom="verm" leg="cancelam hoje se não saírem" />
+                : <Mini valor={n(a.cancela_amanha)} tom="amb" leg={`cancelam amanhã (${fmt(a.cancela_amanha_fila)} ainda na fila)`} />}
+              {n(a.cancelados_na_fila) > 0
+                ? <Mini valor={n(a.cancelados_na_fila)} tom="amb" leg="cancelados que ainda estão na fila" />
+                : <Mini valor={n(a.falta_estoque)} tom="amb" leg="com falta de estoque" />}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className={"tvx-comandos" + (comandos ? " visivel" : "")}>
+        <button type="button" onClick={telaCheia}>Tela cheia</button>
+        <Link to="/separacao">Sair da TV</Link>
+      </div>
+    </div>
+  );
+}
+
+function Mini({ valor, tom, leg }: { valor: number; tom: "verm" | "amb"; leg: string }) {
+  return (
+    <div className="tvx-mini">
+      <div className={"tvx-num " + (valor > 0 ? `c-${tom}` : "c-zero")}>{fmt(valor)}</div>
+      <div className="tvx-leg">{leg}</div>
+    </div>
+  );
+}
+
+function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
+  const corte = new Date(c.corte_em).getTime();
+  const minutos = (corte - agora.getTime()) / 60000;
+  const passou = minutos <= 0;
+
+  // antes do corte conta tudo que está pendente; depois, só o que entrou antes do horário
+  const falta = passou ? n(c.antes) : n(c.pendentes);
+  const prontos = passou ? n(c.antes_prontos) : n(c.prontos);
+  const aguard = passou ? n(c.antes_aguardando) : n(c.aguardando);
+  const trav = passou ? n(c.antes_travados) : n(c.travados);
+  const emb = n(c.embalados);
+  const semMovimento = emb === 0 && n(c.pendentes) === 0;
+
+  let estado = "antes";
+  let oque = "faltam para o corte";
+  let tempo = `corte em ${duracao(minutos)}`;
+  if (passou) {
+    tempo = `corte passou há ${duracao(-minutos)}`;
+    if (falta > 0) { estado = "ruim"; oque = falta === 1 ? "ficou para trás" : "ficaram para trás"; }
+    else if (semMovimento) { estado = "vazio"; oque = "sem pedidos hoje"; }
+    else { estado = "ok"; oque = "corte cumprido"; }
+  } else if (falta === 0) {
+    estado = semMovimento ? "vazio" : "ok";
+    oque = semMovimento ? "sem pedidos até agora" : "tudo embalado";
+  } else if (minutos <= 30) {
+    estado = "perto";
+    if (falta === 1) oque = "falta para o corte";
+  } else if (falta === 1) oque = "falta para o corte";
+
+  const total = emb + prontos + aguard + trav || 1;
+  const partes: Array<[string, number]> = [["b-verde", emb], ["b-roxo", prontos], ["b-amb", aguard], ["b-verm", trav]];
+
+  let extra = "";
+  if (passou && n(c.novos) > 0) extra = `+ ${fmt(c.novos)} ${n(c.novos) === 1 ? "novo" : "novos"} depois do corte, para amanhã`;
+  else if (aguard > 0) extra = `${fmt(aguard)} aguardando etiqueta (prazo normal)`;
+  else if (c.grupo === "ML" && n(c.pendentes) > 0) extra = `${fmt(c.flex)} Flex · ${fmt(n(c.pendentes) - n(c.flex))} agência ou coleta`;
+
+  return (
+    <div className={`tvx-cx tvx-corte ${estado}`}>
+      <div className="tvx-cab">
+        <span className={`tvx-chip ${CLASSE_SIGLA[c.grupo] ?? "tt"}`}>{c.sigla}</span>
+        <span className="tvx-nome">{c.nome}</span>
+        <span className="tvx-hora">corte {c.hora.replace(":", "h")}</span>
+      </div>
+      <div className="tvx-meio">
+        <div className="tvx-num">{fmt(falta)}</div>
+        <div className="tvx-oque">{oque}<small>{tempo}</small></div>
+      </div>
+      <div className="tvx-barra">
+        {partes.map(([cls, v]) => v > 0 && <span key={cls} className={cls} style={{ width: `${(v / total) * 100}%` }} />)}
+      </div>
+      <div className="tvx-det">
+        <b>{fmt(emb)}</b> embalados · <b>{fmt(prontos)}</b> prontos{trav > 0 && <> · <b>{fmt(trav)}</b> travados</>}
+      </div>
+      <div className="tvx-novos">{extra}</div>
+    </div>
+  );
+}
+
+function GraficoHoras({ d, agora }: { d: Painel; agora: Date }) {
+  const { horas, hoje, ontem, teto } = useMemo(() => {
+    const hj = new Map(d.embalados.por_hora.map((x) => [n(x.h), n(x.n)]));
+    const on = new Map(d.embalados.ontem_por_hora.map((x) => [n(x.h), n(x.n)]));
+    const chaves = [...hj.keys(), ...on.keys()];
+    const de = Math.min(7, ...chaves);
+    const ate = Math.max(18, ...chaves);
+    const hs: number[] = [];
+    for (let h = de; h <= ate; h++) hs.push(h);
+    const maior = Math.max(10, ...hj.values(), ...on.values());
+    return { horas: hs, hoje: hj, ontem: on, teto: maior * 1.12 };
+  }, [d.embalados.por_hora, d.embalados.ontem_por_hora]);
+
+  const hAgora = horaCheiaSP(agora);
+  // traço de cada corte dentro da coluna da hora (12h30 = meio da coluna das 12h)
+  const cortesPorHora = new Map<number, number[]>();
+  for (const c of d.cortes) {
+    const [h, m] = c.hora.split(":").map(Number);
+    cortesPorHora.set(h, [...(cortesPorHora.get(h) ?? []), m]);
+  }
+  const colunas = { gridTemplateColumns: `repeat(${horas.length}, 1fr)` };
+
+  return (
+    <div className="tvx-cx">
+      <div className="tvx-cab2">
+        <p className="tvx-rot">Embalados por hora</p>
+        <div className="tvx-graf-leg"><span><i className="q" />hoje</span><span><i className="t" />ontem</span><span>┊ cortes</span></div>
+      </div>
+      <div className="tvx-graf" style={colunas}>
+        {horas.map((h) => {
+          const v = hoje.get(h) ?? 0;
+          const o = ontem.get(h);
+          return (
+            <div key={h} className={"tvx-col" + (h === hAgora ? " agora" : "") + (v ? "" : " vazia")}>
+              {[...new Set(cortesPorHora.get(h) ?? [])].map((m) => <div key={m} className="ct" style={{ left: `${(m / 60) * 100}%` }} />)}
+              <div className="v">{v}</div>
+              <div className="b" style={{ height: `${(v / teto) * 82}%` }} />
+              {o != null && h <= hAgora && <div className="o" style={{ bottom: `${(o / teto) * 82}%` }} />}
+            </div>
+          );
+        })}
+      </div>
+      <div className="tvx-horas" style={colunas}>
+        {horas.map((h) => <div key={h} className={h === hAgora ? "agora" : undefined}>{h}h</div>)}
+      </div>
+    </div>
+  );
+}

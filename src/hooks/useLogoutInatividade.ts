@@ -43,11 +43,13 @@ function foraDoExpediente(): boolean {
  * Desconecta a sessão após `MINUTOS_INATIVIDADE` sem interação, mas apenas
  * fora do expediente. Durante o dia o contador roda, só não desloga.
  */
-export function useLogoutInatividade(signOut: () => void | Promise<unknown>) {
+export function useLogoutInatividade(signOut: () => void | Promise<unknown>, ativo = true) {
   const ultimaAtividade = useRef<number>(Date.now());
   const saindo = useRef(false);
 
   useEffect(() => {
+    // Login só da TV da expedição (módulo "tv"): fica ligado sem ninguém mexer, não desconecta.
+    if (!ativo) return;
     // Throttle: mousemove dispara centenas de vezes por segundo e não vale
     // gravar timestamp em todas — 1x por segundo já mantém o contador certo.
     let ultimoRegistro = 0;
@@ -80,5 +82,5 @@ export function useLogoutInatividade(signOut: () => void | Promise<unknown>) {
       for (const ev of eventos) window.removeEventListener(ev, marcar);
       window.clearInterval(timer);
     };
-  }, [signOut]);
+  }, [signOut, ativo]);
 }

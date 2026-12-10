@@ -59,6 +59,7 @@ import { Route as SaudeMlRouteImport } from './routes/saude-ml'
 import { Route as SeparacaoRouteImport } from './routes/separacao'
 import { Route as TarefasRouteImport } from './routes/tarefas'
 import { Route as TendenciasRouteImport } from './routes/tendencias'
+import { Route as TvExpedicaoRouteImport } from './routes/tv-expedicao'
 import { Route as UsuariosRouteImport } from './routes/usuarios'
 import { Route as VendasRouteImport } from './routes/vendas'
 import { Route as IaAnunciosRouteImport } from './routes/ia.anuncios'
@@ -316,6 +317,11 @@ const TendenciasRoute = TendenciasRouteImport.update({
   path: '/tendencias',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TvExpedicaoRoute = TvExpedicaoRouteImport.update({
+  id: '/tv-expedicao',
+  path: '/tv-expedicao',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const UsuariosRoute = UsuariosRouteImport.update({
   id: '/usuarios',
   path: '/usuarios',
@@ -398,6 +404,7 @@ export interface FileRoutesByFullPath {
   '/separacao': typeof SeparacaoRoute
   '/tarefas': typeof TarefasRoute
   '/tendencias': typeof TendenciasRoute
+  '/tv-expedicao': typeof TvExpedicaoRoute
   '/usuarios': typeof UsuariosRoute
   '/vendas': typeof VendasRoute
   '/ia/anuncios': typeof IaAnunciosRoute
@@ -456,6 +463,7 @@ export interface FileRoutesByTo {
   '/separacao': typeof SeparacaoRoute
   '/tarefas': typeof TarefasRoute
   '/tendencias': typeof TendenciasRoute
+  '/tv-expedicao': typeof TvExpedicaoRoute
   '/usuarios': typeof UsuariosRoute
   '/vendas': typeof VendasRoute
   '/ia/anuncios': typeof IaAnunciosRoute
@@ -515,6 +523,7 @@ export interface FileRoutesById {
   '/separacao': typeof SeparacaoRoute
   '/tarefas': typeof TarefasRoute
   '/tendencias': typeof TendenciasRoute
+  '/tv-expedicao': typeof TvExpedicaoRoute
   '/usuarios': typeof UsuariosRoute
   '/vendas': typeof VendasRoute
   '/ia/anuncios': typeof IaAnunciosRoute
@@ -575,6 +584,7 @@ export interface FileRouteTypes {
     | '/separacao'
     | '/tarefas'
     | '/tendencias'
+    | '/tv-expedicao'
     | '/usuarios'
     | '/vendas'
     | '/ia/anuncios'
@@ -633,6 +643,7 @@ export interface FileRouteTypes {
     | '/separacao'
     | '/tarefas'
     | '/tendencias'
+    | '/tv-expedicao'
     | '/usuarios'
     | '/vendas'
     | '/ia/anuncios'
@@ -691,6 +702,7 @@ export interface FileRouteTypes {
     | '/separacao'
     | '/tarefas'
     | '/tendencias'
+    | '/tv-expedicao'
     | '/usuarios'
     | '/vendas'
     | '/ia/anuncios'
@@ -750,6 +762,7 @@ export interface RootRouteChildren {
   SeparacaoRoute: typeof SeparacaoRoute
   TarefasRoute: typeof TarefasRoute
   TendenciasRoute: typeof TendenciasRoute
+  TvExpedicaoRoute: typeof TvExpedicaoRoute
   UsuariosRoute: typeof UsuariosRoute
   VendasRoute: typeof VendasRoute
   IaAnunciosRoute: typeof IaAnunciosRoute
@@ -1110,6 +1123,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TendenciasRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/tv-expedicao': {
+      id: '/tv-expedicao'
+      path: '/tv-expedicao'
+      fullPath: '/tv-expedicao'
+      preLoaderRoute: typeof TvExpedicaoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/usuarios': {
       id: '/usuarios'
       path: '/usuarios'
@@ -1206,6 +1226,7 @@ const rootRouteChildren: RootRouteChildren = {
   SeparacaoRoute: SeparacaoRoute,
   TarefasRoute: TarefasRoute,
   TendenciasRoute: TendenciasRoute,
+  TvExpedicaoRoute: TvExpedicaoRoute,
   UsuariosRoute: UsuariosRoute,
   VendasRoute: VendasRoute,
   IaAnunciosRoute: IaAnunciosRoute,

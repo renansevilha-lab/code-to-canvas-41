@@ -87,6 +87,7 @@ export const NAV_GROUPS: NavGroup[] = [
         abas: [
           { nome: "Fila", url: "/separacao" },
           { nome: "Monitoramento", url: "/monitoramento" },
+          { nome: "TV da expedição", url: "/tv-expedicao" },
           { nome: "Histórico", url: "/historico-separacao" },
         ],
       },
