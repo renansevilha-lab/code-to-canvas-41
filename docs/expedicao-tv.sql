@@ -1,5 +1,6 @@
 -- Painel da expedicao para a TV (/tv-expedicao) — 10/dez/2026, pedido do dono.
--- Migracoes aplicadas: expedicao_tv_tabelas e expedicao_tv_funcao (de dia, com o OK do dono).
+-- Migracoes aplicadas: expedicao_tv_tabelas, expedicao_tv_funcao, expedicao_tv_pedido_do_dia_pelo_prazo e
+-- expedicao_tv_shopee_sem_prazo_fora_do_dia (de dia, com o OK do dono).
 -- A tela so desenha: tudo vem de expedicao_tv().
 --
 -- Desfazer:
@@ -105,19 +106,20 @@ begin
   ), fora as materialized (
     -- pagos no marketplace que ainda nao estao no Tiny
     select case when p.opcao_envio ilike 'Entrega R%pida%' then 'ER' else 'SPX' end as grupo,
-           coalesce(p.data_pagamento_shopee, p.data_pedido) as entrou, 'nao_importado'::text as motivo, null::text as logistica_tipo
+           coalesce(p.data_pagamento_shopee, p.data_pedido) as entrou, 'nao_importado'::text as motivo, null::text as logistica_tipo,
+           (p.ship_by_date at time zone 'America/Sao_Paulo')::date as vence
     from public.pedidos p
     where p.marketplace = 'shopee' and p.status_pedido in ('READY_TO_SHIP','PROCESSED') and coalesce(p.opcao_envio, '') <> 'Full'
       and p.data_pedido > now() - interval '6 days'
       and not exists (select 1 from public.pedidos_tiny pt where pt.numero_ecommerce = p.id)
     union all
-    select 'ML', p.data_pedido, 'nao_importado', p.logistica_tipo
+    select 'ML', p.data_pedido, 'nao_importado', p.logistica_tipo, (p.ship_by_date at time zone 'America/Sao_Paulo')::date
     from public.pedidos p
     where p.marketplace = 'mercadolivre' and p.status_pedido = 'PAID' and coalesce(p.logistica_tipo, '') <> 'fulfillment'
       and p.data_pedido > now() - interval '3 days'
       and not exists (select 1 from public.pedidos_tiny pt where pt.numero_ecommerce = p.id or pt.numero_ecommerce = p.pack_id)
     union all
-    select 'TIKTOK', coalesce(t.pago_em, t.criado_em_tt), 'nao_importado', null
+    select 'TIKTOK', coalesce(t.pago_em, t.criado_em_tt), 'nao_importado', null, null::date
     from public.tiktok_pedidos t
     where t.status in ('AWAITING_SHIPMENT','AWAITING_COLLECTION') and t.criado_em_tt > now() - interval '6 days'
       and not exists (select 1 from public.pedidos_tiny pt where pt.numero_ecommerce = t.id::text)
@@ -126,7 +128,7 @@ begin
     select case when p.opcao_envio ilike 'Entrega R%pida%' then 'ER'
                 when pt.marca_canal ilike '%shopee%' then 'SPX'
                 when pt.marca_canal ilike '%tiktok%' then 'TIKTOK' else 'OUTROS' end,
-           coalesce(p.data_pagamento_shopee, p.data_pedido, pt.criado_em), 'tiny_nao_aprovou', null
+           coalesce(p.data_pagamento_shopee, p.data_pedido, pt.criado_em), 'tiny_nao_aprovou', null, (p.ship_by_date at time zone 'America/Sao_Paulo')::date
     from public.pedidos_tiny pt
     left join public.pedidos p on p.id = pt.numero_ecommerce
     where pt.situacao = 'aberta' and pt.criado_em > now() - interval '6 days'
@@ -139,7 +141,7 @@ begin
            case when f.estado in ('sem_nota','shopee_nao_liberou','shopee_recusou') then f.estado end as motivo, true as na_fila
     from fila f where f.estado <> 'cancelado'
     union all
-    select o.grupo, o.entrou, o.logistica_tipo, null, null, null,
+    select o.grupo, o.entrou, o.logistica_tipo, null, o.vence, null,
            case when o.entrou > (select agora from par) - make_interval(mins => (select imp_min from par)) then 'aguardando' else 'travado' end,
            case when o.entrou > (select agora from par) - make_interval(mins => (select imp_min from par)) then null else o.motivo end, false
     from fora o
@@ -180,13 +182,21 @@ begin
                  count(*) filter (where p.estado in ('pronto','impresso')) as prontos,
                  count(*) filter (where p.estado = 'aguardando') as aguardando,
                  count(*) filter (where p.estado = 'travado') as travados,
-                 count(*) filter (where p.entrou < c.corte_em) as antes,
-                 count(*) filter (where p.entrou < c.corte_em and p.estado in ('pronto','impresso')) as antes_prontos,
-                 count(*) filter (where p.entrou < c.corte_em and p.estado = 'aguardando') as antes_aguardando,
-                 count(*) filter (where p.entrou < c.corte_em and p.estado = 'travado') as antes_travados,
-                 count(*) filter (where p.entrou >= c.corte_em) as novos,
-                 count(*) filter (where p.logistica_tipo = 'self_service') as flex
-          from pend p where p.grupo = c.grupo) pp on true) x),
+                 count(*) filter (where p.do_dia) as dia,
+                 count(*) filter (where p.do_dia and p.estado in ('pronto','impresso')) as dia_separar,
+                 count(*) filter (where p.do_dia and p.estado = 'aguardando') as dia_aguardando,
+                 count(*) filter (where p.do_dia and p.estado = 'travado') as dia_travados,
+                 count(*) filter (where p.do_dia and p.vence < (select dia from par)) as dia_vencidos,
+                 count(*) filter (where p.do_dia and p.vence is null) as dia_sem_prazo,
+                 count(*) filter (where not p.do_dia) as depois,
+                 count(*) filter (where not p.do_dia and p.vence is null) as sem_prazo,
+                 count(*) filter (where p.do_dia and p.logistica_tipo = 'self_service') as flex
+          from (
+            -- pedido do dia = prazo de envio (ship_by_date) ate hoje; sem prazo gravado fora da Shopee (TikTok), pago antes do corte
+            select q.*, case when q.vence is not null then q.vence <= (select dia from par)
+                             when q.grupo in ('ER','SPX') then false   -- Shopee sem prazo = envio ainda nao liberado
+                             else q.entrou < c.corte_em end as do_dia
+            from pend q where q.grupo = c.grupo) p) pp on true) x),
     'outros', jsonb_build_object(
         'pendentes', (select count(*) from pend p where not exists (select 1 from cortes c where c.grupo = p.grupo)),
         'embalados', (select count(*) from embh e where not exists (select 1 from cortes c where c.grupo = e.grupo))),

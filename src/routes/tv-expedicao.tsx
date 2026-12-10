@@ -20,8 +20,9 @@ type Corte = {
   grupo: string; nome: string; sigla: string; hora: string; corte_em: string;
   embalados: number; embalados_ate_corte: number;
   pendentes: number; prontos: number; aguardando: number; travados: number;
-  antes: number; antes_prontos: number; antes_aguardando: number; antes_travados: number;
-  novos: number; flex: number;
+  // "do dia" = prazo de envio até hoje (sem prazo fora da Shopee: pago antes do corte)
+  dia: number; dia_separar: number; dia_aguardando: number; dia_travados: number; dia_vencidos: number;
+  depois: number; sem_prazo: number; flex: number;
 };
 type Painel = {
   agora: string;
@@ -160,12 +161,11 @@ function TvExpedicao() {
     ["Impressão com erro ou presa", n(p.impressao)],
   ];
   const a = d.atencao;
-  // Números do dia: depois do corte de um envio, o que entrou depois dele é de amanhã e fica fora daqui.
+  // Números do dia: só os pedidos com prazo de envio até hoje (a conta vem pronta do banco, por corte).
   const doDia = d.cortes.reduce(
     (acc, c) => {
-      const passou = new Date(c.corte_em).getTime() <= agora.getTime();
-      acc.falta += passou ? n(c.antes) : n(c.pendentes);
-      acc.separar += passou ? n(c.antes_prontos) : n(c.prontos);
+      acc.falta += n(c.dia);
+      acc.separar += n(c.dia_separar);
       return acc;
     },
     { falta: n(d.outros.pendentes), separar: 0 },
@@ -292,11 +292,15 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
   const minutos = (corte - agora.getTime()) / 60000;
   const passou = minutos <= 0;
 
-  // antes do corte conta tudo que está pendente; depois, só o que entrou antes do horário
-  const falta = passou ? n(c.antes) : n(c.pendentes);
-  const prontos = passou ? n(c.antes_prontos) : n(c.prontos);
-  const aguard = passou ? n(c.antes_aguardando) : n(c.aguardando);
-  const trav = passou ? n(c.antes_travados) : n(c.travados);
+  // Número grande = pedidos do DIA: prazo de envio até hoje e ainda não embalados.
+  // Os de prazo mais à frente e os que a Shopee ainda não deu prazo ficam na linha pequena.
+  const falta = n(c.dia);
+  const prontos = n(c.dia_separar);
+  const aguard = n(c.dia_aguardando);
+  const trav = n(c.dia_travados);
+  const vencidos = n(c.dia_vencidos);
+  const semPrazo = n(c.sem_prazo);
+  const depois = Math.max(0, n(c.depois) - semPrazo);
   const emb = n(c.embalados);
   const semMovimento = emb === 0 && n(c.pendentes) === 0;
 
@@ -307,10 +311,10 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
     tempo = `corte passou há ${duracao(-minutos)}`;
     if (falta > 0) { estado = "ruim"; oque = falta === 1 ? "ficou para trás" : "ficaram para trás"; }
     else if (semMovimento) { estado = "vazio"; oque = "sem pedidos hoje"; }
-    else { estado = "ok"; oque = "corte cumprido"; }
+    else { estado = "ok"; oque = "nada do dia ficou para trás"; }
   } else if (falta === 0) {
     estado = semMovimento ? "vazio" : "ok";
-    oque = semMovimento ? "sem pedidos até agora" : "tudo embalado";
+    oque = semMovimento ? "sem pedidos até agora" : "tudo do dia embalado";
   } else if (minutos <= 30) {
     estado = "perto";
     if (falta === 1) oque = "falta para o corte";
@@ -319,10 +323,13 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
   const total = emb + prontos + aguard + trav || 1;
   const partes: Array<[string, number]> = [["b-verde", emb], ["b-roxo", prontos], ["b-amb", aguard], ["b-verm", trav]];
 
-  let extra = "";
-  if (passou && n(c.novos) > 0) extra = `+ ${fmt(c.novos)} ${n(c.novos) === 1 ? "novo" : "novos"} depois do corte, para amanhã`;
-  else if (aguard > 0) extra = `${fmt(aguard)} aguardando etiqueta (prazo normal)`;
-  else if (c.grupo === "ML" && n(c.pendentes) > 0) extra = `${fmt(c.flex)} Flex · ${fmt(n(c.pendentes) - n(c.flex))} agência ou coleta`;
+  const extras: string[] = [];
+  if (vencidos > 0) extras.push(`${fmt(vencidos)} com prazo vencido`);
+  if (aguard > 0) extras.push(`${fmt(aguard)} aguardando etiqueta`);
+  if (c.grupo === "ML" && falta > 0) extras.push(`${fmt(c.flex)} Flex, ${fmt(falta - n(c.flex))} agência`);
+  if (depois > 0) extras.push(`+ ${fmt(depois)} com prazo a partir de amanhã`);
+  if (semPrazo > 0) extras.push(`+ ${fmt(semPrazo)} sem prazo, a Shopee não liberou`);
+  const extra = extras.join(" · ");
 
   return (
     <div className={`tvx-cx tvx-corte ${estado}`}>
