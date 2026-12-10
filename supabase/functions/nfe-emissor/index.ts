@@ -333,7 +333,8 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     // regra do Tiny: pagamento que não fecha com o total da nota vai como "sem pagamento" (90); integrado só com código de autorização
     pag: pg.length && Math.abs(pg.reduce((a, x) => a + Number(x.valor ?? 0), 0) - vNF) > 0.005 ? [{ tPag: "90", vPag: 0 }]
       : pg.length ? pg.map((x) => x.cnpjIntermediador && x.codigoAutorizacao
-      ? { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
+      // tPag 99 exige xPag também no integrado (rejeição 441 em 08/12, pedido 261208CSVH3059)
+      ? { tPag: String(x.tipoPagamento).padStart(2, "0"), xPag: Number(x.tipoPagamento) === 99 ? "Outros" : undefined, vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
       : Number(x.tipoPagamento) === 99 ? { tPag: "99", xPag: "Outros", vPag: Number(x.valor) }
       : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })
       // sem pagamento informado no pedido: como o Tiny faz por canal (Mercado Livre = "Outros"; os demais = carteira digital)
@@ -856,18 +857,31 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       } else res.push({ pedido: n.pedido_ref, resultado: "incerta_sem_resposta", detalhe: `${k.cStat} ${k.xMotivo ?? ""}` });
     } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_consulta", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
-  // 2) nota autorizada que ainda não foi aceita pela Shopee (até 4 tentativas)
+  // 2) nota autorizada que ainda não foi aceita pela Shopee.
+  //    10/dez/2026: em 09/12 a Shopee recusou o dia inteiro as notas do Shopee Express ("This order cannot accept invoices yet")
+  //    e voltou a aceitar no dia seguinte. As 4 tentativas iam embora em 10 min e as notas ficavam paradas; pior, essas notas
+  //    "esgotadas" ocupavam as 50 vagas da consulta e as notas NOVAS nunca eram mandadas. Agora: espera 15 min entre tentativas,
+  //    "cannot accept invoices yet" tenta por 24 h (96), o resto 4 vezes; nota nunca mandada vai primeiro; consulta com folga.
+  const ESPERA_SHOPEE = 15 * 60_000;
+  const limiteShopee = (sh: any) => /cannot accept invoices yet/i.test(String(sh?.upload ?? "")) ? 96 : 4;
   const { data: semShopee } = await db.from("nfe_emissao").select("id, pedido_ref, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").eq("canal", "shopee_bumi")
     // filtro NO BANCO: sem ele, o limite devolvia 50 notas quaisquer (quase todas já aceitas) e as pendentes nunca eram vistas
     .or("dados->shopee->>ok.is.null,dados->shopee->>ok.neq.true")
-    .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).order("criado_em", { ascending: true }).limit(50);
-  for (const n of ((semShopee ?? []) as any[]).filter((x) => x.dados?.shopee?.ok !== true && Number(x.dados?.shopee?.tentativas ?? 0) < 4)) {
+    .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).order("criado_em", { ascending: true }).limit(500);
+  const filaShopee = ((semShopee ?? []) as any[]).filter((x) => {
+    const sh = x.dados?.shopee;
+    if (sh?.ok === true) return false;
+    const t = Number(sh?.tentativas ?? 0);
+    if (t >= limiteShopee(sh)) return false;
+    return t === 0 || !sh?.em || Date.now() - Date.parse(String(sh.em)) >= ESPERA_SHOPEE;
+  }).sort((a, b) => Number(!!a.dados?.shopee) - Number(!!b.dados?.shopee)); // nunca mandadas primeiro (sort estável mantém a ordem por data)
+  for (const n of filaShopee) {
     if (!tempo()) break;
     if (!executar) { res.push({ pedido: n.pedido_ref, resultado: "mandaria_shopee" }); continue; }
     try {
       const s = await notaParaShopee(n.pedido_ref, BUMI_SHOP, n);
       res.push({ pedido: n.pedido_ref, resultado: s.ok ? "shopee_ok" : "shopee_recusou", detalhe: s });
-      if (!s.ok && Number(n.dados?.shopee?.tentativas ?? 0) + 1 >= 4) problemas.push(`${n.pedido_ref}: a Shopee não aceitou a nota do app (${s.upload}, ${s.status_nota})`);
+      if (!s.ok && Number(n.dados?.shopee?.tentativas ?? 0) + 1 >= limiteShopee(s)) problemas.push(`${n.pedido_ref}: a Shopee não aceitou a nota do app (${s.upload}, ${s.status_nota})`);
     } catch (e) { res.push({ pedido: n.pedido_ref, resultado: "erro_shopee", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
   // 2b) nota aceita, mas a Shopee não ofereceu coleta naquela hora (ex.: Entrega Rápida à noite: no_supported_pickup_address):
@@ -912,9 +926,11 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   if (eFeitas) throw new Error("não li as notas já emitidas: " + eFeitas.message); // sem saber o que já foi emitido, não emite nada
   const bloqueio = new Map(((feitas ?? []) as any[]).map((f) => [String(f.pedido_ref), f]));
   // quem já foi conferido ao vivo e pulado (nota já na Shopee, faturado no Tiny…): não confere de novo por 6 h
-  const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa, status_http").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
+  const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa, status_http, criado_em").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
   // 202 = só faltava o pedido no Tiny: não trava a nova conferência (o pedido pode chegar a qualquer momento), só evita repetir o aviso
-  const pulou = new Set(((pulados ?? []) as any[]).filter((x) => Number(x.status_http) !== 202).map((x) => String(x.etapa)));
+  // 500 = erro passageiro (ex.: Tiny sem resposta, "Signal timed out"): trava só 30 min — antes o pedido ficava 6 h sem nota
+  const pulou = new Set(((pulados ?? []) as any[]).filter((x) => Number(x.status_http) !== 202
+    && (Number(x.status_http) !== 500 || Date.parse(String(x.criado_em)) > Date.now() - 30 * 60_000)).map((x) => String(x.etapa)));
   const semTinyAvisado = new Set(((pulados ?? []) as any[]).filter((x) => Number(x.status_http) === 202).map((x) => String(x.etapa)));
   const cands = lista.filter((p) => !pulou.has(String(p.id)))
     .filter((p) => { const f = bloqueio.get(String(p.id)); return !f || (f.estado === "rejeitada" && Number(f.tentativas ?? 0) < 3); }).slice(0, 50);
