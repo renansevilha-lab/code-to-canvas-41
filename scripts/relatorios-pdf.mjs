@@ -1,6 +1,6 @@
 // Gera um PDF por relatório dos agentes (o corpo_html gravado em relatorios_agentes), para o e-mail do dia.
 // Uso: node scripts/relatorios-pdf.mjs <entrada.json> <pasta-de-saida>
-// entrada.json = { "data": "AAAA-MM-DD", "relatorios": [ { "agente", "titulo", "destaque", "html" } ] }
+// entrada.json = { "data": "AAAA-MM-DD", "relatorios": [ { "agente", "titulo", "destaque", "html" | "arquivo_html" } ] }
 // Imprime no fim um JSON com [{ agente, arquivo, sha256 }] para anexar no e-mail.
 // Nada é calculado aqui: o conteúdo vem pronto do banco ou do agente que escreveu o relatório.
 import fs from "node:fs";
@@ -49,6 +49,8 @@ img { max-width: 100%; }
 
 const saidas = [];
 for (const r of dados.relatorios ?? []) {
+  // o HTML pode vir no próprio JSON ("html") ou num arquivo à parte ("arquivo_html"), melhor para os relatórios grandes
+  if (r && !r.html && r.arquivo_html) r.html = fs.readFileSync(r.arquivo_html, "utf8").replace(/^﻿/, "");
   if (!r?.html) continue;
   const nome = `${nomes[r.agente] ?? r.agente}_${d}-${m}-${a}.pdf`;
   const arquivo = path.resolve(pasta, nome);
