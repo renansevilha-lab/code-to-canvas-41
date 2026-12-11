@@ -293,8 +293,10 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
     <div className={`tvx-cx tvx-corte ${estado}`}>
       <div className="tvx-cab">
         <LogoGrupo grupo={c.grupo} className="tvx-logo" />
-        <span className="tvx-nome">{c.nome}</span>
-        <span className="tvx-hora">corte {c.hora.replace(":", "h")}</span>
+        <span className="tvx-titulo">
+          <span className="tvx-nome">{c.nome}</span>
+          <span className="tvx-hora">corte {c.hora.replace(":", "h")}</span>
+        </span>
       </div>
       <div className="tvx-meio">
         <div className="tvx-num">{fmt(falta)}</div>
