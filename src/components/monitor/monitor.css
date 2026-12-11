@@ -91,6 +91,9 @@
 .tvx-chip.spx { background: #ffd166; }
 .tvx-chip.ml { background: #ffe600; }
 .tvx-chip.tt { background: #e9ecf3; }
+.tvx-logo { width: calc(var(--u) * 2.4); height: calc(var(--u) * 2.4); flex: none; object-fit: contain; border-radius: calc(var(--u) * 0.5); background: #fff; padding: calc(var(--u) * 0.18); }
+.tvx-logo-p { width: calc(var(--u) * 1.4); height: calc(var(--u) * 1.4); align-self: center; object-fit: contain; border-radius: calc(var(--u) * 0.3); background: #fff; padding: calc(var(--u) * 0.1); }
+.tvx-logo.sem, .tvx-logo-p.sem { background: transparent; padding: 0; }
 .tvx-corte .tvx-nome { font-size: calc(var(--u) * 1.3); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tvx-hora { margin-left: auto; font-size: calc(var(--u) * 1.05); font-weight: 700; color: var(--suave); white-space: nowrap; }
 .tvx-meio { display: flex; align-items: flex-end; gap: calc(var(--u) * 0.9); margin-top: calc(var(--u) * 0.5); }
@@ -172,7 +175,7 @@
 
 /* últimos embalados */
 .tvx-fluxo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: calc(var(--u) * 0.3); min-height: 0; }
-.tvx-fluxo li { display: grid; grid-template-columns: calc(var(--u) * 3.8) calc(var(--u) * 5.6) 1fr auto; gap: calc(var(--u) * 0.7); align-items: baseline; font-size: calc(var(--u) * 1.02); font-weight: 500; white-space: nowrap; }
+.tvx-fluxo li { display: grid; grid-template-columns: calc(var(--u) * 3.8) calc(var(--u) * 1.5) calc(var(--u) * 5.6) 1fr auto; gap: calc(var(--u) * 0.7); align-items: baseline; font-size: calc(var(--u) * 1.02); font-weight: 500; white-space: nowrap; }
 .tvx-fluxo li.tvx-nada { display: block; }
 .tvx-fluxo .h { color: var(--suave); font-weight: 700; }
 .tvx-fluxo .p { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }

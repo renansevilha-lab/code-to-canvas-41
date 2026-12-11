@@ -61,7 +61,20 @@ function prazoTexto(min: number): string {
   return `${min} min`;
 }
 
-const CLASSE_SIGLA: Record<string, string> = { ER: "er", SPX: "spx", ML: "ml", TIKTOK: "tt" };
+// Logo do marketplace de cada corte (o nome do cartão diz o tipo de envio: Entrega Rápida × Shopee Express, Flex × normal).
+const LOGO_GRUPO: Record<string, { src: string; alt: string }> = {
+  ER: { src: "/logos/shopee-icon.png", alt: "Shopee" },
+  SPX: { src: "/logos/shopee-icon.png", alt: "Shopee" },
+  ML: { src: "/logos/ml-icon.png", alt: "Mercado Livre" },
+  ML_FLEX: { src: "/logos/ml-icon.png", alt: "Mercado Livre" },
+  TIKTOK: { src: "/logos/tiktok-icon.png", alt: "TikTok" },
+};
+
+function LogoGrupo({ grupo, className }: { grupo: string; className: string }) {
+  const l = LOGO_GRUPO[grupo];
+  if (!l) return <span className={className + " sem"} />;
+  return <img className={className} src={l.src} alt={l.alt} />;
+}
 
 export function PainelExpedicao({ abas }: { abas: ReactNode }) {
   const q = useQuery({
@@ -198,6 +211,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
               {d.embalados.ultimos.slice(0, 5).map((u, i) => (
                 <li key={u.em + i}>
                   <span className="h">{horaSP(u.em)}</span>
+                  <LogoGrupo grupo={u.grupo} className="tvx-logo-p" />
                   <span className="p">{u.quem || "—"}</span>
                   <span className="n">{u.produto || "Pedido com vários produtos"}</span>
                   <span className="x">{fmt(u.unidades)} un</span>
@@ -271,7 +285,6 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
   const extras: string[] = [];
   if (vencidos > 0) extras.push(`${fmt(vencidos)} com prazo vencido`);
   if (aguard > 0) extras.push(`${fmt(aguard)} aguardando etiqueta`);
-  if (c.grupo === "ML" && falta > 0) extras.push(`${fmt(c.flex)} Flex, ${fmt(falta - n(c.flex))} agência`);
   if (depois > 0) extras.push(`+ ${fmt(depois)} com prazo a partir de amanhã`);
   if (semPrazo > 0) extras.push(`+ ${fmt(semPrazo)} sem prazo, a Shopee não liberou`);
   const extra = extras.join(" · ");
@@ -279,7 +292,7 @@ function CartaoCorte({ c, agora }: { c: Corte; agora: Date }) {
   return (
     <div className={`tvx-cx tvx-corte ${estado}`}>
       <div className="tvx-cab">
-        <span className={`tvx-chip ${CLASSE_SIGLA[c.grupo] ?? "tt"}`}>{c.sigla}</span>
+        <LogoGrupo grupo={c.grupo} className="tvx-logo" />
         <span className="tvx-nome">{c.nome}</span>
         <span className="tvx-hora">corte {c.hora.replace(":", "h")}</span>
       </div>
