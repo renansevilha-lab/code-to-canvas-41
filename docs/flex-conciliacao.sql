@@ -31,7 +31,7 @@ returns table(
   pedidos text, situacao text, motivo_cancelamento text, venda numeric, cmv numeric, itens text,
   peso_kg numeric, peso_completo boolean, tamanho_pelo_peso text, valor_pelo_peso numeric, credito_ml numeric,
   devolucao text, avulso boolean, cancelado boolean, cancelado_antes_envio boolean, cancelado_sem_devolucao boolean,
-  tamanho_errado boolean, contestar_sos numeric, prejuizo_produto numeric, categoria text, motivo text)
+  tamanho_errado boolean, contestar_sos numeric, prejuizo_produto numeric, categoria text, motivo text, reembolso_cmv numeric)
 language sql stable security invoker set search_path = public
 as $$
 with rg as (select * from flex_frete_regra where id = 1),
@@ -89,7 +89,7 @@ calc as (
 fim as (
   select c.*,
          case c.tam_peso when 'P' then c.preco_p when 'G1' then c.preco_g1 when 'G2' then c.preco_g2 end val_peso,
-         (not c.e_avulso and c.canc and c.status_canal ilike 'ENTREGUE%' and not c.voltou) sem_dev
+         (not c.e_avulso and c.canc and not c.voltou and (c.canc_antes or c.status_canal ilike 'ENTREGUE%')) sem_dev
   from calc c
 )
 select f.fatura, f.id_envio, f.data_bipe, f.tamanho, f.valor, f.canal, f.status_canal,
@@ -100,7 +100,7 @@ select f.fatura, f.id_envio, f.data_bipe, f.tamanho, f.valor, f.canal, f.status_
        round(case when f.e_avulso or f.canc_antes then f.valor
                   when f.val_peso is not null and f.valor > f.val_peso + 0.005 then f.valor - f.val_peso
                   else 0 end, 2) contestar,
-       round(case when f.sem_dev then coalesce(f.cmv, 0) else 0 end, 2) prejuizo,
+       round(case when f.sem_dev and not f.canc_antes then coalesce(f.cmv, 0) else 0 end, 2) prejuizo,
        case when f.e_avulso then 'avulso'
             when cardinality(f.ids) = 0 then 'pedido não ligado'
             when f.canc_antes and f.sem_dev then 'cancelado antes do envio e não voltou'
@@ -112,11 +112,12 @@ select f.fatura, f.id_envio, f.data_bipe, f.tamanho, f.valor, f.canal, f.status_
        case when f.e_avulso then 'Envio sem pedido do Mercado Livre: confirmar com a equipe se foi envio nosso'
             when cardinality(f.ids) = 0 then 'Envio do ML que não foi ligado a pedido (o extrato do Mercado Pago só começa em 24/09/2026)'
             when f.canc_antes then 'Pedido cancelado pelo comprador (' || coalesce(f.motivo_canc, '?') || ') e a SOS cobrou o envio'
-                 || case when f.sem_dev then '; SOS diz entregue e o produto não voltou' else '' end
+                 || case when f.sem_dev then '; o produto não voltou: cobrar da SOS o frete e o custo do produto (R$ ' || translate(to_char(coalesce(f.cmv, 0), 'FM990D00'), '.', ',') || ')' else '' end
             when f.sem_dev then 'Pedido cancelado (' || coalesce(f.motivo_canc, '?') || '), SOS diz entregue e o produto não voltou'
             when f.val_peso is not null and f.valor > f.val_peso + 0.005 then
                  'Cobrado ' || f.tamanho || ' com ' || trim(to_char(f.kg, 'FM990D00')) || ' kg: pelo peso seria ' || f.tam_peso
-            else null end motivo
+            else null end motivo,
+       round(case when f.canc_antes and f.sem_dev then coalesce(f.cmv, 0) else 0 end, 2) reembolso_cmv
 from fim f
 order by f.fatura, f.data_bipe, f.id_envio;
 $$;
@@ -144,11 +145,14 @@ select jsonb_build_object(
       'antes_do_envio', count(*) filter (where cancelado_antes_envio),
       'valor_antes_do_envio', coalesce(sum(valor) filter (where cancelado_antes_envio), 0)),
   'cancelados_sem_devolucao', jsonb_build_object('envios', count(*) filter (where cancelado_sem_devolucao),
-      'cmv', coalesce(sum(prejuizo_produto), 0), 'venda', coalesce(sum(venda) filter (where cancelado_sem_devolucao), 0)),
+      'cmv', coalesce(sum(prejuizo_produto), 0) + coalesce(sum(reembolso_cmv), 0), 'venda', coalesce(sum(venda) filter (where cancelado_sem_devolucao), 0)),
   'tamanho_errado', jsonb_build_object('envios', count(*) filter (where tamanho_errado),
       'a_mais', coalesce(sum(contestar_sos) filter (where tamanho_errado), 0)),
   'sem_peso', count(*) filter (where pedidos is not null and not peso_completo),
   'contestar_sos', coalesce(sum(contestar_sos), 0),
+  'reembolso_cmv', coalesce(sum(reembolso_cmv), 0),
+  'reembolso_cmv_envios', count(*) filter (where reembolso_cmv > 0),
+  'cobrar_sos_total', coalesce(sum(contestar_sos), 0) + coalesce(sum(reembolso_cmv), 0),
   'prejuizo_produto', coalesce(sum(prejuizo_produto), 0),
   'assinatura', count(*) || '|' || coalesce(sum(valor), 0) || '|' ||
                 coalesce((select max(importado_em)::text from flex_frete_fatura where fatura = p_fatura), ''))
@@ -172,7 +176,7 @@ begin
     continue when v_ant is not distinct from v->>'assinatura';
 
     v_dest := 'Fatura SOS de ' || to_char(r.fatura, 'DD/MM') || ': R$ ' || translate(to_char((v->>'cobrado')::numeric, 'FM999G990D00'), ',.', '.,')
-      || ' em ' || (v->>'envios') || ' envios; contestar R$ ' || translate(to_char((v->>'contestar_sos')::numeric, 'FM999G990D00'), ',.', '.,')
+      || ' em ' || (v->>'envios') || ' envios; cobrar da SOS R$ ' || translate(to_char((v->>'cobrar_sos_total')::numeric, 'FM999G990D00'), ',.', '.,')
       || case when (v->'cancelados_sem_devolucao'->>'envios')::int > 0
               then ' e ' || (v->'cancelados_sem_devolucao'->>'envios') || ' cancelados sem devolução' else '' end || '.';
 
@@ -214,7 +218,9 @@ begin
       || '<tr><td>Cancelados sem devolução (custo do produto)</td><td>' || (v->'cancelados_sem_devolucao'->>'envios') || '</td><td>' || translate(to_char((v->'cancelados_sem_devolucao'->>'cmv')::numeric, 'FM999G990D00'), ',.', '.,') || '</td></tr>'
       || '<tr><td>Envios avulsos</td><td>' || (v->'avulsos'->>'envios') || '</td><td>' || translate(to_char((v->'avulsos'->>'valor')::numeric, 'FM999G990D00'), ',.', '.,') || '</td></tr>'
       || '<tr><td>Tamanho cobrado acima do peso (a mais)</td><td>' || (v->'tamanho_errado'->>'envios') || '</td><td>' || translate(to_char((v->'tamanho_errado'->>'a_mais')::numeric, 'FM999G990D00'), ',.', '.,') || '</td></tr>'
-      || '<tr><td><b>A contestar com a SOS</b></td><td></td><td><b>' || translate(to_char((v->>'contestar_sos')::numeric, 'FM999G990D00'), ',.', '.,') || '</b></td></tr></table>'
+      || '<tr><td>Frete a contestar com a SOS</td><td></td><td>' || translate(to_char((v->>'contestar_sos')::numeric, 'FM999G990D00'), ',.', '.,') || '</td></tr>'
+      || '<tr><td>Reembolso do custo dos produtos que não voltaram</td><td>' || (v->>'reembolso_cmv_envios') || '</td><td>' || translate(to_char((v->>'reembolso_cmv')::numeric, 'FM999G990D00'), ',.', '.,') || '</td></tr>'
+      || '<tr><td><b>Total a cobrar da SOS</b></td><td></td><td><b>' || translate(to_char((v->>'cobrar_sos_total')::numeric, 'FM999G990D00'), ',.', '.,') || '</b></td></tr></table>'
       || '<h3>Envios para conferir</h3><table><tr><th>Envio</th><th>Coleta</th><th>Tam.</th><th>R$</th><th>Pedido</th><th>Situação</th><th>Contestar</th><th>Motivo</th></tr>'
       || coalesce(v_linhas, '<tr><td colspan="8">Nenhum</td></tr>') || '</table>';
     v_txt := v_dest || E'\n\nEnvio | Coleta | Tam. | R$ | Pedido | Situação | Contestar | Motivo\n' || coalesce(v_txt, 'Nenhum');

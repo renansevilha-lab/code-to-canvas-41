@@ -414,12 +414,14 @@ pedido, peso real por `pedido_peso_envio`, tamanho que o peso pede pela `flex_fr
 `flex_conciliacao_resumo(fatura)` (jsonb). Categorias: **avulso** (canal `avulso`: confirmar se foi envio nosso) · **cancelado antes do
 envio** (motivo ≠ `mediations` e a SOS cobrou: contestar o valor) · **cancelado sem devolução** (SOS diz ENTREGUE, sem entrada em
 `devolucoes_recebidas` nem devolução do ML `delivered`: custo do produto = prejuízo) · **tamanho cobrado acima do peso** (contestar a
-diferença) · **pedido não ligado** (envios do ML de set/2026 antes do extrato do Mercado Pago: fora da contestação). A SOS cobra o mesmo
+diferença) · cancelado antes do envio que **não voltou** = cobrar da SOS também o custo do produto (`reembolso_cmv`, decisão do dono;
+resumo `cobrar_sos_total` = frete + produtos) · **pedido não ligado** (envios do ML de set/2026 antes do extrato do Mercado Pago: fora da contestação). A SOS cobra o mesmo
 peso ora P ora G1 (2 × 4 kg = 8,02 kg: 115 P × 35 G1). Agente: `flex_conciliacao_agente()` (cron `flex-conciliacao-agente` `27 11 * * *`)
 grava o relatório da **última fatura** (só ela: decisão do dono) em `relatorios_agentes` (agente `conciliacao_flex`, `data_referencia` = data da fatura, categoria Financeiro,
 `resumo.decisoes`) quando a fatura muda e avisa no Discord (#atualizações) só se ela foi importada nos últimos 7 dias. Planilha:
 `scripts/conciliacao-flex-xlsx.mjs` (abas Resumo, Contestar com a SOS, Cancelados cobrados, Cancelados sem devolução, Avulsos, Tamanho
-acima do peso), gerada pela tarefa local `agente-conciliacao-flex` (dias úteis 09h40) em `relatorios-pdf/conciliacao-flex/`. Fatura SOS nº 2273396 (01/12, coletas 16–30/11): R$ 3.648,68 − extravio R$ 48,38 = R$ 3.600,30; contestar R$ 263,76. O arquivo da SOS (xlsx) traz Status Canal e débitos/créditos que o banco não guarda: a tarefa local lê de Downloads. SQL + desfazer em `docs/flex-conciliacao.sql`.
+acima do peso), e PDF `scripts/conciliacao-flex-pdf.mjs` (Chrome headless), gerados pela tarefa local `agente-conciliacao-flex` (dias úteis 09h40) em
+`relatorios-pdf/conciliacao-flex/` e **sempre enviados por e-mail ao dono** (pedido dele). Fatura SOS nº 2273396 (01/12, coletas 16–30/11): R$ 3.648,68 − extravio R$ 48,38 = R$ 3.600,30; cobrar da SOS R$ 352,55 (frete 263,76 + produtos 88,79). O arquivo da SOS (xlsx) traz Status Canal e débitos/créditos que o banco não guarda: a tarefa local lê de Downloads. SQL + desfazer em `docs/flex-conciliacao.sql`.
 
 ### Amazon: pedido sem repasse estimado = margem pendente (17/nov/2026)
 Pedido Amazon já enviado entra na `view_margem_pedido_v2` antes de o `amazon-sync-financas` estimar a taxa
