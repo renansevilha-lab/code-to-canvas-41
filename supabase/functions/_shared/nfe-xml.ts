@@ -51,7 +51,9 @@ export type ItemNfe = {
 export type DadosNfe = {
   ambiente: 1 | 2; cUF: string; cNF: string; natOp: string; serie: number; numero: number; dhEmi: string;
   tpNF: 0 | 1; idDest: 1 | 2; cMunFG: string; finNFe: 1 | 4; indFinal: 0 | 1; indPres: string; indIntermed?: string | null;
-  verProc: string; refNFe?: string[]; dhSaiEnt?: string | null; autXML?: string[]; xPed?: string | null;
+  verProc: string; refNFe?: string[]; dhSaiEnt?: string | null;
+  /** contingência: tpEmis 6 = SVC-AN (SP), com a hora em que entrou em contingência e o motivo */
+  tpEmis?: string; dhCont?: string | null; xJust?: string | null; autXML?: string[]; xPed?: string | null;
   emit: { CNPJ: string; xNome: string; xFant?: string; IE: string; CRT: string; ender: { xLgr: string; nro: string; xCpl?: string; xBairro: string; cMun: string; xMun: string; UF: string; CEP: string; fone?: string } };
   dest: { doc: string; xNome: string; indIEDest: string; IE?: string; email?: string; ender: { xLgr: string; nro: string; xCpl?: string; xBairro: string; cMun: string; xMun: string; UF: string; CEP: string; fone?: string } };
   itens: ItemNfe[];
@@ -98,13 +100,14 @@ export function totais(d: DadosNfe) {
 /** XML do grupo infNFe (sem assinatura) + a chave de acesso. */
 export function montarInfNFe(d: DadosNfe) {
   const aamm = d.dhEmi.slice(2, 4) + d.dhEmi.slice(5, 7);
-  const chave = chaveAcesso({ cUF: d.cUF, aamm, cnpj: d.emit.CNPJ, serie: d.serie, numero: d.numero, cNF: d.cNF });
+  const chave = chaveAcesso({ cUF: d.cUF, aamm, cnpj: d.emit.CNPJ, serie: d.serie, numero: d.numero, tpEmis: d.tpEmis ?? "1", cNF: d.cNF });
   const homolog = d.ambiente === 2;
   const tot = totais(d);
   const ide = g("ide",
     t("cUF", d.cUF) + t("cNF", d.cNF.padStart(8, "0")) + t("natOp", d.natOp) + t("mod", "55") + t("serie", d.serie) + t("nNF", d.numero) + t("dhEmi", d.dhEmi) + t("dhSaiEnt", d.dhSaiEnt) +
-    t("tpNF", d.tpNF) + t("idDest", d.idDest) + t("cMunFG", d.cMunFG) + t("tpImp", "1") + t("tpEmis", "1") + t("cDV", chave.slice(-1)) + t("tpAmb", d.ambiente) +
+    t("tpNF", d.tpNF) + t("idDest", d.idDest) + t("cMunFG", d.cMunFG) + t("tpImp", "1") + t("tpEmis", d.tpEmis ?? "1") + t("cDV", chave.slice(-1)) + t("tpAmb", d.ambiente) +
     t("finNFe", d.finNFe) + t("indFinal", d.indFinal) + t("indPres", d.indPres) + t("indIntermed", d.indIntermed) + t("procEmi", "0") + t("verProc", d.verProc) +
+    (d.tpEmis && d.tpEmis !== "1" ? t("dhCont", d.dhCont) + t("xJust", d.xJust) : "") +
     (d.refNFe ?? []).map((c) => g("NFref", t("refNFe", c))).join(""));
   const emit = g("emit", t("CNPJ", dig(d.emit.CNPJ)) + t("xNome", d.emit.xNome) + t("xFant", d.emit.xFant) + ender("enderEmit", d.emit.ender) + t("IE", dig(d.emit.IE)) + t("CRT", d.emit.CRT));
   const doc = dig(d.dest.doc);

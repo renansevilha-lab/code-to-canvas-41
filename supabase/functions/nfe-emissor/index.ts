@@ -106,6 +106,21 @@ const SEFAZ_SP: Record<string, Record<string, string>> = {
   "1": { status: "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx", autorizacao: "https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx", consulta: "https://nfe.fazenda.sp.gov.br/ws/nfeconsultaprotocolo4.asmx" },
 };
 
+// Contingência SVC-AN (Sefaz Virtual de Contingência do Ambiente Nacional), a que SP usa quando a SEFAZ-SP cai.
+// Só vale com a SEFAZ-SP tendo ativado a SVC; a nota sai com tpEmis 6 (vai na chave) e é consultada na SVC.
+const SVC_AN: Record<string, Record<string, string>> = {
+  "2": { status: "https://hom.svc.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx", autorizacao: "https://hom.svc.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx", consulta: "https://hom.svc.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx" },
+  "1": { status: "https://www.svc.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx", autorizacao: "https://www.svc.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx", consulta: "https://www.svc.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx" },
+};
+/** Para onde vai/é consultada a nota: pelo tpEmis da chave (posição 35). */
+function sefazDaChave(chave: string, amb: string) { return chave.charAt(34) === "6" ? SVC_AN[amb] : SEFAZ_SP[amb]; }
+/** Liga a contingência nos dados da nota quando nfe_emitente.config.contingencia.ativa = true (ambiente de testes só com .homologacao). */
+function aplicarContingencia(d: DadosNfe, cfg: any) {
+  const c = cfg?.contingencia;
+  if (!c?.ativa || (d.ambiente !== 1 && !c?.homologacao)) return;
+  d.tpEmis = "6"; d.dhCont = c.dh_cont ?? dhBrasilia(); d.xJust = String(c.x_just ?? "SEFAZ-SP indisponivel, emissao em contingencia SVC-AN").slice(0, 256);
+}
+
 /** Chamada SOAP 1.2 à SEFAZ com o certificado do emitente. */
 async function soap(apelido: string, url: string, servico: string, metodo: string, corpo: string) {
   const c = abrirCert(apelido);
@@ -141,7 +156,7 @@ function protocoloNaoConfere(prot: string, chave: string, xmlAssinado: string, a
 /** NFeConsultaProtocolo4: situação de uma nota pela chave. */
 async function consultarChave(em: Emitente, chave: string, amb: "1" | "2") {
   const corpo = `<consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe>`;
-  const r = await soapBanco(em, SEFAZ_SP[amb].consulta, "NFeConsultaProtocolo4", "nfeConsultaNF", corpo);
+  const r = await soapBanco(em, sefazDaChave(chave, amb).consulta, "NFeConsultaProtocolo4", "nfeConsultaNF", corpo);
   const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(r.texto)?.[0] ?? "";
   return { http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), prot_cStat: tag(prot, "cStat"), nProt: tag(prot, "nProt"), prot };
 }
@@ -454,6 +469,7 @@ async function emitirPedido(conta: string, id: string, apelido: string, o: { con
     numero = ult?.numero ? Number(ult.numero) + 1 : Number(eFull.config?.proximo_numero_producao ?? 1);
   }
   previa.dados.numero = numero; previa.dados.serie = serie;
+  aplicarContingencia(previa.dados, eFull.config);
   const r = await nfeAssinada(previa.dados, assinadorDe(em));
   const resumo = { emitente: apelido, pedido: ref, serie, numero, chave: r.chave, v_nf: r.totais.vNF, destino_uf: previa.dados.dest.ender.UF,
     itens: previa.dados.itens.map((i) => ({ sku: i.cProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP, cst: i.cstICMS, ncm: i.NCM })), pagamento: previa.dados.pag, avisos: previa.avisos };
@@ -472,7 +488,7 @@ async function emitirPedido(conta: string, id: string, apelido: string, o: { con
   const aamm = agora().slice(0, 7);
   await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
   let e;
-  try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
+  try { e = await soapBanco(em, sefazDaChave(r.chave, "1").autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
   catch (err) {
     await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
     return { status: 502, body: { ok: false, incerto: true, erro: "o envio não teve resposta: consulte a chave antes de qualquer reenvio", ...resumo } };
@@ -681,12 +697,13 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   // ensaio no ambiente de testes da SEFAZ: não grava nada e não usa número de produção
   if (o.teste) {
     const d = await dadosDevolucao(venda, eFull, op, { ambiente: 2, serie: em.serie, numero: o.teste.numero, recorte: o.teste.recorte });
+    aplicarContingencia(d, eFull.config);
     const r = await nfeAssinada(d, assinadorDe(em));
     const fl = folhas(lerXml(r.xml).NFe.infNFe);
     for (const k of Object.keys(fl)) if (/^(dest|entrega)\//.test(k) && !/(UF|indIEDest|cMun|xMun)$/.test(k)) fl[k] = fl[k].map((x) => "***" + x.length);
     const base = { ok: true, teste: true, ...resumoDe(d, r.chave, r.totais.vNF), folhas: fl };
     if (!o.teste.enviar) return { status: 200, body: base };
-    const e = await soapBanco(em, SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12)));
+    const e = await soapBanco(em, sefazDaChave(r.chave, "2").autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12)));
     const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
     return { status: 200, body: { ...base, folhas: undefined, http: e.http, cStat: tag(prot, "cStat") ?? tag(e.texto, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt") } };
   }
@@ -717,6 +734,7 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   };
   if (!o.confirmar) {
     const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo(), recorte: gd.recorte });
+    aplicarContingencia(d, eFull.config);
     const r = await nfeAssinada(d, assinadorDe(em));
     return { status: 200, body: { ok: true, previa: true, guard: gd.guard, parcial: !!gd.recorte, ...resumoDe(d, r.chave, r.totais.vNF) } };
   }
@@ -731,6 +749,7 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   try {
     const agora = () => new Date().toISOString();
     const d = await dadosDevolucao(venda, eFull, op, { ambiente: 1, serie, numero: await proximo(), recorte: gd.recorte });
+    aplicarContingencia(d, eFull.config);
     const r = await nfeAssinada(d, assinadorDe(em));
     const resumo = { guard: gd.guard, parcial: !!gd.recorte, ...resumoDe(d, r.chave, r.totais.vNF) };
     const linha = { emitente_id: em.id, operacao: "devolucao", canal: venda.canal, pedido_ref: venda.pedido_ref, ref_chave: venda.chave, ambiente: 1, serie, numero: d.numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
@@ -742,7 +761,7 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
     const rowId = gravou.data.id; const aamm = agora().slice(0, 7);
     await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
     let e;
-    try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
+    try { e = await soapBanco(em, sefazDaChave(r.chave, "1").autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
     catch (err) {
       await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
       return { status: 502, body: { ok: false, codigo: "incerto", erro: "o envio não teve resposta: a rotina consulta a chave antes de qualquer reenvio", ...resumo } };
@@ -1190,9 +1209,10 @@ Deno.serve(async (req) => {
     try {
       const em = await emitenteDe({ apelido: u.searchParams.get("emitente") ?? "acz" });
       const corpo = `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`;
+      const base = u.searchParams.get("svc") === "1" ? SVC_AN[amb] : SEFAZ_SP[amb];
       const r = u.searchParams.get("via") === "direto"
-        ? await soap(em.apelido, SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF", corpo)
-        : await soapBanco(em, SEFAZ_SP[amb].status, "NFeStatusServico4", "nfeStatusServicoNF", corpo);
+        ? await soap(em.apelido, base.status, "NFeStatusServico4", "nfeStatusServicoNF", corpo)
+        : await soapBanco(em, base.status, "NFeStatusServico4", "nfeStatusServicoNF", corpo);
       return json({ ok: r.http === 200, ambiente: amb, http: r.http, cStat: tag(r.texto, "cStat"), xMotivo: tag(r.texto, "xMotivo"), dhRecbto: tag(r.texto, "dhRecbto"), tMed: tag(r.texto, "tMed"), cru: r.http === 200 ? undefined : r.texto.slice(0, 600) });
     } catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }); }
   }
