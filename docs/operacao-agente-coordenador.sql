@@ -37,3 +37,23 @@ end $do$;
 
 -- 5) Todo dia às 08h32 de Brasília, antes do coordenador (08h45) ----------------------------------------------------------
 select cron.schedule('operacao-gerar', '32 11 * * *', $$select public.operacao_gerar()$$);
+
+-- 6) Um caso por produto: a decisão de COMPRA de um produto avisa quando ainda há anúncio aberto vendendo ele sem saldo
+--    (o dado vem do relatório da Operação do dia). Troca de um trecho da função no ar; roda uma vez.
+do $do$
+declare v_def text; v_novo text; v_n int;
+begin
+  v_def := pg_get_functiondef('public.coordenador_candidatas(date)'::regprocedure);
+  if position('vendendo este produto sem saldo' in v_def) > 0 then raise notice 'já aplicado'; return; end if;
+  if position('ope jsonb' in v_def) = 0 then raise exception 'rode antes as trocas do item 4'; end if;
+  v_n := (length(v_def) - length(replace(v_def, $t$comprar o mínimo.' end;$t$, ''))) / length($t$comprar o mínimo.' end;$t$);
+  if v_n <> 1 then raise exception 'troca 5: trecho aparece % vez(es)', v_n; end if;
+  v_novo := replace(v_def, $t$comprar o mínimo.' end;$t$, $t$comprar o mínimo.' end;
+    d_nota := nullif(concat_ws(' ',
+      (select format('Ainda há %s anúncio%s aberto%s na Shopee vendendo este produto sem saldo (%s pedidos em 3 dias): fechar o estoque dele%s até chegar.',
+                e ->> 'n_anuncios', case when (e ->> 'n_anuncios')::int = 1 then '' else 's' end, case when (e ->> 'n_anuncios')::int = 1 then '' else 's' end,
+                e ->> 'ped3', case when (e ->> 'n_anuncios')::int = 1 then '' else 's' end)
+         from jsonb_array_elements(coalesce(ope -> 'estoque_sem_saldo', '[]'::jsonb)) e where e ->> 'sku' = r.sku limit 1),
+      d_nota), '');$t$);
+  execute v_novo;
+end $do$;

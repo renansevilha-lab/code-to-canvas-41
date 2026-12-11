@@ -88,7 +88,7 @@ interface Painel {
 }
 type TipoForm = "aprovar" | "recusar" | "concluir" | "estrategia" | "editar_est" | "encerrar_est";
 
-const NOME_AGENTE: Record<string, string> = { tendencias: "Tendências", coordenador: "Coordenação", rh: "Equipe" };
+const NOME_AGENTE: Record<string, string> = { tendencias: "Tendências", coordenador: "Coordenação", rh: "Equipe", operacao: "Operação" };
 const deQuem = (a: string) => NOME_AGENTE[a] ?? nomeDoAgente(a);
 const corDoTom = (t: string) => (t === "red" ? "var(--rl-red)" : t === "amber" ? "var(--rl-amber)" : "var(--rl-text-3)");
 const BTN = "text-[13px] font-medium px-3 py-[6px] rounded-[7px] border cursor-pointer disabled:opacity-50 disabled:cursor-default";
@@ -204,6 +204,10 @@ export function DecisoesCoordenador({ mobile }: { mobile: boolean }) {
     if (r.tipo === "compra") return <a href="/compras" className={BTN_SEC}>Abrir Compras{r.ordem ? ` (${r.ordem})` : ""}</a>;
     if (r.tipo === "contas") return <a href={`/contas-pagar${r.filtro ? `?filtro=${r.filtro}` : ""}`} className={BTN_SEC}>Abrir Contas a pagar</a>;
     if (r.tipo === "caixa") return <a href="/fluxo-caixa" className={BTN_SEC}>Abrir Fluxo de caixa</a>;
+    // agente de Operação (vigia): só leva à tela onde a pessoa resolve; o agente não altera nada
+    if (r.tipo === "anuncio_estoque") return <a href={`/ia/anuncios?ver=estoque${r.sku ? `&q=${encodeURIComponent(r.sku)}` : ""}`} className={BTN_SEC}>Abrir o estoque dos anúncios</a>;
+    if (r.tipo === "estoque") return <a href={`/estoque${r.sku ? `?q=${encodeURIComponent(r.sku)}` : ""}`} className={BTN_SEC}>Abrir Estoque</a>;
+    if (r.tipo === "peso") return <a href="/separacao" className={BTN_SEC}>Abrir a Separação (Excesso de peso)</a>;
     return null;
   };
 
