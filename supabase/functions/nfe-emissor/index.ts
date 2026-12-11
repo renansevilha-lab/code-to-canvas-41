@@ -109,8 +109,8 @@ const SEFAZ_SP: Record<string, Record<string, string>> = {
 // Contingência SVC-AN (Sefaz Virtual de Contingência do Ambiente Nacional), a que SP usa quando a SEFAZ-SP cai.
 // Só vale com a SEFAZ-SP tendo ativado a SVC; a nota sai com tpEmis 6 (vai na chave) e é consultada na SVC.
 const SVC_AN: Record<string, Record<string, string>> = {
-  "2": { status: "https://hom.svc.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx", autorizacao: "https://hom.svc.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx", consulta: "https://hom.svc.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx" },
-  "1": { status: "https://www.svc.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx", autorizacao: "https://www.svc.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx", consulta: "https://www.svc.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx" },
+  "2": { status: "https://hom.sefazvirtual.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx", autorizacao: "https://hom.sefazvirtual.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx", consulta: "https://hom.sefazvirtual.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx" },
+  "1": { status: "https://www.sefazvirtual.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx", autorizacao: "https://www.sefazvirtual.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx", consulta: "https://www.sefazvirtual.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx" },
 };
 /** Para onde vai/é consultada a nota: pelo tpEmis da chave (posição 35). */
 function sefazDaChave(chave: string, amb: string) { return chave.charAt(34) === "6" ? SVC_AN[amb] : SEFAZ_SP[amb]; }
