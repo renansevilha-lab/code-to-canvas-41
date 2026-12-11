@@ -409,6 +409,19 @@ peso dos 1.451 pedidos Flex iguais; causa não provada, talvez dados que mudaram
 crédito Flex "estimado". **Medir view pesada SEMPRE como authenticated** — como administrador o RLS some e o tempo engana.
 SQL e rollback em `docs/flex-frete-pedido-rapido.sql`.
 
+**Conciliação da fatura da SOS — agente (11/dez/2026, pedido do dono).** `flex_conciliacao_envios(fatura)` (uma linha por envio cobrado:
+pedido, peso real por `pedido_peso_envio`, tamanho que o peso pede pela `flex_frete_regra`, crédito do ML, devolução) e
+`flex_conciliacao_resumo(fatura)` (jsonb). Categorias: **avulso** (canal `avulso`: confirmar se foi envio nosso) · **cancelado antes do
+envio** (motivo ≠ `mediations` e a SOS cobrou: contestar o valor) · **cancelado sem devolução** (SOS diz ENTREGUE, sem entrada em
+`devolucoes_recebidas` nem devolução do ML `delivered`: custo do produto = prejuízo) · **tamanho cobrado acima do peso** (contestar a
+diferença) · **pedido não ligado** (envios do ML de set/2026 antes do extrato do Mercado Pago: fora da contestação). A SOS cobra o mesmo
+peso ora P ora G1 (2 × 4 kg = 8,02 kg: 115 P × 35 G1). Agente: `flex_conciliacao_agente()` (cron `flex-conciliacao-agente` `27 11 * * *`)
+grava um relatório por fatura em `relatorios_agentes` (agente `conciliacao_flex`, `data_referencia` = data da fatura, categoria Financeiro,
+`resumo.decisoes`) quando a fatura muda e avisa no Discord (#atualizações) só se ela foi importada nos últimos 7 dias. Planilha:
+`scripts/conciliacao-flex-xlsx.mjs` (abas Resumo, Contestar com a SOS, Cancelados cobrados, Cancelados sem devolução, Avulsos, Tamanho
+acima do peso), gerada pela tarefa local `agente-conciliacao-flex` (dias úteis 09h40) em `relatorios-pdf/conciliacao-flex/`. Até a fatura
+de 01/12: R$ 1.164,94 a contestar nas 6 faturas e R$ 262,92 de produto cancelado que não voltou. SQL + desfazer em `docs/flex-conciliacao.sql`.
+
 ### Amazon: pedido sem repasse estimado = margem pendente (17/nov/2026)
 Pedido Amazon já enviado entra na `view_margem_pedido_v2` antes de o `amazon-sync-financas` estimar a taxa
 (`recebido_estimado` 0) e contava como prejuízo (0 − CMV − imposto): em 17/nov, 3 pedidos da SVL derrubaram a MC do
