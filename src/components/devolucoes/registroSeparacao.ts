@@ -52,6 +52,32 @@ export function alegaPedidoIncompleto(marketplace: string, motivo: string | null
   return /missing_item|missing_accessories/.test(m);
 }
 
+// Quebra, vazamento, defeito ou pacote violado (11/dez/2026, pedido do dono): a resposta-base diz que o
+// produto saiu bem embalado e foi danificado (ou violado) no transporte, com as fotos do próprio comprador.
+export type DanoTransporte = "danificado" | "violado";
+export function alegaDanoTransporte(marketplace: string, motivo: string | null | undefined): DanoTransporte | null {
+  const m = (motivo ?? "").toLowerCase();
+  if (marketplace === "shopee") {
+    if (m === "suspicious_parcel" || m === "outer_damaged_package") return "violado";
+    if (["spilled_contents", "damaged_others", "functional_dmg", "physical_dmg", "damaged"].includes(m)) return "danificado";
+    return null;
+  }
+  return /damag|broken|defect|leak|spill/.test(m) ? "danificado" : null;
+}
+export function textoDanoTransporte(tipo: DanoTransporte, extra: { order_sn?: string | null; nf?: string | null; rastreio?: string | null }): string {
+  const ped = extra.order_sn ? `O pedido ${extra.order_sn}` : "O pedido";
+  const partes = [
+    `${ped} foi devidamente embalado e saiu íntegro do nosso centro de distribuição.`,
+    tipo === "violado"
+      ? "Como mostram as imagens enviadas pelo próprio comprador, o pacote foi violado durante o transporte pela transportadora."
+      : "Como mostram as imagens enviadas pelo próprio comprador, o produto foi danificado durante o transporte pela transportadora.",
+    extra.nf ? `Nota fiscal ${extra.nf}.` : "",
+    extra.rastreio ? `Rastreio ${extra.rastreio}.` : "",
+    "Solicitamos a análise junto à transportadora responsável pela entrega.",
+  ];
+  return partes.filter(Boolean).join(" ");
+}
+
 export async function lerRegistroSeparacao(orderSn: string, packId?: string | null): Promise<RegistroSep | null> {
   const chaves = [orderSn, ...(packId && packId !== orderSn ? [packId] : [])];
   const { data: seps, error } = await sb.from("separacao_tiny")

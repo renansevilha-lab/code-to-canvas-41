@@ -20,7 +20,7 @@ import { InfoDevolucaoCampos } from "@/components/InfoDevolucaoShopee";
 import type { InfoDevolucao } from "@/lib/shopeeDevolucao";
 import { AcoesMl } from "./AcoesMl";
 import { GaleriaAnexos } from "./Anexos";
-import { alegaPedidoIncompleto, fotosDoCliente, imagemRegistro, lerRegistroSeparacao, textoRegistro, type RegistroSep } from "./registroSeparacao";
+import { alegaDanoTransporte, alegaPedidoIncompleto, fotosDoCliente, textoDanoTransporte, imagemRegistro, lerRegistroSeparacao, textoRegistro, type RegistroSep } from "./registroSeparacao";
 import {
   acaoEsperada, arquivoParaBase64, brl, chamarShopee, contarUsoModelo, dia, diaHora, lerCaso, lerSugestoes, linkMarketplace, lojaDe,
   marcarCausaNaEntrada, modoEnvioPt, motivoPt, prazoTexto, registrarResposta, salvarModelo, GRUPO_CAUSA_PT, SOLUCAO_PT,
@@ -147,6 +147,24 @@ export function PainelCaso({ caso, causas, onFechar, onMudou, embutido }: { caso
       if (vivo() && fotos.length) setDispFotos((atual) => (atual.length ? atual : fotos.slice(0, 9)));
     })();
   }, [incompleto, det, regQ.isSuccess, regQ.isError, registro, caso, podeResponderShopee]);
+  // quebra / vazou / defeito / violado: texto-base do transporte + fotos do comprador, disputa já aberta
+  // no motivo 55 (embalagem do pacote, aceita as fotos do comprador); sem ele, o 1º que a Shopee der.
+  const dano = incompleto ? null : alegaDanoTransporte(caso.marketplace, caso.motivo_nome ?? caso.motivo);
+  useEffect(() => {
+    if (!dano || !det || preparadoPara.current === caso.case_id) return;
+    preparadoPara.current = caso.case_id;
+    const nf = det.tiny?.numero_nota_fiscal ? `${det.tiny.numero_nota_fiscal}${det.tiny.serie_nfe ? "/" + det.tiny.serie_nfe : ""}` : null;
+    const rastreio = det.tiny?.codigo_rastreamento ?? null;
+    const id = caso.case_id;
+    setTexto((t) => (t.trim() ? t : textoDanoTransporte(dano, { order_sn: caso.order_sn, nf, rastreio })));
+    if (caso.marketplace === "shopee" && podeResponderShopee) { setDisputando(true); setDispMotivo((m) => m || "55"); }
+    const urls = (det.shopee?.images as string[] | null | undefined) ?? [];
+    if (!urls.length) return;
+    void (async () => {
+      const fotos = await fotosDoCliente(urls);
+      if (preparadoPara.current === id && fotos.length) setDispFotos((atual) => (atual.length ? atual : fotos.slice(0, 9)));
+    })();
+  }, [dano, det, caso, podeResponderShopee]);
   const causaObj = causas.find((c) => c.codigo === causa);
   const causasPorGrupo = useMemo(() => {
     const m = new Map<string, Causa[]>();
