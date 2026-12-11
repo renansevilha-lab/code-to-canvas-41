@@ -370,7 +370,7 @@ function dadosDeXml(inf: any, serie: number, numero: number): DadosNfe {
     const ip = im.IPI, it = ip ? grupo(ip) : null, ib = im.IBSCBS, gi = ib?.gIBSCBS;
     return {
       cProd: p.cProd, cEAN: p.cEAN, cEANTrib: p.cEANTrib, vTotTrib: im.vTotTrib ? N(im.vTotTrib) : undefined, xProd: p.xProd, NCM: p.NCM, CEST: p.CEST, CFOP: p.CFOP, uCom: p.uCom, qCom: N(p.qCom), vUnCom: N(p.vUnCom), vProd: N(p.vProd),
-      vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST ?? ic.CSOSN, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS),
+      vFrete: N(p.vFrete), vDesc: N(p.vDesc), vOutro: N(p.vOutro), orig: ic.orig, cstICMS: ic.CST ?? ic.CSOSN, vBC: N(ic.vBC), pICMS: N(ic.pICMS), vICMS: N(ic.vICMS), pRedBC: ic.pRedBC !== undefined ? N(ic.pRedBC) : undefined,
       difal: uf ? { vBC: N(uf.vBCUFDest), pFCP: N(uf.pFCPUFDest), pInterna: N(uf.pICMSUFDest), pInter: N(uf.pICMSInter), vFCP: N(uf.vFCPUFDest), vDifal: N(uf.vICMSUFDest) } : null,
       cstPIS: pi.CST, pPIS: N(pi.pPIS), vPIS: N(pi.vPIS), cstCOFINS: co.CST, pCOFINS: N(co.pCOFINS), vCOFINS: N(co.vCOFINS), vBCPisCofins: N(pi.vBC), infAdProd: dt.infAdProd, xPed: p.xPed, cBenef: p.cBenef,
       ref: dt.DFeReferenciado?.chaveAcesso ? { chave: dt.DFeReferenciado.chaveAcesso, nItem: dt.DFeReferenciado.nItem ? Number(dt.DFeReferenciado.nItem) : undefined } : null,
@@ -754,6 +754,160 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
       if (nc) {
         await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: `resposta não aceita: ${nc}`, atualizado_em: agora() }).eq("id", rowId);
         return { status: 502, body: { ok: false, codigo: "incerto", erro: `a resposta de autorização não foi aceita (${nc}): a rotina consulta a chave`, ...resumo } };
+      }
+      const path = await guardarProc(r.xml, prot, aamm, r.chave);
+      await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
+      return { status: 200, body: { ok: true, codigo: "autorizada", cStat, xMotivo, protocolo: nProt, ...resumo } };
+    }
+    await db.from("nfe_emissao").update({ estado: cStat ? "rejeitada" : "incerto", c_stat: cStat, x_motivo: xMotivo ?? e.texto.slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+    return { status: 200, body: { ok: false, codigo: cStat ? "rejeitada" : "incerto", cStat, xMotivo, ...resumo } };
+  } finally {
+    await db.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe").eq("valor", token);
+  }
+}
+// ---------- DEVOLUÇÃO DE COMPRA (nota de SAÍDA ao fornecedor) — 11/dez/2026, pedido do dono (balança da Registron) ----------
+// Espelha a nota de compra guardada no espelho fiscal (fiscal_nfe + XML no bucket): mesmos itens, valores e ICMS (inclusive
+// base reduzida, CST 20), destinatário = quem vendeu, referência à compra no ide (refNFe). Só regime normal (Lucro Real, ACZ):
+// a SVL (Simples) não passa por aqui. Regra da operação: nfe_regra_operacao "devolucao_compra" do emitente, ou o padrão abaixo.
+// Uma devolução por nota de compra (pedido_ref = "compra-" + chave). Emissão real: só com a chave de serviço e confirmar.
+const OP_DEV_COMPRA = { natureza: "Devolucao de compra para comercializacao", cfop_interno: "5202", cfop_interestadual: "6202", cst_pis: "49", cst_cofins: "49" };
+// ensaio só desta operação (ambiente de testes, nada gravado): chave própria, curta
+const DEVCOMPRA_TESTE_HASH = "ff160a5548e4a9f300c2227c378ca884e1ce8f926b3fe3a713356edfa25d6878";
+const DEVCOMPRA_TESTE_ATE = Date.parse("2026-12-14T03:00:00Z");
+async function devCompraTesteOk(req: Request) {
+  if (Date.now() > DEVCOMPRA_TESTE_ATE) return false;
+  const k = req.headers.get("x-ensaio") ?? "";
+  const h = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return h === DEVCOMPRA_TESTE_HASH;
+}
+async function dadosDevolucaoCompra(compra: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number; motivo?: string }): Promise<DadosNfe> {
+  let xml: string;
+  if (String(compra.xml_path).endsWith(".gz")) xml = await xmlDoBucket(compra.xml_path);
+  else {
+    const { data: arq, error } = await admin().storage.from("fiscal-xml").download(compra.xml_path);
+    if (error || !arq) throw new Error("não li o XML da nota de compra: " + (error?.message ?? ""));
+    xml = await arq.text();
+  }
+  const x = lerXml(xml); const inf = (x.nfeProc?.NFe ?? x.NFe).infNFe;
+  if (Number(inf.ide.tpNF) !== 1 || Number(inf.ide.finNFe) !== 1) throw new Error("a nota de origem não é uma venda normal do fornecedor (tpNF 1, finNFe 1)");
+  const v = dadosDeXml(inf, o.serie, o.numero);
+  if (String(v.dest.doc ?? "").replace(/\D/g, "") !== String(eFull.cnpj)) throw new Error("a nota de compra não é destinada a esta empresa");
+  const cfg = eFull.config ?? {}; const ee = eFull.endereco ?? {};
+  const mesmaUF = v.emit.ender.UF === eFull.uf;
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const itens: ItemNfe[] = v.itens.map((i, k) => {
+    if (!["00", "20", "40", "41", "50"].includes(i.cstICMS)) throw new Error(`REVISAR_ITENS: o item ${k + 1} da compra tem ICMS ${i.cstICMS}: a devolução de compra ainda não monta esse caso`);
+    if ((i.ipi?.vIPI ?? 0) > 0) throw new Error(`REVISAR_ITENS: o item ${k + 1} da compra tem IPI destacado: a devolução de compra ainda não monta o IPI devolvido`);
+    const base = r2(i.vProd - (i.vDesc ?? 0) + (i.vFrete ?? 0) + (i.vOutro ?? 0));
+    const ib = cfg.ibs;
+    return {
+      cProd: i.cProd, cEAN: i.cEAN, cEANTrib: i.cEANTrib, xProd: i.xProd, NCM: i.NCM, CEST: i.CEST, cBenef: i.cBenef, CFOP: mesmaUF ? op.cfop_interno : op.cfop_interestadual,
+      uCom: i.uCom, qCom: i.qCom, vUnCom: i.vUnCom, vProd: i.vProd, vFrete: i.vFrete, vDesc: i.vDesc, vOutro: i.vOutro, orig: i.orig,
+      // ICMS igual ao da compra (estorna o crédito tomado na entrada)
+      cstICMS: i.cstICMS, vBC: i.vBC, pICMS: i.pICMS, vICMS: i.vICMS, pRedBC: i.pRedBC,
+      cstPIS: op.cst_pis, pPIS: 0, vPIS: 0, cstCOFINS: op.cst_cofins, pCOFINS: 0, vCOFINS: 0, vBCPisCofins: 0,
+      ipi: cfg.ipi ? { cEnq: String(cfg.ipi.cenq ?? "999"), CST: "99", vBC: 0, pIPI: 0, vIPI: 0 } : null, // outras saídas, sem IPI
+      difal: null,
+      ibscbs: i.ibscbs ?? (ib ? { CST: String(ib.cst), cClassTrib: String(ib.cclasstrib), vBC: base, pIBSUF: Number(ib.p_ibs_uf ?? 0), vIBSUF: r2(base * Number(ib.p_ibs_uf ?? 0) / 100),
+        pIBSMun: Number(ib.p_ibs_mun ?? 0), vIBSMun: r2(base * Number(ib.p_ibs_mun ?? 0) / 100), vIBS: r2(base * (Number(ib.p_ibs_uf ?? 0) + Number(ib.p_ibs_mun ?? 0)) / 100),
+        pCBS: Number(ib.p_cbs ?? 0), vCBS: r2(base * Number(ib.p_cbs ?? 0) / 100) } : null),
+      ref: null,
+    };
+  });
+  const dataCompra = String(inf.ide.dhEmi ?? "").slice(0, 10).split("-").reverse().join("/");
+  const agora = dhBrasilia();
+  return {
+    ambiente: o.ambiente, cUF: "35", cNF: String(Math.floor(Math.random() * 99999999)).padStart(8, "0"), natOp: op.natureza, serie: o.serie, numero: o.numero, dhEmi: agora, dhSaiEnt: agora,
+    tpNF: 1, idDest: mesmaUF ? 1 : 2, cMunFG: ee.cMun, finNFe: 4, indFinal: 0, indPres: "0", indIntermed: null, verProc: "OttzGestao 1.0",
+    refNFe: [compra.chave], autXML: (cfg.aut_xml ?? []) as string[], xPed: null,
+    emit: { CNPJ: eFull.cnpj, xNome: eFull.razao_social, xFant: eFull.fantasia ?? undefined, IE: eFull.ie, CRT: String(eFull.crt), ender: ee },
+    dest: { doc: v.emit.CNPJ, xNome: v.emit.xNome, indIEDest: v.emit.IE ? "1" : "9", IE: v.emit.IE, ender: v.emit.ender },
+    itens, modFrete: "1", transporta: null, // o fornecedor coleta
+    vol: v.vol ? { qVol: v.vol.qVol || 1, esp: v.vol.esp, pesoL: v.vol.pesoL, pesoB: v.vol.pesoB } : null,
+    pag: [{ tPag: "90", vPag: 0 }], intermed: null, entrega: null,
+    infCpl: `Devolucao total da NF-e ${compra.numero} serie ${compra.serie} de ${dataCompra}${o.motivo ? ". " + semAcento(o.motivo) : ""}`.slice(0, 5000), respTec: null,
+  };
+}
+async function emitirDevolucaoCompra(o: { chave: string; motivo?: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; xml: boolean } | null }): Promise<RespDev> {
+  const db = admin();
+  const { data: f } = await db.from("fiscal_nfe").select("chave, numero, serie, emit_doc, emit_nome, dest_doc, xml_path, cancelada, v_nf").eq("chave", o.chave).maybeSingle();
+  if (!f) return { status: 404, body: { ok: false, codigo: "sem_nota", erro: "a nota de compra não está no espelho fiscal" } };
+  if (!f.xml_path) return { status: 404, body: { ok: false, codigo: "sem_xml", erro: "a nota de compra está no espelho, mas o XML ainda não foi importado" } };
+  if (f.cancelada) return { status: 409, body: { ok: false, codigo: "compra_cancelada", erro: "a nota de compra foi cancelada: não há o que devolver" } };
+  const { data: eFull } = await db.from("nfe_emitente").select("*").eq("cnpj", String(f.dest_doc ?? "").replace(/\D/g, "")).maybeSingle();
+  if (!eFull) return { status: 404, body: { ok: false, codigo: "erro", erro: "a nota de compra não é destinada a uma empresa emitente cadastrada" } };
+  if (Number(eFull.crt) === 1) return { status: 400, body: { ok: false, codigo: "erro", erro: "a devolução de compra pelo sistema é só para o regime normal por enquanto" } };
+  const em = await emitenteDe({ apelido: eFull.apelido });
+  const { data: opRow } = await db.from("nfe_regra_operacao").select("*").eq("emitente_id", em.id).eq("operacao", "devolucao_compra").maybeSingle();
+  const op = opRow ?? OP_DEV_COMPRA;
+  const pedidoRef = `compra-${f.chave}`;
+  const resumoDe = (d: DadosNfe, chave: string, vNF: number) => ({ emitente: eFull.apelido, compra: { numero: f.numero, serie: f.serie, chave: f.chave, fornecedor: f.emit_nome },
+    serie: d.serie, numero: d.numero, chave, v_nf: vNF, natureza: d.natOp, destino: { nome: d.dest.xNome, doc: d.dest.doc, ie: d.dest.IE, uf: d.dest.ender.UF },
+    itens: d.itens.map((i) => ({ sku: i.cProd, nome: i.xProd, ncm: i.NCM, qtd: i.qCom, valor: i.vProd, desconto: i.vDesc ?? 0, cfop: i.CFOP, cst_icms: i.cstICMS, red_bc: i.pRedBC ?? null, base_icms: i.vBC, p_icms: i.pICMS, v_icms: i.vICMS, cst_pis: i.cstPIS, cst_cofins: i.cstCOFINS })),
+    frete: d.modFrete, volume: d.vol, inf_cpl: d.infCpl });
+
+  // ensaio no ambiente de testes da SEFAZ: não grava nada e não usa número de produção
+  if (o.teste) {
+    const d = await dadosDevolucaoCompra(f, eFull, op, { ambiente: 2, serie: em.serie, numero: o.teste.numero, motivo: o.motivo });
+    const r = await nfeAssinada(d, assinadorDe(em));
+    const base = { ok: true, teste: true, ...resumoDe(d, r.chave, r.totais.vNF), totais: r.totais, folhas: folhas(lerXml(r.xml).NFe.infNFe), xml: o.teste.xml ? r.xml : undefined };
+    if (!o.teste.enviar) return { status: 200, body: base };
+    const e = await soapBanco(em, SEFAZ_SP["2"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12)));
+    const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+    return { status: 200, body: { ...base, folhas: undefined, http: e.http, cStat: tag(prot, "cStat") ?? tag(e.texto, "cStat"), xMotivo: tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"), nProt: tag(prot, "nProt"), resposta: prot ? undefined : e.texto.slice(0, 600) } };
+  }
+
+  // produção
+  const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "devolucao_compra").eq("pedido_ref", pedidoRef).maybeSingle();
+  if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
+    return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `esta nota de compra já tem devolução pelo sistema (${ja.estado})`, nota: { numero: ja.numero, serie: ja.serie, chave: ja.chave, estado: ja.estado } } };
+  const { data: noEsp } = await db.from("fiscal_nfe").select("numero, serie").eq("emit_doc", eFull.cnpj).eq("fin_nfe", 4).contains("ref_nfe", [f.chave]).or("cancelada.is.null,cancelada.eq.false").limit(1);
+  if ((noEsp ?? []).length) return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `já existe devolução desta compra (nº ${(noEsp as any[])[0].numero}/${(noEsp as any[])[0].serie}, espelho fiscal)` } };
+  const cfg = eFull.config ?? {};
+  const serie = Number(cfg.serie_devolucao_compra ?? cfg.serie_producao ?? em.serie);
+  const proximo = async () => {
+    if (ja?.numero && Number(ja.serie) === serie) return Number(ja.numero); // rejeitada: o número não foi usado
+    const { data: ult } = await db.from("nfe_emissao").select("numero").eq("emitente_id", em.id).eq("ambiente", 1).eq("serie", serie).order("numero", { ascending: false }).limit(1).maybeSingle();
+    return ult?.numero ? Number(ult.numero) + 1 : Number(cfg.proximo_numero_producao ?? 1);
+  };
+  if (!o.confirmar) {
+    const d = await dadosDevolucaoCompra(f, eFull, op, { ambiente: 1, serie, numero: await proximo(), motivo: o.motivo });
+    const r = await nfeAssinada(d, assinadorDe(em));
+    return { status: 200, body: { ok: true, previa: true, ...resumoDe(d, r.chave, r.totais.vNF), totais: r.totais } };
+  }
+  const token = crypto.randomUUID(); let travou = false;
+  for (let t = 0; t < 4 && !travou; t++) {
+    const { data: trava } = await db.from("atendimento_config").update({ valor: token, atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe")
+      .or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180_000).toISOString()}`).select("chave");
+    travou = !!trava?.length; if (!travou) await new Promise((ok) => setTimeout(ok, 4000));
+  }
+  if (!travou) return { status: 423, body: { ok: false, codigo: "ocupado", erro: "outra emissão em andamento: tente de novo em instantes" } };
+  try {
+    const agora = () => new Date().toISOString();
+    const d = await dadosDevolucaoCompra(f, eFull, op, { ambiente: 1, serie, numero: await proximo(), motivo: o.motivo });
+    const r = await nfeAssinada(d, assinadorDe(em));
+    const resumo = resumoDe(d, r.chave, r.totais.vNF);
+    const linha = { emitente_id: em.id, operacao: "devolucao_compra", canal: "compra", pedido_ref: pedidoRef, ref_chave: f.chave, ambiente: 1, serie, numero: d.numero, chave: r.chave, estado: "enviando", v_nf: r.totais.vNF,
+      dados: { motivo: o.motivo ?? null, compra: { numero: f.numero, serie: f.serie, chave: f.chave }, cliente: d.dest.xNome, doc_tipo: "cnpj", uf: d.dest.ender.UF, cidade: d.dest.ender.xMun, natureza: d.natOp,
+        itens: d.itens.map((i) => ({ sku: i.cProd, nome: i.xProd, qtd: i.qCom, valor: i.vProd, cfop: i.CFOP })) },
+      tentativas: (ja?.tentativas ?? 0) + 1, criado_por: o.criadoPor, atualizado_em: agora() };
+    const gravou = ja ? await db.from("nfe_emissao").update(linha).eq("id", ja.id).select("id").single() : await db.from("nfe_emissao").insert(linha).select("id").single();
+    if (gravou.error) return { status: 500, body: { ok: false, codigo: "erro", erro: "não gravei o registro antes do envio, nada foi enviado: " + gravou.error.message } };
+    const rowId = gravou.data.id; const aamm = agora().slice(0, 7);
+    await db.storage.from("fiscal-xml").upload(`emitidas/${aamm}/${r.chave}-assinada.xml`, new Blob([r.xml], { type: "application/xml" }), { upsert: true });
+    let e;
+    try { e = await soapBanco(em, SEFAZ_SP["1"].autorizacao, "NFeAutorizacao4", "nfeAutorizacaoLote", lote(r.xml, String(Date.now()).slice(-12))); }
+    catch (err) {
+      await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: String((err as Error).message ?? err).slice(0, 300), atualizado_em: agora() }).eq("id", rowId);
+      return { status: 502, body: { ok: false, codigo: "incerto", erro: "o envio não teve resposta: consulte a chave antes de qualquer reenvio", ...resumo } };
+    }
+    const prot = /<protNFe[\s\S]*<\/protNFe>/.exec(e.texto)?.[0] ?? "";
+    const cStat = tag(prot, "cStat") ?? tag(e.texto, "cStat"); const xMotivo = tag(prot, "xMotivo") ?? tag(e.texto, "xMotivo"); const nProt = tag(prot, "nProt");
+    if (cStat === "100" || cStat === "150") {
+      const nc = protocoloNaoConfere(prot, r.chave, r.xml, "1");
+      if (nc) {
+        await db.from("nfe_emissao").update({ estado: "incerto", x_motivo: `resposta não aceita: ${nc}`, atualizado_em: agora() }).eq("id", rowId);
+        return { status: 502, body: { ok: false, codigo: "incerto", erro: `a resposta de autorização não foi aceita (${nc}): consulte a chave`, ...resumo } };
       }
       const path = await guardarProc(r.xml, prot, aamm, r.chave);
       await db.from("nfe_emissao").update({ estado: "autorizada", c_stat: cStat, x_motivo: xMotivo, protocolo: nProt, xml_path: path, autorizada_em: agora(), atualizado_em: agora() }).eq("id", rowId);
@@ -1303,6 +1457,28 @@ Deno.serve(async (req) => {
       if (teste && !teste.numero) return json({ erro: "no ensaio, informe o numero" }, 400);
       const confirmar = (b.confirmar === true || u.searchParams.get("confirmar") === "1") && servico; // emissão real: só a rotina
       const r = await emitirDevolucao({ pedido: pedido || undefined, chaveVenda: chaveVenda.length === 44 ? chaveVenda : undefined, motivo, confirmar, criadoPor: String(b.por ?? (servico ? "automatico" : "ensaio")), teste });
+      return json(r.body, r.status);
+    } catch (e) {
+      const m = String((e as Error).message ?? e);
+      if (m.startsWith("REVISAR_ITENS:")) return json({ ok: false, codigo: "revisar_itens", erro: m.slice(15).trim().slice(0, 400) }, 409);
+      return json({ ok: false, codigo: "erro", erro: m.slice(0, 500) }, 500);
+    }
+  }
+  if (modulo === "devolucao-compra") {
+    // Nota de DEVOLUÇÃO DE COMPRA (saída ao fornecedor) espelhando uma nota de compra do espelho fiscal. POST JSON {chave, motivo, confirmar, por}.
+    // Emissão real: só a chave de serviço com confirmar. Ensaio (chave de ensaio desta operação): &teste=1&numero=N[&enviar=1][&xml=1] = ambiente de testes, nada gravado.
+    const servico = (req.headers.get("Authorization") ?? "") === `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`;
+    const ensaio = await devCompraTesteOk(req);
+    if (!servico && !ensaio) return json({ erro: "sem permissão" }, 401);
+    try {
+      const b: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+      const chave = String(b.chave ?? u.searchParams.get("chave") ?? "").replace(/\D/g, "");
+      if (chave.length !== 44) return json({ erro: "informe a chave da nota de compra (44 dígitos)" }, 400);
+      const motivo = String(b.motivo ?? u.searchParams.get("motivo") ?? "").trim() || undefined;
+      const teste = u.searchParams.get("teste") === "1" || !servico ? { numero: Number(u.searchParams.get("numero") ?? 0), enviar: u.searchParams.get("enviar") === "1", xml: u.searchParams.get("xml") === "1" } : null;
+      if (teste && !teste.numero) return json({ erro: "no ensaio, informe o numero" }, 400);
+      const confirmar = (b.confirmar === true || u.searchParams.get("confirmar") === "1") && servico && !teste;
+      const r = await emitirDevolucaoCompra({ chave, motivo, confirmar, criadoPor: String(b.por ?? (servico ? "servico" : "ensaio")), teste });
       return json(r.body, r.status);
     } catch (e) {
       const m = String((e as Error).message ?? e);

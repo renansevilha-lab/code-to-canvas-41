@@ -38,7 +38,7 @@ export function dhBrasilia(d = new Date()) {
 export type ItemNfe = {
   cProd: string; cEAN?: string; cEANTrib?: string; vTotTrib?: number; xProd: string; NCM: string; CEST?: string; CFOP: string; uCom: string; qCom: number; vUnCom: number; vProd: number;
   vFrete?: number; vDesc?: number; vOutro?: number; orig: string;
-  cstICMS: string; vBC?: number; pICMS?: number; vICMS?: number;
+  cstICMS: string; vBC?: number; pICMS?: number; vICMS?: number; pRedBC?: number; // pRedBC: só no CST 20 (base reduzida)
   // diferencial de alíquota (consumidor final não contribuinte em outro estado)
   difal?: { vBC: number; pFCP: number; pInterna: number; pInter: number; vFCP: number; vDifal: number } | null;
   cstPIS: string; pPIS: number; vPIS: number; cstCOFINS: string; pCOFINS: number; vCOFINS: number; vBCPisCofins: number;
@@ -69,6 +69,8 @@ const ender = (nome: string, e: DadosNfe["emit"]["ender"]) => g(nome,
 
 function icms(i: ItemNfe) {
   if (i.cstICMS === "00") return g("ICMS", g("ICMS00", t("orig", i.orig) + t("CST", "00") + t("modBC", "3") + t("vBC", n2(i.vBC)) + t("pICMS", n4(i.pICMS)) + t("vICMS", n2(i.vICMS))));
+  // CST 20: tributada com redução da base (ex.: máquinas no RICMS-SP, carga de 8,8%) — usado na devolução de compra, espelhando a nota do fornecedor
+  if (i.cstICMS === "20") return g("ICMS", g("ICMS20", t("orig", i.orig) + t("CST", "20") + t("modBC", "3") + t("pRedBC", n4(i.pRedBC)) + t("vBC", n2(i.vBC)) + t("pICMS", n4(i.pICMS)) + t("vICMS", n2(i.vICMS))));
   if (["40", "41", "50"].includes(i.cstICMS)) return g("ICMS", g("ICMS40", t("orig", i.orig) + t("CST", i.cstICMS)));
   // Simples Nacional (CRT 1): CSOSN de 3 dígitos, sem crédito e sem destaque — grupo ICMSSN102 (102, 103, 300, 400)
   if (["102", "103", "300", "400"].includes(i.cstICMS)) return g("ICMS", g("ICMSSN102", t("orig", i.orig) + t("CSOSN", i.cstICMS)));
@@ -87,7 +89,7 @@ export function totais(d: DadosNfe) {
   const s = (f: (i: ItemNfe) => number) => Math.round(d.itens.reduce((a, i) => a + f(i), 0) * 100) / 100;
   const vProd = s((i) => i.vProd), vFrete = s((i) => i.vFrete ?? 0), vDesc = s((i) => i.vDesc ?? 0), vOutro = s((i) => i.vOutro ?? 0);
   return {
-    vBC: s((i) => (i.cstICMS === "00" ? i.vBC ?? 0 : 0)), vICMS: s((i) => (i.cstICMS === "00" ? i.vICMS ?? 0 : 0)),
+    vBC: s((i) => (i.cstICMS === "00" || i.cstICMS === "20" ? i.vBC ?? 0 : 0)), vICMS: s((i) => (i.cstICMS === "00" || i.cstICMS === "20" ? i.vICMS ?? 0 : 0)),
     vFCPUFDest: s((i) => i.difal?.vFCP ?? 0), vICMSUFDest: s((i) => i.difal?.vDifal ?? 0), temDifal: d.itens.some((i) => i.difal),
     vProd, vFrete, vDesc, vOutro, vPIS: s((i) => i.vPIS), vCOFINS: s((i) => i.vCOFINS), vIPI: s((i) => i.ipi?.vIPI ?? 0),
     temIbs: d.itens.some((i) => i.ibscbs), vBCIBSCBS: s((i) => i.ibscbs?.vBC ?? 0), vIBSUF: s((i) => i.ibscbs?.vIBSUF ?? 0), vIBSMun: s((i) => i.ibscbs?.vIBSMun ?? 0), vIBS: s((i) => i.ibscbs?.vIBS ?? 0), vCBS: s((i) => i.ibscbs?.vCBS ?? 0),
