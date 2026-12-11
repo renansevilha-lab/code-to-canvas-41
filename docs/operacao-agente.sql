@@ -14,6 +14,7 @@
 -- Desfazer:
 --   select cron.unschedule('operacao-gerar');
 --   drop function if exists operacao_gerar(date); drop function if exists operacao_relatorio(date); drop function if exists operacao_saldo_fisico();
+--   drop function if exists operacao_peso_nome(text); drop function if exists operacao_n(numeric);
 --   delete from agente_dono_padrao where agente = 'operacao';
 --   delete from relatorios_agentes where agente = 'operacao'; delete from agente_decisoes where agente = 'operacao';
 --   e recriar coordenador_candidatas sem as 3 trocas do fim deste arquivo (a definição de antes fica em debug_fulfillment,
@@ -48,6 +49,20 @@ language sql stable set search_path = public as $fn$
     from produtos p
     left join sis on sis.sku = p.sku left join fab on fab.sku = p.sku left join tin on tin.sku = p.sku
    where p.ativo and p.tipo = 'S';
+$fn$;
+
+-- Peso escrito no nome do produto ("3kg", "500 g"); o maior, em kg. (A produto_peso_nome usa \b, que no Postgres não é
+-- limite de palavra, e devolve sempre nulo; esta usa \y.)
+create or replace function public.operacao_peso_nome(p_nome text)
+returns numeric language sql immutable set search_path = public as $fn$
+  select max(case when m[2] ~* '^k' then replace(m[1], ',', '.')::numeric else replace(m[1], ',', '.')::numeric / 1000 end)
+    from regexp_matches(coalesce(p_nome, ''), '(\d+(?:[.,]\d+)?)\s*(kg|g)\y', 'gi') m
+$fn$;
+
+-- Número inteiro com ponto de milhar
+create or replace function public.operacao_n(v numeric)
+returns text language sql immutable set search_path = public as $fn$
+  select replace(to_char(round(coalesce(v, 0)), 'FM999,999,999,990'), ',', '.')
 $fn$;
 
 -- 2) O relatório do dia (jsonb) ------------------------------------------------------------------------------------------
@@ -195,7 +210,7 @@ begin
       select it.id, it.sku, it.q, coalesce(k.sku_componente, it.sku) comp, coalesce(k.quantidade, 1) kq
         from it left join produtos pr on pr.sku = it.sku left join produto_kits k on k.sku_kit = it.sku and pr.tipo = 'K'),
     w as (
-      select cp.*, coalesce(c.peso_bruto, 0)::numeric pc, coalesce(produto_peso_nome(c.nome), 0)::numeric pn
+      select cp.*, coalesce(c.peso_bruto, 0)::numeric pc, coalesce(operacao_peso_nome(c.nome), 0)::numeric pn
         from cp left join produtos c on c.sku = cp.comp)
     select w.id, w.sku, w.comp, w.q, w.kq, w.pc, w.pn,
            sum(w.q * w.kq * coalesce(nullif(w.pn, 0), w.pc)) over (partition by w.id) peso_nome,
@@ -252,13 +267,13 @@ begin
          'op:estoque:' || (e ->> 'sku'),
          case when (e ->> 'ped3')::numeric > 0 then 'red' else 'amber' end,
          format('Fechar o estoque de %s anúncio%s de %s', e ->> 'n_anuncios', case when (e ->> 'n_anuncios')::int = 1 then '' else 's' end, coord_curto(e ->> 'produto', 44)),
-         format('vende sem saldo: galpão com %s e %s reservadas · %s · %s pedido%s em 3 dias e %s em 7 dessas opções%s%s',
-           round((e ->> 'saldo')::numeric), round((e ->> 'reservado')::numeric),
-           (select string_agg(format('%s %s mostra %s un', a ->> 'loja', a ->> 'item', round((a ->> 'estoque')::numeric)), '; ')
+         format('sem saldo disponível: o galpão tem %s e há %s reservadas para pedidos · %s · %s pedido%s em 3 dias e %s em 7 dessas opções%s%s',
+           operacao_n((e ->> 'saldo')::numeric), operacao_n((e ->> 'reservado')::numeric),
+           (select string_agg(format('%s %s mostra %s un', a ->> 'loja', a ->> 'item', operacao_n((a ->> 'estoque')::numeric)), '; ')
               from (select a from jsonb_array_elements(e -> 'anuncios') a limit 2) q)
              || case when (e ->> 'n_anuncios')::int > 2 then format(' e mais %s', (e ->> 'n_anuncios')::int - 2) else '' end,
            e ->> 'ped3', case when (e ->> 'ped3')::numeric = 1 then '' else 's' end, e ->> 'ped7',
-           case when (e ->> 'oc_aguardando')::numeric > 0 then format(' · %s un em ordem de compra', round((e ->> 'oc_aguardando')::numeric))
+           case when (e ->> 'oc_aguardando')::numeric > 0 then format(' · %s un em ordem de compra', operacao_n((e ->> 'oc_aguardando')::numeric))
                 when e ->> 'rascunho' is not null then format(' · rascunho %s ainda não pedido ao fornecedor', e ->> 'rascunho')
                 else ' · sem ordem de compra' end,
            case when (e ->> 'ads_7d')::numeric >= 1 then format(' · ADS de %s em 7 dias nesses anúncios', rel_rs((e ->> 'ads_7d')::numeric)) else '' end),
@@ -266,7 +281,7 @@ begin
          case when e ->> 'status_compras' in ('ruptura_empresa', 'comprar_urgente') then 'Compras aponta a falta do mesmo produto: resolver os dois juntos.' end,
          jsonb_build_array(
            jsonb_build_object('letra', 'A', 'titulo', 'Zerar o estoque desses anúncios até o produto chegar', 'texto', 'em Anúncios › Estoque, Alterar estoque; evita cancelamento e penalidade da Shopee'),
-           jsonb_build_object('letra', 'B', 'titulo', 'Tem produto no galpão: acertar o saldo', 'texto', 'se a prateleira tem o produto, lançar a contagem em Estoque; o aviso some na leitura seguinte'),
+           jsonb_build_object('letra', 'B', 'titulo', 'Tem produto no galpão: acertar o saldo', 'texto', 'se a prateleira tem o produto, lançar a contagem em Estoque (ou tirar do Tiny as reservas de pedidos antigos); o aviso some na leitura seguinte'),
            jsonb_build_object('letra', 'C', 'titulo', 'Ligar o anúncio ao produto no Tiny', 'texto', 'o estoque deste anúncio não acompanha o Tiny; ligado, ele zera e volta sozinho')),
          jsonb_build_object('tipo', 'anuncio_estoque', 'sku', e ->> 'sku', 'anuncios', (select jsonb_agg(jsonb_build_object('shop', a ->> 'shop', 'item', a ->> 'item', 'loja', a ->> 'loja')) from jsonb_array_elements(e -> 'anuncios') a))
     from (select e from jsonb_array_elements(v_est) with ordinality t(e, o) where o <= 6) s;
@@ -401,7 +416,7 @@ begin
   v_html := '<h3>Vendendo sem saldo</h3><table><tr><th>Produto</th><th>Galpão</th><th>Reservado</th><th>Anúncios abertos</th><th>Pedidos 3 d</th><th>Pedidos 7 d</th><th>Compra</th></tr>'
     || coalesce((select string_agg(format('<tr><td>%s · %s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
                    rel_esc(e ->> 'sku'), rel_esc(e ->> 'produto'), round((e ->> 'saldo')::numeric), round((e ->> 'reservado')::numeric),
-                   rel_esc((select string_agg(format('%s %s (%s un)', a ->> 'loja', a ->> 'item', round((a ->> 'estoque')::numeric)), '; ') from jsonb_array_elements(e -> 'anuncios') a)),
+                   rel_esc((select string_agg(format('%s %s (%s un)', a ->> 'loja', a ->> 'item', operacao_n((a ->> 'estoque')::numeric)), '; ') from jsonb_array_elements(e -> 'anuncios') a)),
                    e ->> 'ped3', e ->> 'ped7',
                    case when (e ->> 'oc_aguardando')::numeric > 0 then round((e ->> 'oc_aguardando')::numeric)::text || ' un a caminho'
                         when e ->> 'rascunho' is not null then 'rascunho ' || rel_esc(e ->> 'rascunho') else 'sem ordem' end), '')
@@ -438,6 +453,10 @@ begin
   return jsonb_build_object('dia', v_dia, 'destaque', v_destaque, 'contagem', c);
 end $fn$;
 
+revoke all on function public.operacao_peso_nome(text) from public, anon;
+revoke all on function public.operacao_n(numeric) from public, anon;
+grant execute on function public.operacao_peso_nome(text) to authenticated, service_role;
+grant execute on function public.operacao_n(numeric) to authenticated, service_role;
 revoke all on function public.operacao_saldo_fisico() from public, anon, authenticated;
 revoke all on function public.operacao_relatorio(date) from public, anon, authenticated;
 revoke all on function public.operacao_gerar(date) from public, anon, authenticated;
