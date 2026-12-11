@@ -56,3 +56,22 @@ create policy pedidos_claude_criar on public.agente_pedidos_claude for insert to
 drop policy if exists pedidos_claude_cancelar on public.agente_pedidos_claude;
 create policy pedidos_claude_cancelar on public.agente_pedidos_claude for update to authenticated
   using ((select tem_modulo('todos')) and status = 'fila') with check (status = 'cancelado');
+
+-- 4) Leitura da tela /decisoes (lista): o painel do coordenador + as decisões em aberto com os campos do organizador
+--    (faixa, grupo, porque, posicao, no_topo) + a pauta que o organizador gravou hoje. Só administrador.
+create or replace function public.decisoes_lista()
+returns jsonb language plpgsql security definer set search_path = public, extensions as $f$
+declare v_dia date := (now() at time zone 'America/Sao_Paulo')::date; v_coord record;
+begin
+  if not tem_modulo('todos') then raise exception 'sem permissão'; end if;
+  select resumo, gerado_em into v_coord from relatorios_agentes where agente = 'coordenador' and data_referencia = v_dia;
+  return coordenador_painel() || jsonb_build_object(
+    'abertas', (select coalesce(jsonb_agg(to_jsonb(d) - 'criado_em' - 'atualizado_em'
+                  order by d.no_topo desc, d.posicao nulls last, (case d.tom when 'red' then 3 when 'amber' then 2 else 1 end) desc, coalesce(d.valor, 0) desc), '[]'::jsonb)
+                from agente_decisoes d where d.status = 'aberta' and (d.silenciar_ate is null or d.silenciar_ate <= v_dia)),
+    'organizador', v_coord.resumo -> 'organizador',
+    'organizado_por', v_coord.resumo ->> 'origem',
+    'organizado_em', v_coord.gerado_em);
+end $f$;
+revoke all on function public.decisoes_lista() from public, anon;
+grant execute on function public.decisoes_lista() to authenticated, service_role;
