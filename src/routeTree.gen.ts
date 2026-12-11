@@ -24,6 +24,7 @@ import { Route as CarteiraRouteImport } from './routes/carteira'
 import { Route as CarteiraSaldosRouteImport } from './routes/carteira-saldos'
 import { Route as ComprasRouteImport } from './routes/compras'
 import { Route as ContasPagarRouteImport } from './routes/contas-pagar'
+import { Route as DecisoesRouteImport } from './routes/decisoes'
 import { Route as DevolucoesRouteImport } from './routes/devolucoes'
 import { Route as DreRouteImport } from './routes/dre'
 import { Route as EstoqueRouteImport } from './routes/estoque'
@@ -141,6 +142,11 @@ const ComprasRoute = ComprasRouteImport.update({
 const ContasPagarRoute = ContasPagarRouteImport.update({
   id: '/contas-pagar',
   path: '/contas-pagar',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DecisoesRoute = DecisoesRouteImport.update({
+  id: '/decisoes',
+  path: '/decisoes',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DevolucoesRoute = DevolucoesRouteImport.update({
@@ -375,6 +381,7 @@ export interface FileRoutesByFullPath {
   '/carteira-saldos': typeof CarteiraSaldosRoute
   '/compras': typeof ComprasRoute
   '/contas-pagar': typeof ContasPagarRoute
+  '/decisoes': typeof DecisoesRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
   '/estoque': typeof EstoqueRoute
@@ -435,6 +442,7 @@ export interface FileRoutesByTo {
   '/carteira-saldos': typeof CarteiraSaldosRoute
   '/compras': typeof ComprasRoute
   '/contas-pagar': typeof ContasPagarRoute
+  '/decisoes': typeof DecisoesRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
   '/estoque': typeof EstoqueRoute
@@ -496,6 +504,7 @@ export interface FileRoutesById {
   '/carteira-saldos': typeof CarteiraSaldosRoute
   '/compras': typeof ComprasRoute
   '/contas-pagar': typeof ContasPagarRoute
+  '/decisoes': typeof DecisoesRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
   '/estoque': typeof EstoqueRoute
@@ -558,6 +567,7 @@ export interface FileRouteTypes {
     | '/carteira-saldos'
     | '/compras'
     | '/contas-pagar'
+    | '/decisoes'
     | '/devolucoes'
     | '/dre'
     | '/estoque'
@@ -618,6 +628,7 @@ export interface FileRouteTypes {
     | '/carteira-saldos'
     | '/compras'
     | '/contas-pagar'
+    | '/decisoes'
     | '/devolucoes'
     | '/dre'
     | '/estoque'
@@ -678,6 +689,7 @@ export interface FileRouteTypes {
     | '/carteira-saldos'
     | '/compras'
     | '/contas-pagar'
+    | '/decisoes'
     | '/devolucoes'
     | '/dre'
     | '/estoque'
@@ -739,6 +751,7 @@ export interface RootRouteChildren {
   CarteiraSaldosRoute: typeof CarteiraSaldosRoute
   ComprasRoute: typeof ComprasRoute
   ContasPagarRoute: typeof ContasPagarRoute
+  DecisoesRoute: typeof DecisoesRoute
   DevolucoesRoute: typeof DevolucoesRoute
   DreRoute: typeof DreRoute
   EstoqueRoute: typeof EstoqueRoute
@@ -889,6 +902,13 @@ declare module '@tanstack/react-router' {
       path: '/contas-pagar'
       fullPath: '/contas-pagar'
       preLoaderRoute: typeof ContasPagarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/decisoes': {
+      id: '/decisoes'
+      path: '/decisoes'
+      fullPath: '/decisoes'
+      preLoaderRoute: typeof DecisoesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/devolucoes': {
@@ -1211,6 +1231,7 @@ const rootRouteChildren: RootRouteChildren = {
   CarteiraSaldosRoute: CarteiraSaldosRoute,
   ComprasRoute: ComprasRoute,
   ContasPagarRoute: ContasPagarRoute,
+  DecisoesRoute: DecisoesRoute,
   DevolucoesRoute: DevolucoesRoute,
   DreRoute: DreRoute,
   EstoqueRoute: EstoqueRoute,

@@ -70,6 +70,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { title: "Dashboard", url: "/", icon: LayoutDashboard, modulo: "dashboard" },
       { title: "Vendas por produto", url: "/vendas", icon: BarChart3, modulo: "dashboard" },
+      { title: "Decisões", url: "/decisoes", icon: ListChecks, modulo: "todos" },
       { title: "Relatórios", url: "/relatorios", icon: FileText, modulo: "dashboard" },
       { title: "Metas", url: "/metas", icon: Target, modulo: "dashboard" },
       { title: "Tendências", url: "/tendencias", icon: TrendingUp, modulo: "dashboard" },
