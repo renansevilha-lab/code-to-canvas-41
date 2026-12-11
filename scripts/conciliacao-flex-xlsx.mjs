@@ -45,14 +45,16 @@ XLSX.utils.book_append_sheet(wb, aba(
   ["Fatura SOS", "Coletas de", "até", "Envios", "Cobrado (R$)", "Válidos: envios", "Válidos: cobrado SOS", "Válidos: crédito ML",
     "Saldo crédito − SOS", "Cancelados cobrados", "R$ cancelados", "Cancelados antes do envio", "R$ antes do envio",
     "Cancelados sem devolução", "Custo do produto não devolvido", "Avulsos", "R$ avulsos", "Tamanho acima do peso",
-    "R$ a mais (tamanho)", "Não ligados a pedido", "R$ não ligados", "Sem peso no cadastro", "A CONTESTAR COM A SOS (R$)"],
+    "R$ a mais (tamanho)", "Não ligados a pedido", "R$ não ligados", "Sem peso no cadastro", "A CONTESTAR COM A SOS (R$)",
+    "Débitos/créditos da SOS (R$)", "Total da fatura SOS (R$)", "A pagar depois da contestação (R$)"],
   resumos.map((r) => [br(r.fatura), br(r.periodo?.de), br(r.periodo?.ate), r.envios, n(r.cobrado), r.validos.envios,
     n(r.validos.custo_sos), n(r.validos.credito_ml), n((r.validos.credito_ml - r.validos.custo_sos).toFixed(2)),
     r.cancelados_cobrados.envios, n(r.cancelados_cobrados.valor), r.cancelados_cobrados.antes_do_envio,
     n(r.cancelados_cobrados.valor_antes_do_envio), r.cancelados_sem_devolucao.envios, n(r.cancelados_sem_devolucao.cmv),
     r.avulsos.envios, n(r.avulsos.valor), r.tamanho_errado.envios, n(r.tamanho_errado.a_mais),
-    r.nao_ligados?.envios ?? 0, n(r.nao_ligados?.valor ?? 0), r.sem_peso, n(r.contestar_sos)]),
-  [11, 11, 11, 8, 12, 10, 12, 12, 12, 10, 10, 12, 12, 12, 14, 8, 10, 12, 12, 12, 12, 12, 16]), "Resumo por fatura");
+    r.nao_ligados?.envios ?? 0, n(r.nao_ligados?.valor ?? 0), r.sem_peso, n(r.contestar_sos),
+    n(r.ajuste_sos ?? null), n(r.total_fatura ?? null), r.total_fatura != null ? n((r.total_fatura - r.contestar_sos).toFixed(2)) : null]),
+  [11, 11, 11, 8, 12, 10, 12, 12, 12, 10, 10, 12, 12, 12, 14, 8, 10, 12, 12, 12, 12, 12, 16, 14, 14, 16]), "Resumo da fatura");
 
 const det = (filtro) => linhas.filter(filtro).map((l) => [br(l.fatura), l.id_envio, br(l.data_bipe), l.tamanho, n(l.valor),
   l.status_sos, l.pedidos ?? "", l.motivo_cancelamento ?? "", l.itens ?? "", n(l.peso_kg), l.tamanho_pelo_peso ?? "",
@@ -72,6 +74,16 @@ XLSX.utils.book_append_sheet(wb, aba(CAB, det((l) => Number(l.prejuizo_produto) 
 XLSX.utils.book_append_sheet(wb, aba(CAB, det((l) => l.categoria === "avulso"), LARG), "Envios avulsos");
 // 6. Tamanho acima do peso
 XLSX.utils.book_append_sheet(wb, aba(CAB, det((l) => l.categoria === "tamanho cobrado acima do peso"), LARG), "Tamanho acima do peso");
+
+// Envios que a SOS ainda não deu como entregues / extravio
+const conferir = det((l) => /^(conferir|extravio)/.test(l.categoria));
+if (conferir.length) XLSX.utils.book_append_sheet(wb, aba(CAB, conferir, LARG), "Conferir com a SOS");
+
+// Ajustes que a própria SOS lançou na fatura (débito = desconto para nós, ex.: extravio)
+if (Array.isArray(dados.ajustes_sos) && dados.ajustes_sos.length) {
+  XLSX.utils.book_append_sheet(wb, aba(["ID SOS", "Data", "Tipo", "Descrição", "Valor (R$)", "Observação"],
+    dados.ajustes_sos.map((a) => [a.id, a.data, a.tipo, a.descricao, n(a.valor), a.obs ?? ""]), [10, 11, 10, 30, 12, 80]), "Descontos da SOS");
+}
 
 // 7. Como ler
 const notas = [

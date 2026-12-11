@@ -13,7 +13,7 @@
 -- contestar_sos = valor (avulso / cancelado antes do envio) ou valor − valor do tamanho certo.
 -- prejuizo_produto = CMV do pedido cancelado que não voltou (pedidos.cmv_total).
 --
--- O AGENTE: flex_conciliacao_agente() (cron flex-conciliacao-agente, 08h27 BRT) grava um relatório por fatura em
+-- O AGENTE: flex_conciliacao_agente() (cron flex-conciliacao-agente, 08h27 BRT) grava o relatório da ÚLTIMA fatura em
 -- relatorios_agentes (agente 'conciliacao_flex', data_referencia = data da fatura) e avisa no Discord (#atualizações)
 -- quando uma fatura nova entra ou muda (assinatura = envios + valor + última importação). A planilha sai pelo script
 -- scripts/conciliacao-flex-xlsx.mjs (tarefa local agente-conciliacao-flex).
@@ -164,8 +164,8 @@ declare
   r record; v jsonb; v_ant text; v_html text; v_txt text; v_dest text; v_linhas text; v_dec jsonb;
   v_feitas jsonb := '[]'::jsonb; v_pend_dia date;
 begin
-  for r in select distinct f.fatura from flex_frete_fatura f
-           where f.fatura >= (now() at time zone 'America/Sao_Paulo')::date - 120 order by 1 loop
+  -- só a última fatura enviada pela SOS (pedido do dono, 11/dez): as anteriores não são reconciliadas
+  for r in select max(f.fatura) fatura from flex_frete_fatura f loop
     v := flex_conciliacao_resumo(r.fatura);
     select resumo->>'assinatura' into v_ant from relatorios_agentes
      where agente = 'conciliacao_flex' and data_referencia = r.fatura;

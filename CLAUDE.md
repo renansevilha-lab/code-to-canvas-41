@@ -416,11 +416,10 @@ envio** (motivo ≠ `mediations` e a SOS cobrou: contestar o valor) · **cancela
 `devolucoes_recebidas` nem devolução do ML `delivered`: custo do produto = prejuízo) · **tamanho cobrado acima do peso** (contestar a
 diferença) · **pedido não ligado** (envios do ML de set/2026 antes do extrato do Mercado Pago: fora da contestação). A SOS cobra o mesmo
 peso ora P ora G1 (2 × 4 kg = 8,02 kg: 115 P × 35 G1). Agente: `flex_conciliacao_agente()` (cron `flex-conciliacao-agente` `27 11 * * *`)
-grava um relatório por fatura em `relatorios_agentes` (agente `conciliacao_flex`, `data_referencia` = data da fatura, categoria Financeiro,
+grava o relatório da **última fatura** (só ela: decisão do dono) em `relatorios_agentes` (agente `conciliacao_flex`, `data_referencia` = data da fatura, categoria Financeiro,
 `resumo.decisoes`) quando a fatura muda e avisa no Discord (#atualizações) só se ela foi importada nos últimos 7 dias. Planilha:
 `scripts/conciliacao-flex-xlsx.mjs` (abas Resumo, Contestar com a SOS, Cancelados cobrados, Cancelados sem devolução, Avulsos, Tamanho
-acima do peso), gerada pela tarefa local `agente-conciliacao-flex` (dias úteis 09h40) em `relatorios-pdf/conciliacao-flex/`. Até a fatura
-de 01/12: R$ 1.164,94 a contestar nas 6 faturas e R$ 262,92 de produto cancelado que não voltou. SQL + desfazer em `docs/flex-conciliacao.sql`.
+acima do peso), gerada pela tarefa local `agente-conciliacao-flex` (dias úteis 09h40) em `relatorios-pdf/conciliacao-flex/`. Fatura SOS nº 2273396 (01/12, coletas 16–30/11): R$ 3.648,68 − extravio R$ 48,38 = R$ 3.600,30; contestar R$ 263,76. O arquivo da SOS (xlsx) traz Status Canal e débitos/créditos que o banco não guarda: a tarefa local lê de Downloads. SQL + desfazer em `docs/flex-conciliacao.sql`.
 
 ### Amazon: pedido sem repasse estimado = margem pendente (17/nov/2026)
 Pedido Amazon já enviado entra na `view_margem_pedido_v2` antes de o `amazon-sync-financas` estimar a taxa
