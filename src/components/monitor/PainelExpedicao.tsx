@@ -31,7 +31,7 @@ type Painel = {
     pessoas: Array<{ nome: string; pedidos: number; unidades: number; ultimo: string }>;
     ultimos: Array<{ em: string; quem: string | null; produto: string | null; unidades: number | null; grupo: string }>;
   };
-  fila: { pendentes: number; prontos: number; impressos: number; aguardando: number };
+  fila: { pendentes: number; prontos: number; impressos: number; aguardando: number; falta_finalizar?: number };
   problemas: {
     total: number; nao_importado: number; tiny_nao_aprovou: number; sem_nota: number;
     shopee_nao_liberou: number; shopee_recusou: number; impressao: number;
@@ -137,7 +137,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
   );
 
   return (
-      <div className="tvx-tela">
+      <div className="tvx-tela exp">
         <div className="tvx-topo">
           <div className="tvx-esq">{abas}<span className="tvx-data">{dataExtenso}</span></div>
           <div className="tvx-dir">
@@ -149,6 +149,11 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
             </span>
             <span className="tvx-relogio">{horaSP(agora)}</span>
           </div>
+        </div>
+
+        <div className="tvx-avisos">
+          <div className="tvx-aviso info"><b>!</b><span>Quem finaliza a TAG é quem embalou: o pedido só conta como embalado depois da TAG finalizada.</span></div>
+          <div className="tvx-aviso alerta"><b>!</b><span>Não imprima muitas TAGs de uma vez: pedidos podem ser cancelados.</span></div>
         </div>
 
         <div className="tvx-linha tvx-l1" style={{ gridTemplateColumns: `repeat(${Math.max(1, d.cortes.length)}, 1fr)` }}>
@@ -167,6 +172,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
               <span><b>{fmt(d.embalados.ultima_hora)}</b>na última hora</span>
               <span><b>{fmt(doDia.falta)}</b>do dia, falta embalar</span>
               <span><b>{fmt(doDia.separar)}</b>a separar agora</span>
+              {n(d.fila.falta_finalizar) > 0 && <span className="tvx-ff"><b>{fmt(d.fila.falta_finalizar)}</b>embalados, falta finalizar a TAG</span>}
             </div>
           </div>
 
@@ -188,7 +194,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
 
         <div className="tvx-linha tvx-l3">
           <div className="tvx-cx">
-            <p className="tvx-rot">Quem embalou</p>
+            <p className="tvx-rot">Quem embalou (finalizou a TAG)</p>
             <div className="tvx-lista">
               {d.embalados.pessoas.length === 0 && <div className="tvx-nada">Ninguém embalou ainda hoje.</div>}
               {d.embalados.pessoas.slice(0, 3).map((pe) => {

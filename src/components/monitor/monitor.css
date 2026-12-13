@@ -265,3 +265,14 @@
 .tvx-itens .v { font-weight: 700; color: var(--suave); }
 .tvx-itens .v.dif { color: var(--ambar); }
 .tvx-mais { font-size: calc(var(--u) * 0.86); color: var(--suave); font-weight: 500; margin-top: auto; padding-top: calc(var(--u) * 0.2); }
+
+/* ---------- avisos fixos da expedicao ---------- */
+.tvx-tela.exp { grid-template-rows: auto auto 1.17fr 1.25fr 0.94fr; }
+.tvx-avisos { display: grid; grid-template-columns: 1.5fr 1fr; gap: calc(var(--u) * 0.9); }
+.tvx-aviso { display: flex; align-items: center; gap: calc(var(--u) * 0.8); padding: calc(var(--u) * 0.45) calc(var(--u) * 1); border-radius: calc(var(--u) * 0.6); font-size: calc(var(--u) * 1.05); font-weight: 600; line-height: 1.2; }
+.tvx-aviso b { flex: none; display: grid; place-items: center; width: calc(var(--u) * 1.7); height: calc(var(--u) * 1.7); border-radius: 50%; font-weight: 800; font-size: calc(var(--u) * 1.1); }
+.tvx-aviso.info { background: #1d2a44; border: calc(var(--u) * 0.12) solid #34507f; color: #dbe6ff; }
+.tvx-aviso.info b { background: #4f7de0; color: #fff; }
+.tvx-aviso.alerta { background: #2e2512; border: calc(var(--u) * 0.12) solid #7a5d1c; color: #ffe2a3; }
+.tvx-aviso.alerta b { background: var(--ambar); color: #1b1404; }
+.tvx-ritmo .tvx-ff b { color: var(--ambar); }
