@@ -35,6 +35,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { MultiSkuPanel } from "@/components/separacao/MultiSkuPanel";
+import { pickingListHtml, type PickPedido } from "@/components/separacao/pickingListHtml";
+import { abrirAbaEspera, escreverEImprimir } from "@/components/producao/folhaControle";
 import { FaltaEstoqueDialog, type AlvoFalta, desfazerZeramento, useConferenciaFalta, ConferenciaBadge } from "@/components/separacao/FaltaEstoqueDialog";
 import { ExcessoPesoDialog, ExcessoPesoPainel, type AlvoExcesso, useExcessoPeso } from "@/components/separacao/ExcessoPeso";
 import {
@@ -4148,6 +4150,75 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     return Array.from(map.values()).sort((a, b) => a.ordem - b.ordem);
   }, [unitarios]);
 
+  // ---------------------------------------------------------------- picking list em PDF (SKU único)
+  // 14/dez/2026: o mesmo da aba Multi SKU. Linhas = as da tela (filtros aplicados); os pedidos de
+  // cada linha são lidos na hora e o filtro de empresa e de prazo vale também por pedido.
+  const [pdfMontagemUnico, setPdfMontagemUnico] = useState<boolean>(() => {
+    try { return localStorage.getItem("separacao.fila.pdfMontagem") === "1"; } catch { return false; }
+  });
+  useEffect(() => { try { localStorage.setItem("separacao.fila.pdfMontagem", pdfMontagemUnico ? "1" : "0"); } catch { /* noop */ } }, [pdfMontagemUnico]);
+  const [gerandoPdf, setGerandoPdf] = useState(false);
+  async function imprimirPickingPdfUnico() {
+    const linhas = unitarios;
+    if (linhas.length === 0) { toast.info("Nenhuma linha de SKU único nestes filtros"); return; }
+    const w = abrirAbaEspera();
+    if (!w) { toast.error("O navegador bloqueou a nova aba: libere pop-ups para este site"); return; }
+    setGerandoPdf(true);
+    try {
+      const ordem = new Map(linhas.map((r, i) => [linhaKeyDe(r), { i, r }]));
+      const { data, error } = await supabaseExternal
+        .from("view_separacao_pedidos")
+        .select("numero_ecommerce, venda_numero, sku_unico, tipo_envio, tag_sugerida, tag_lote, marca_canal, ship_by_date, qtd_unidades, qtd_skus")
+        .limit(20000);
+      if (error) throw error;
+      type P = { numero_ecommerce: string | null; venda_numero: string | null; sku_unico: string | null; tipo_envio: string | null; tag_sugerida: string | null; tag_lote: string | null; marca_canal: string | null; ship_by_date: string | null; qtd_unidades: number | null; qtd_skus: number | null };
+      const peds: (PickPedido & { _o: number })[] = [];
+      for (const p of (data ?? []) as P[]) {
+        if ((p.qtd_skus ?? 1) > 1) continue;
+        const l = ordem.get(linhaKeyDe(p));
+        if (!l) continue;
+        const emp = empresaDe(p.marca_canal);
+        if (empresaFiltro && emp && emp !== empresaFiltro) continue;
+        const dias = diasAtePrazo(p.ship_by_date);
+        if (prazoFiltro.length > 0 && !prazoFiltro.includes(faixaPrazo(dias))) continue;
+        peds.push({
+          _o: l.i, numero: p.numero_ecommerce, tiny: p.venda_numero, envio: p.tipo_envio ?? l.r.tipo_envio,
+          loja: emp === "ottz" ? "Ottz" : emp === "bumi" ? "Bumi" : rotuloCanal(p.marca_canal),
+          prazo: p.ship_by_date, diasPrazo: dias, tag: p.tag_lote, chave: linhaKeyDe(p),
+          itens: [{ sku: l.r.sku ?? p.sku_unico ?? "", nome: l.r.nome_produto, qtd: Number(p.qtd_unidades ?? l.r.qtd_unidades ?? 0), foto: l.r.foto_capa }],
+        });
+      }
+      if (soFlex) {
+        // no filtro ML Flex a linha da tela mostra só os pedidos Flex: aqui também
+        const flex = await buscarMlFlex(peds.map((p) => p.numero));
+        for (let i = peds.length - 1; i >= 0; i--) if (!peds[i].numero || !flex.has(peds[i].numero!)) peds.splice(i, 1);
+      }
+      peds.sort((a, b) => a._o - b._o || (a.diasPrazo ?? 999) - (b.diasPrazo ?? 999));
+      if (peds.length === 0) { w.close(); toast.info("Nenhum pedido encontrado para estas linhas"); return; }
+      const filtros: string[] = [];
+      if (selectedEnvios) filtros.push(`Envio: ${selectedEnvios.join(", ")}`);
+      if (empresaFiltro) filtros.push(`Empresa: ${empresaFiltro === "ottz" ? "Ottz" : "Bumi"}`);
+      if (prazoFiltro.length) filtros.push(`Prazo: ${prazoFiltro.map((id) => FAIXAS_PRAZO.find((f) => f.id === id)?.label ?? id).join(", ")}`);
+      if (riscoFiltro) filtros.push(riscoFiltro === "hoje" ? "Cancela hoje" : "Cancela amanhã");
+      if (soSemEstoque) filtros.push("Sem estoque");
+      if (soFlex) filtros.push("ML Flex");
+      if (soPresa) filtros.push("Aguardando a impressora");
+      if (novo && turno !== "todos") filtros.push(turno === "leves" ? "Turno: leves (até 4 kg)" : "Turno: pesados (acima de 4 kg)");
+      else if (!novo && bandasPeso.size > 0) filtros.push(`Peso: ${[...bandasPeso].join(", ")}`);
+      if (buscaSku.trim()) filtros.push(`Busca: “${buscaSku.trim()}”`);
+      const agora = new Date();
+      escreverEImprimir(w, pickingListHtml({
+        titulo: "SKU ÚNICO", onde: "Separação › Fila",
+        impressoEm: `${agora.toLocaleDateString("pt-BR")} ${agora.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`,
+        impressoPor: perfil?.nome ?? null, filtros, observacao: null, separado: {},
+        montagem: pdfMontagemUnico, pedidos: peds.map(({ _o, ...p }) => p),
+      }));
+    } catch (e) {
+      w.close();
+      toast.error("Não deu para montar a picking list", { description: (e as Error).message });
+    } finally { setGerandoPdf(false); }
+  }
+
   const totais = useMemo(() => {
     return {
       tags: filteredRows.length,
@@ -4657,6 +4728,12 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
                 />
               </div>
               <BotaoFiltros grupos={grupoFiltros} nAtivos={nAtivos} nVis={filteredRows.length} onLimpar={limparFiltros} />
+              <BotaoPm style={{ height: 34, fontSize: 12 }} disabled={unitarios.length === 0 || gerandoPdf} onClick={() => void imprimirPickingPdfUnico()}>
+                <Printer className="h-3.5 w-3.5" /> {gerandoPdf ? "Montando…" : `Picking list (PDF) · ${intBR(unitarios.reduce((s, r) => s + Number(r.qtd_pedidos ?? 0), 0))} pedidos`}
+              </BotaoPm>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--pm-t2)", cursor: "pointer" }}>
+                <input type="checkbox" checked={pdfMontagemUnico} onChange={(e) => setPdfMontagemUnico(e.target.checked)} /> incluir montagem dos pedidos
+              </label>
             </div>
             <FiltrosAtivos itens={ativos} />
 

@@ -511,6 +511,11 @@ localização/foto, loja, prazo, TAG, estado de impressão):
   no pedido aparece somado) e os números dos pedidos. **Sem endereçamento:** a localização saiu da folha e da tela do
   Multi SKU (decisão do dono); a picking list da tela ordena pelo nome. PDF salvo fica pesado (~7 MB): as fotos do Tiny
   vêm em tamanho original.
+- **Também na Fila de SKU único (14/dez/2026, só visual novo):** mesmo botão e caixa (`localStorage
+  separacao.fila.pdfMontagem`) na linha de filtros da Fila (`imprimirPickingPdfUnico` em `separacao.tsx`). Linhas =
+  as da tela; os pedidos de cada linha vêm de `view_separacao_pedidos` NA HORA do clique, e empresa, prazo e Flex
+  filtram também por pedido. Aqui entram os pedidos COM TAG (a Fila os mostra e conta), com a TAG ao lado.
+  `pickingListHtml` ganhou `titulo`/`onde`.
 
 ## 5.0.2 Falta de estoque → balanço 0 no Tiny → conferência na Shopee (17/set/2026)
 

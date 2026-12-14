@@ -34,6 +34,10 @@ export interface PickingListDados {
   impressoPor: string | null;
   filtros: string[];           // "Envio: SPX", "Empresa: Bumi"…
   montagem: boolean;           // imprime também "2. Montar os pedidos"
+  /** "MULTI SKU" (padrão) ou "SKU ÚNICO" */
+  titulo?: string;
+  /** onde a pessoa continua no sistema, ex.: "Separação › Multi SKU" */
+  onde?: string;
   observacao: string | null;   // ex.: "12 pedidos com TAG ficaram de fora"
   /** separado já marcado no sistema, por SKU (aba Picking list) */
   separado: Record<string, number>;
@@ -103,18 +107,18 @@ export function pickingListHtml(d: PickingListDados): string {
     }
     const ped = peds.map((p) => `<li><span class="cx"></span><b>${esc(p.numero ?? p.tiny ?? "—")}</b>${p.tiny && p.numero ? ` <span class="mut">Tiny ${esc(p.tiny)}</span>` : ""}
       <span class="mut">· ${esc(p.envio ?? "?")}${p.loja ? ` · ${esc(p.loja)}` : ""} · ${esc(prazoTxt(p.diasPrazo, p.prazo))}${p.tag ? ` · TAG ${esc(p.tag)}` : ""}</span></li>`).join("");
-    return `<div class="combo">
+    return `<div class="combo${peds.length > 16 ? " longo" : ""}">
       <div class="ch"><span class="num">${k + 1}</span><span class="it">${itens.map((i) => `<span class="pi">${i.foto ? `<img src="${esc(i.foto)}" alt="">` : `<i></i>`}<span class="q">${n0(i.qtd)}×</span><span><b>${esc(i.sku)}</b> <span class="mut">${esc(curto(i.nome ?? "", 80))}</span></span></span>`).join("")}</span>
         <span class="qp">${n0(peds.length)} ${peds.length === 1 ? "pedido" : "pedidos"}</span></div>
       <ul>${ped}</ul>
     </div>`;
   }).join("");
 
-  const filtros = d.filtros.length ? d.filtros.map((f) => `<span class="fil">${esc(f)}</span>`).join(" ") : `<span class="fil">Sem filtro: todos os pedidos multi SKU</span>`;
+  const filtros = d.filtros.length ? d.filtros.map((f) => `<span class="fil">${esc(f)}</span>`).join(" ") : `<span class="fil">Sem filtro: todos os pedidos ${esc((d.titulo ?? "multi SKU").toLowerCase())}</span>`;
 
   return `<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
-<title>Picking list Multi SKU · ${esc(d.impressoEm)}</title>
+<title>Picking list ${esc(d.titulo ?? "Multi SKU")} · ${esc(d.impressoEm)}</title>
 <style>
 @page{size:A4 portrait;margin:10mm 9mm 11mm}
 *{box-sizing:border-box}
@@ -142,7 +146,8 @@ td.qtd{text-align:center;font-size:16px;font-weight:700;width:52px}
 td.br{border-left:1px solid #bbb;width:56px}
 .tot td{border-bottom:2px solid #111;font-weight:700;background:#f2f2f2}
 .combo{border:1px solid #111;border-radius:4px;margin-top:7px;page-break-inside:avoid}
-.ch{display:flex;gap:8px;align-items:flex-start;padding:5px 7px;background:#f2f2f2;border-bottom:1px solid #111}
+.combo.longo{page-break-inside:auto}
+.ch{break-inside:avoid;break-after:avoid;display:flex;gap:8px;align-items:flex-start;padding:5px 7px;background:#f2f2f2;border-bottom:1px solid #111}
 .ch .num{font-weight:700;font-size:12px;min-width:16px}
 .ch .it{flex:1;font-size:10.5px;display:flex;flex-direction:column;gap:3px}
 .pi{display:flex;align-items:center;gap:7px}
@@ -156,7 +161,7 @@ td.br{border-left:1px solid #bbb;width:56px}
 </style></head><body>
 <div class="top">
   <div>
-    <h1>PICKING LIST · MULTI SKU</h1>
+    <h1>PICKING LIST · ${esc(d.titulo ?? "MULTI SKU")}</h1>
     <div class="sub">${filtros}</div>
   </div>
   <div class="meta"><b>${n0(d.pedidos.length)} pedidos · ${n0(skus.length)} SKUs · ${n0(totalUn)} un</b>Impresso em ${esc(d.impressoEm)}${d.impressoPor ? ` · ${esc(d.impressoPor)}` : ""}</div>
@@ -178,6 +183,6 @@ ${d.observacao ? `<div class="obs">${esc(d.observacao)}</div>` : ""}
 ${d.montagem ? `<h2>2. Montar os pedidos <span>· pedidos iguais juntos, na ordem de prioridade (ER, SPX, ML; prazo mais curto primeiro)</span></h2>
 ${blocos}` : ""}
 
-<div class="rodape"><span>Marque o que pegou${d.montagem ? " e o que montou" : ""}. Depois, no sistema: Separação › Multi SKU (imprimir as etiquetas e embalar).</span><span>${esc(d.impressoEm)}</span></div>
+<div class="rodape"><span>Marque o que pegou${d.montagem ? " e o que montou" : ""}. Depois, no sistema: ${esc(d.onde ?? "Separação › Multi SKU")} (imprimir as etiquetas e embalar).</span><span>${esc(d.impressoEm)}</span></div>
 </body></html>`;
 }
