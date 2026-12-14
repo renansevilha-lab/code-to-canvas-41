@@ -2791,7 +2791,7 @@ function LotesDoDia({
           <p><strong className="text-foreground">1.</strong> Escolha a impressora acima (só precisa uma vez).</p>
           <p><strong className="text-foreground">2.</strong> Na fila, clique em <strong>Imprimir etiqueta</strong> num bloco → a TAG (ex.: <span className="font-mono">1307-01</span>) é criada na hora, as etiquetas saem e o marcador vai para o Tiny só nos pedidos impressos.</p>
           <p><strong className="text-foreground">3.</strong> Aqui no painel, clique em <strong>Imprimir</strong> — as etiquetas saem na Zebra.</p>
-          <p><strong className="text-foreground">4.</strong> Confira as etiquetas e clique em <strong>Marcar embalado</strong>.</p>
+          <p><strong className="text-foreground">4.</strong> Etiqueta que a impressora confirmou já conta como embalada (no sistema na hora, no Tiny logo depois), no nome de quem imprimiu. Cada um usa o próprio usuário.</p>
         </div>
       )}
 

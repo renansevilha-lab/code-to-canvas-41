@@ -134,8 +134,9 @@ export async function imprimirIdentificadorApi(
   // NÃO usar a contagem de etiquetas enviadas: a etiqueta Shopee tem ~2 blocos
   // ^XA por pedido, então "enviadas" dava ~2x (8 pedidos apareciam como 14/16).
   const pedidosReal = lote.qtd_pedidos;
-  // Sai para TODO lote, inclusive de 1 pedido (10/set: a bancada recebeu 3
-  // etiquetas ML de lotes unitários sem identificadora e não soube a TAG).
+  // Lote de 1 pedido não precisa de identificadora (pedido do dono, 14/dez):
+  // na impressão automática ela é pulada; o botão manual continua imprimindo.
+  if (opts?.auto && pedidosReal <= 1) return;
   if (!printerId) {
     if (!opts?.auto) toast.warning("Escolha a impressora primeiro.");
     return;

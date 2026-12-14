@@ -152,8 +152,8 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
         </div>
 
         <div className="tvx-avisos">
-          <div className="tvx-aviso info"><b>!</b><span>Quem finaliza a TAG é quem embalou: o pedido só conta como embalado depois da TAG finalizada.</span></div>
-          <div className="tvx-aviso alerta"><b>!</b><span>Não imprima muitas TAGs de uma vez: pedidos podem ser cancelados.</span></div>
+          <div className="tvx-aviso alerta"><b>!</b><span>NÃO IMPRIMIR MUITAS TAGS DE UMA VEZ</span></div>
+          <div className="tvx-aviso info"><b>!</b><span>Cada um use seu próprio usuário: etiqueta impressa já conta como embalado, no nome de quem imprimiu.</span></div>
         </div>
 
         <div className="tvx-linha tvx-l1" style={{ gridTemplateColumns: `repeat(${Math.max(1, d.cortes.length)}, 1fr)` }}>

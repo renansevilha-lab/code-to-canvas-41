@@ -1,0 +1,13 @@
+-- 14/dez/2026 (pedido do dono): etiqueta impressa com sucesso = pedido embalado.
+-- Migracao separacao_embalar_ao_imprimir_e_monitor_volta (aplicada 14/dez ~18h10 BRT).
+-- 1) gatilho trg_impressao_embalar (AFTER INSERT/UPDATE OF estado em impressao_etiquetas, quando estado = 'done'):
+--    separacao_tiny situacao 1 -> 3, entra em separacao_embalar_fila (o cron 197 manda ao Tiny),
+--    separacao_log 'embalado' com o usuario de quem imprimiu (etiqueta_impressa da TAG, senao tag_aplicada),
+--    tags_lote 'aplicada' -> 'embalada' quando nao sobra pedido da TAG na fila (nao mexe em 'imprimindo').
+--    Erro dentro do gatilho vira WARNING (nunca trava a gravacao da impressao).
+-- 2) expedicao_tv() voltou a definicao de antes de 13/dez (debug_fulfillment id 16205); a de 13/dez
+--    ficou guardada em debug_fulfillment modulo 'expedicao-tv-ddl' etapa 'antes_volta_14dez'.
+-- Desfazer:
+--   drop trigger if exists trg_impressao_embalar on public.impressao_etiquetas;
+--   drop function if exists public.separacao_embalar_ao_imprimir();
+--   e executar a definicao de debug_fulfillment (modulo 'expedicao-tv-ddl', etapa 'antes_volta_14dez') para o monitor de 13/dez.
