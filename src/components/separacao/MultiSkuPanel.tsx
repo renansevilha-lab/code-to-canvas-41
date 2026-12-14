@@ -3,7 +3,7 @@ import { embalarNoSistema } from "@/lib/embalar";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, ListChecks, Loader2, MapPin,
+  Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, ListChecks, Loader2,
   MoreVertical, Package as PackageIcon, Printer, RotateCcw, Search, StickyNote,
 } from "lucide-react";
 
@@ -35,6 +35,8 @@ import {
 import { VisualNovoSep, confirmarSep, BotaoPm } from "@/components/separacao/ui/dialogos";
 import { FaltaEstoqueDialog, type AlvoFalta } from "@/components/separacao/FaltaEstoqueDialog";
 import { ExcessoPesoDialog, type AlvoExcesso } from "@/components/separacao/ExcessoPeso";
+import { pickingListHtml } from "@/components/separacao/pickingListHtml";
+import { escreverEImprimir } from "@/components/producao/folhaControle";
 
 // ============================================================================
 // Separação de pedidos MULTI SKU (aba própria em /separacao, 16/set/2026).
@@ -350,7 +352,8 @@ export function MultiSkuPanel() {
         separado_por: b?.separado_por ?? null, separado_em: b?.separado_em ?? null,
       });
     }
-    return linhas.sort((a, b) => (a.localizacao ?? "~").localeCompare(b.localizacao ?? "~") || a.sku.localeCompare(b.sku));
+    // sem endereçamento (pedido do dono, 14/dez): ordem pelo nome do produto
+    return linhas.sort((a, b) => (a.nome ?? a.sku).localeCompare(b.nome ?? b.sku, "pt-BR") || a.sku.localeCompare(b.sku));
   }, [filtrados, pickingBase]);
 
   // grupos de pedidos IGUAIS (mesma combinação sku×qtd), na ordem de prioridade
@@ -554,6 +557,45 @@ export function MultiSkuPanel() {
     await tagEImprimir(lib, "MULTI · picking");
   }
 
+  // ---------------------------------------------------------------- picking list em PDF
+  // Segue os filtros da tela (envio, empresa, prazo, situação, busca). Como a picking list da
+  // tela, entram só os pedidos SEM TAG (os com TAG já foram impressos/separados), a não ser que
+  // o filtro de situação peça os com TAG ou os impressos.
+  const pdfComTag = estado === "com_tag" || estado === "impressos";
+  const pdfPedidos = useMemo(() => (pdfComTag ? filtrados : filtrados.filter((p) => !p.tag_lote)), [filtrados, pdfComTag]);
+  const [pdfMontagem, setPdfMontagem] = useState<boolean>(() => {
+    try { return localStorage.getItem("separacao.multi.pdfMontagem") === "1"; } catch { return false; }
+  });
+  useEffect(() => { try { localStorage.setItem("separacao.multi.pdfMontagem", pdfMontagem ? "1" : "0"); } catch { /* noop */ } }, [pdfMontagem]);
+  function imprimirPickingPdf() {
+    const peds = pdfPedidos;
+    if (peds.length === 0) { toast.info("Nenhum pedido sem TAG nestes filtros para a picking list"); return; }
+    const w = window.open("", "_blank");
+    if (!w) { toast.error("O navegador bloqueou a nova aba: libere pop-ups para este site"); return; }
+    const filtros: string[] = [];
+    if (envios) filtros.push(`Envio: ${envios.join(", ")}`);
+    if (empresa !== "todas") filtros.push(`Empresa: ${empresa}`);
+    if (prazoFiltro.length) filtros.push(`Prazo: ${prazoFiltro.map((id) => FAIXAS_PRAZO.find((f) => f.id === id)?.label ?? id).join(", ")}`);
+    if (estado !== "todos") filtros.push(`Situação: ${ESTADOS.find(([id]) => id === estado)?.[1] ?? estado}`);
+    if (busca.trim()) filtros.push(`Busca: “${busca.trim()}”`);
+    const fora = filtrados.length - peds.length;
+    const agora = new Date();
+    const html = pickingListHtml({
+      impressoEm: `${agora.toLocaleDateString("pt-BR")} ${agora.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`,
+      impressoPor: perfil?.nome ?? null,
+      filtros,
+      montagem: pdfMontagem,
+      observacao: fora > 0 ? `${fora} pedido(s) com TAG ficaram de fora (já impressos). Para incluí-los, filtre Situação › Com TAG.` : null,
+      separado: pdfComTag ? {} : Object.fromEntries(pickingBase.map((r) => [r.sku, Number(r.qtd_separada ?? 0)])),
+      pedidos: [...peds].sort(porPrioridade).map((p) => ({
+        numero: p.numero_ecommerce, tiny: p.venda_numero, envio: p.tipo_envio, loja: p.loja,
+        prazo: p.ship_by_date, diasPrazo: p.dias_para_prazo, tag: p.tag_lote, chave: p.chave_combo,
+        itens: p.itens.map((i) => ({ sku: i.sku, nome: i.nome, qtd: Number(i.qtd), foto: i.foto })),
+      })),
+    });
+    escreverEImprimir(w, html);
+  }
+
   const selecionados = useMemo(() => grupos.filter((g) => sel.has(g.chave)).flatMap((g) => g.peds), [grupos, sel]);
   const toggleAberto = (k: string) => setAbertos((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const togglePedido = (id: number) => setPedidosAbertos((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -669,6 +711,12 @@ export function MultiSkuPanel() {
             {formatNumber(resumo.pedidos)} pedidos · {formatNumber(resumo.combos)} combinações · {formatNumber(resumo.unidades)} un · {formatNumber(resumo.semTag)} sem TAG · {formatNumber(resumo.impressos)} impressos
           </span>
           <div style={{ flex: 1 }} />
+          <BotaoPm style={{ height: 32, fontSize: 12 }} disabled={pdfPedidos.length === 0} onClick={imprimirPickingPdf}>
+            <Printer className="h-3.5 w-3.5" /> Picking list (PDF) · {formatNumber(pdfPedidos.length)} pedidos{filtrosAtivos ? " do filtro" : ""}
+          </BotaoPm>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--pm-t2)", cursor: "pointer" }}>
+            <input type="checkbox" checked={pdfMontagem} onChange={(e) => setPdfMontagem(e.target.checked)} /> incluir montagem dos pedidos
+          </label>
           <span style={{ fontSize: 12, fontWeight: 500, color: impressora?.estado === "offline" ? "var(--pm-r)" : "var(--pm-t2)" }}>
             Imprime em: {impressora?.nome ?? "escolha no topo"} · a mesma da Fila{impressora?.estado === "offline" ? " · offline" : ""}
           </span>
@@ -741,7 +789,7 @@ export function MultiSkuPanel() {
                           <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
                             <span style={{ fontSize: 13, fontWeight: 500, lineHeight: 1.3, whiteSpace: "normal", overflowWrap: "anywhere" }}>{i.nome ?? i.sku}</span>
                             <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 3, fontSize: 11, color: "var(--pm-t2)", marginTop: 2 }}>
-                              {i.localizacao && <><MapPin className="h-3 w-3" /><b style={{ ...MONO, fontWeight: 600 }}>{i.localizacao}</b> ·</>} SKU {i.sku}
+                              SKU {i.sku}
                             </span>
                           </span>
                         </div>
@@ -792,7 +840,7 @@ export function MultiSkuPanel() {
               <div style={{ ...cartao, display: "flex", flexDirection: "column", minWidth: 0, gridColumn: "span 1" }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 10px", padding: "12px 14px" }}>
                   <span style={{ fontSize: 14, fontWeight: 600 }}>1. Buscar na prateleira</span>
-                  <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>{picking.length} SKUs · {formatNumber(totSep)} de {formatNumber(totNec)} un separadas · ordem de localização</span>
+                  <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>{picking.length} SKUs · {formatNumber(totSep)} de {formatNumber(totNec)} un separadas</span>
                   <div style={{ flex: 1 }} />
                   <BotaoPm style={{ height: 32, fontSize: 12 }} disabled={picking.length === 0} onClick={() => void marcarTudoSeparado()}>Marcar tudo separado</BotaoPm>
                   <BotaoPm style={{ height: 32, fontSize: 12 }} disabled={picking.length === 0} onClick={() => void zerarPicking()}><RotateCcw className="h-3.5 w-3.5" /> Zerar</BotaoPm>
@@ -804,7 +852,6 @@ export function MultiSkuPanel() {
                   const val = editando[r.sku] ?? String(sep);
                   return (
                     <div key={r.sku} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, padding: "10px 14px", borderTop: "1px solid var(--pm-b)", background: ok ? "var(--pm-gs)" : "transparent" }}>
-                      <span style={{ ...MONO, minWidth: 56, height: 32, padding: "0 8px", borderRadius: 8, background: "var(--pm-t)", color: "var(--pm-s)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700 }}>{r.localizacao ?? "—"}</span>
                       <Foto src={r.foto} alt={r.nome ?? r.sku} tam={44} />
                       <div style={{ display: "flex", flexDirection: "column", flex: "1 1 160px", minWidth: 0 }}>
                         <span title={r.nome ?? ""} style={{ fontSize: 13.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.nome ?? r.sku}</span>
@@ -921,6 +968,13 @@ export function MultiSkuPanel() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" className="h-9 gap-1.5" disabled={pdfPedidos.length === 0} onClick={imprimirPickingPdf}
+            title="Abre a picking list dos pedidos dos filtros atuais para imprimir ou salvar em PDF">
+            <Printer className="h-3.5 w-3.5" /> Picking list (PDF) · {formatNumber(pdfPedidos.length)}
+          </Button>
+          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer whitespace-nowrap">
+            <input type="checkbox" checked={pdfMontagem} onChange={(e) => setPdfMontagem(e.target.checked)} /> montagem dos pedidos
+          </label>
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             <Input className="h-9 pl-8 text-sm bg-card w-[220px]" placeholder="Pedido, TAG, SKU ou nome" value={busca} onChange={(e) => setBusca(e.target.value)} />
@@ -1068,7 +1122,7 @@ export function MultiSkuPanel() {
                             : <div className="w-12 h-12 rounded-md border bg-muted flex items-center justify-center shrink-0"><PackageIcon className="h-5 w-5 text-muted-foreground" /></div>}
                           <div className="min-w-0">
                             <div className="text-[12.5px] font-medium truncate">{i.nome ?? i.sku}</div>
-                            <div className="text-[11px] text-muted-foreground font-mono">{i.sku} · <b className="text-foreground">×{formatNumber(i.qtd)}</b>{i.localizacao ? <> · <MapPin className="inline h-3 w-3" /> {i.localizacao}</> : null}</div>
+                            <div className="text-[11px] text-muted-foreground font-mono">{i.sku} · <b className="text-foreground">×{formatNumber(i.qtd)}</b></div>
                           </div>
                         </div>
                       ))}
@@ -1151,7 +1205,7 @@ export function MultiSkuPanel() {
             ) : (
               <table className="w-full text-[12.5px]">
                 <thead className="bg-muted/60 text-[11px] uppercase tracking-wide text-muted-foreground">
-                  <tr><th className="p-2 text-left">Local</th><th className="p-2 text-left">Produto</th><th className="p-2 text-right">Necessário</th><th className="p-2 text-right">Pedidos</th><th className="p-2 text-right w-[140px]">Separado</th></tr>
+                  <tr><th className="p-2 text-left">Produto</th><th className="p-2 text-right">Necessário</th><th className="p-2 text-right">Pedidos</th><th className="p-2 text-right w-[140px]">Separado</th></tr>
                 </thead>
                 <tbody>
                   {picking.map((r) => {
@@ -1160,7 +1214,6 @@ export function MultiSkuPanel() {
                     const val = editando[r.sku] ?? String(sep);
                     return (
                       <tr key={r.sku} className={cn("border-t border-border/60", completo && "bg-emerald-50/60 dark:bg-emerald-950/20")}>
-                        <td className="p-2 font-mono text-[11.5px] whitespace-nowrap">{r.localizacao ?? "—"}</td>
                         <td className="p-2">
                           <div className="flex items-center gap-2 min-w-0">
                             {r.foto ? <img src={r.foto} alt="" className="w-9 h-9 rounded-md object-cover border bg-muted shrink-0" />

@@ -502,6 +502,16 @@ localização/foto, loja, prazo, TAG, estado de impressão):
   (regra de ouro: já impresso não sai), identificadora por TAG no fim; barra
   de progresso com espera da impressora igual à da fila.
 
+- **Picking list em PDF (14/dez/2026, pedido do dono):** botão "Picking list (PDF) · N pedidos" no topo da aba
+  (`src/components/separacao/pickingListHtml.ts`, só HTML; abre numa aba e chama a impressão). Segue os filtros da tela
+  (envio, empresa, prazo, situação, busca) e, como a picking list da tela, só pedidos SEM TAG (com o filtro Situação ›
+  Com TAG/Impressos entram os com TAG). Parte 1 = produtos com foto, em ordem de nome, quantidade a pegar (desconta o
+  "já separado" da tela) e colunas Peguei/OK; parte 2 "Montar os pedidos" é OPCIONAL (caixa ao lado do botão,
+  `localStorage separacao.multi.pdfMontagem`): pedidos iguais juntos, foto e quantidade de cada produto (SKU repetido
+  no pedido aparece somado) e os números dos pedidos. **Sem endereçamento:** a localização saiu da folha e da tela do
+  Multi SKU (decisão do dono); a picking list da tela ordena pelo nome. PDF salvo fica pesado (~7 MB): as fotos do Tiny
+  vêm em tamanho original.
+
 ## 5.0.2 Falta de estoque → balanço 0 no Tiny → conferência na Shopee (17/set/2026)
 
 Pedido do dono: ao reportar falta, **zerar o estoque no Tiny** (senão o Tiny
