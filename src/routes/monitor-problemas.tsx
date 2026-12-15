@@ -120,7 +120,7 @@ function Problemas() {
                       {vencido ? `vencido ${dataCurta(l.vence)}` : hojeV ? "hoje" : dataCurta(l.vence)}
                     </td>
                     <td>{l.situacao_tiny ?? (l.motivo === "tiny" ? "fora do Tiny" : "—")}</td>
-                    <td>{l.status_mkt ?? "—"}{l.tag ? ` · TAG ${l.tag}` : ""}</td>
+                    <td>{l.motivo === "impressao" ? `impressão: ${l.status_mkt ?? "?"}` : l.status_mkt ?? "—"}{l.tag ? ` · TAG ${l.tag}` : ""}</td>
                   </tr>
                 );
               })}
