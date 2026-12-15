@@ -29,7 +29,7 @@ import {
 
 const ESTADO_ITEM_PT: Record<string, string> = { ok: "ok", furado: "furado", faltando: "faltando", quebrado: "quebrado", errado: "errado", vazado: "vazado" };
 
-import { nomeMotivoDisputa, provaMotivoDisputa } from "@/lib/shopeeDevolucao";
+import { motivoDisputaDeTeste, nomeMotivoDisputa, provaMotivoDisputa } from "@/lib/shopeeDevolucao";
 interface MotivoDisputa {
   dispute_reason: number;
   dispute_requirement: string | null;
@@ -85,7 +85,7 @@ export function PainelCaso({ caso, causas, onFechar, onMudou, embutido }: { caso
       return (d.motivos ?? []) as MotivoDisputa[];
     },
   });
-  const motivos = motivosQ.data ?? [];
+  const motivos = (motivosQ.data ?? []).filter((m) => !motivoDisputaDeTeste(m));
   const motivoSel = motivos.find((m) => String(m.dispute_reason) === dispMotivo) ?? motivos[0];
   const evidenciaObrigatoria = (motivoSel?.evidence_module_list ?? []).some((m) => m.is_required);
 

@@ -205,30 +205,59 @@ export function statusDevolucaoProduto(d: InfoDevolucao | undefined): Rotulo | n
 
 // ---------------------------------------------------------------------------
 // Motivos de disputa (get_return_dispute_reason). A Shopee NÃO devolve o nome do
-// motivo, só o número e o que exige de prova — e o 46 vem sem texto nenhum
-// (09/nov/2026: a lista mostrava "46 ·"). O nome sai da prova pedida.
+// motivo, só o número e o que exige de prova. Os números mudam de loja para loja:
+// a Ottz usa 46–56 e a Bumi 81–89 para os mesmos motivos (conferido em 15/dez/2026),
+// e o "outro motivo" vem com a prova em inglês. Por isso o nome sai primeiro do
+// texto da prova; a tabela por número é só reserva. O 81 da Bumi vem como "live test"
+// (registro de teste da Shopee) e fica fora da lista.
 // ---------------------------------------------------------------------------
 const NOME_MOTIVO_DISPUTA: Record<number, string> = {
+  46: "Outro motivo, sem foto (a Shopee não informa o nome)",
   47: "Produto voltou com dano ou problema",
   48: "Pacote voltou vazio ou faltando item",
   49: "Produto que voltou é diferente do anunciado",
-  50: "Outro motivo (com prova)",
+  50: "Outro motivo (com foto ou vídeo)",
   53: "Enviei o pedido completo (itens e identificação do pedido)",
   54: "Tenho foto ou vídeo da expedição",
+  55: "Problema no tipo de embalagem ou pacote",
   56: "Produto voltou com sinais de uso",
+  82: "Produto voltou com dano ou problema",
+  83: "Pacote voltou vazio ou faltando item",
+  84: "Produto que voltou é diferente do anunciado",
+  86: "Outro motivo (com foto ou vídeo)",
+  89: "Produto voltou com sinais de uso",
 };
-export function nomeMotivoDisputa(m: { dispute_reason: number; dispute_requirement?: string | null; evidence_module_list?: { requirement: string; is_required: boolean }[] | null }): string {
+type MotivoD = { dispute_reason: number; dispute_requirement?: string | null; evidence_module_list?: { requirement: string; is_required: boolean }[] | null };
+const textoMotivo = (m: MotivoD) => [m.dispute_requirement ?? "", ...(m.evidence_module_list ?? []).map((x) => x.requirement ?? "")].join(" ").replace(/\s+/g, " ").trim();
+/** Registro de teste da Shopee ("live test"): não é motivo de verdade e não deve ser escolhido. */
+export const motivoDisputaDeTeste = (m: MotivoD) => /^live test$/i.test(textoMotivo(m)) || /\blive test\b/i.test(m.evidence_module_list?.[0]?.requirement ?? "");
+function nomePelaProva(t: string): string | null {
+  const x = t.toLowerCase();
+  if (/evid[eê]ncias de uso/.test(x)) return "Produto voltou com sinais de uso";
+  if (/pacote vazio/.test(x)) return "Pacote voltou vazio ou faltando item";
+  if (/diferente do item no an[uú]ncio/.test(x)) return "Produto que voltou é diferente do anunciado";
+  if (/dano ?\/ ?problema/.test(x)) return "Produto voltou com dano ou problema";
+  if (/submit evidences|upload evidence/.test(x)) return "Outro motivo (com foto ou vídeo)";
+  return null;
+}
+export function nomeMotivoDisputa(m: MotivoD): string {
+  const pelaProva = nomePelaProva(textoMotivo(m));
+  if (pelaProva) return pelaProva;
   const fixo = NOME_MOTIVO_DISPUTA[m.dispute_reason];
   if (fixo) return fixo;
   const prova = m.evidence_module_list?.[0]?.requirement?.trim();
   if (prova) return prova.replace(/\s+/g, " ").slice(0, 90);
   const texto = (m.dispute_requirement ?? "").trim().split("\n")[0];
   if (texto) return texto.slice(0, 90);
-  return `Motivo ${m.dispute_reason} — a Shopee não informa o nome (não exige foto)`;
+  return `Outro motivo, sem foto (nº ${m.dispute_reason}; a Shopee não informa o nome)`;
 }
+/** Traduz a prova que a Shopee pede quando ela vem em inglês. */
+const traduzProva = (t: string) => t
+  .replace(/Submit evidences \(photo\/video\) that will support your request/i, "Envie fotos ou vídeos que comprovem o seu pedido")
+  .replace(/Please upload evidence as requested\.?/i, "Envie as provas pedidas");
 /** O que a Shopee pede de prova para o motivo (texto para mostrar embaixo da lista). */
 export function provaMotivoDisputa(m: { dispute_requirement?: string | null; evidence_module_list?: { requirement: string; is_required: boolean }[] | null } | undefined): string | null {
   if (!m) return null;
-  const mods = (m.evidence_module_list ?? []).map((x) => `${x.requirement.replace(/\s+/g, " ").trim()}${x.is_required ? " (obrigatório)" : ""}`);
+  const mods = (m.evidence_module_list ?? []).map((x) => `${traduzProva(x.requirement.replace(/\s+/g, " ").trim())}${x.is_required ? " (obrigatório)" : ""}`);
   return mods.length ? mods.join(" · ") : null;
 }

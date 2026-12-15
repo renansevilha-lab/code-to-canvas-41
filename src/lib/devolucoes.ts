@@ -121,7 +121,7 @@ export const MOTIVO_PT: Record<string, string> = {
   DIFF: "Diferente do anunciado", NOT_AS_DESCRIBED: "Diferente do anunciado", CHANGE_MIND: "Desistiu da compra",
   ITEM_FAKE: "Alega falsificado", COUNTERFEIT: "Alega falsificado", USED: "Alega usado", EXPIRED_PRODUCT: "Produto vencido",
   SPILLED_CONTENTS: "Conteúdo vazou", DAMAGED_OTHERS: "Chegou danificado", ITEM_NOT_FIT: "Não serviu",
-  SUSPICIOUS_PARCEL: "Pacote violado", OTHER: "Outro",
+  SUSPICIOUS_PARCEL: "Pacote violado", OUTER_DAMAGED_PACKAGE: "Embalagem externa danificada", OTHER: "Outro",
   // ML
   repentant_buyer: "Comprador desistiu", undelivered_repentant_buyer: "Desistiu antes de receber",
   different_item_other: "Recebeu outro produto", different_than_published: "Diferente do anúncio",
@@ -130,6 +130,18 @@ export const MOTIVO_PT: Record<string, string> = {
   respondent_unanswered: "Vendedor não respondeu", estimated_delivery_out_of_time: "Entrega fora do prazo",
   change_receiver_address: "Mudou o endereço", undelivered_other: "Não entregue (outro)",
   delivered_but_not_receive_package: "Consta entregue, não recebeu", selected_wrong_product: "Escolheu o produto errado",
+  delivery_date_changed: "Data de entrega mudou", need_earlier_delivery: "Precisava receber antes",
+  other_cancellation_unspecified_reason: "Cancelou sem informar o motivo", other_cancellation_reason: "Cancelou (outro motivo)",
+  shipping_address_change: "Mudou o endereço de entrega", better_price_found: "Achou preço melhor",
+  seller_not_responding: "Vendedor não respondeu", purchase_better_product_found: "Achou produto melhor",
+  delivery_date_not_met: "Não entregou na data", different_color_or_size: "Cor ou tamanho diferente",
+  not_working_item: "Produto não funciona", selected_wrong_quantity: "Escolheu a quantidade errada",
+  purchase_regret: "Desistiu da compra", other_delivery_timing_reason: "Prazo de entrega (outro)",
+  other_purchase_no_longer_wanted_reason: "Não quer mais (outro)", listing_error: "Erro no anúncio",
+  selected_wrong_product_features: "Escolheu característica errada", purchase_wrong_item: "Comprou o produto errado",
+  delivery_or_pickup_method_change: "Mudou a forma de entrega", empty_box: "Caixa vazia",
+  unclear_delivery_date: "Data de entrega pouco clara", damaged_package_missing_accessories: "Embalagem danificada, faltou acessório",
+  other_product_change_reason: "Quer trocar o produto (outro)", purchase_later_preferred: "Prefere comprar depois",
 };
 export const motivoPt = (m: string | null) => (m ? MOTIVO_PT[m] ?? m.replace(/_/g, " ") : "—");
 
