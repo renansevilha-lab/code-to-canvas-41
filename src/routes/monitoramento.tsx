@@ -25,6 +25,7 @@ import { rotuloCanal } from "@/lib/canais";
 import { confirmarSep, HostDialogosSep } from "@/components/separacao/ui/dialogos";
 import { reimprimirEtiquetasDaTag } from "@/lib/imprimirEtiquetas";
 import { listarImpressoras } from "@/lib/impressoras";
+import { acharLoteDaTag, imprimirIdentificadorApi } from "@/lib/identificador";
 
 // ============================================================================
 // Monitoramento de Lotes de Separação — painel de bancada ao vivo.
@@ -878,7 +879,7 @@ function MonitoramentoNovo() {
     try { nome = (await listarImpressoras()).find((x) => x.printer_id === printerId)?.nome ?? nome; } catch { /* segue com o id */ }
     const ok = await confirmarSep({
       kicker: "Reimprimir etiquetas", titulo: `Reimprimir todas as etiquetas da TAG ${lote.tag}?`,
-      resumo: `${num(lote.qtd_pedidos)} pedido(s) · sai na ${nome}.`,
+      resumo: `${num(lote.qtd_pedidos)} pedido(s) + a etiqueta identificadora · sai na ${nome}.`,
       aviso: "As etiquetas que já saíram vão sair de novo. Use só se o papel se perdeu ou saiu com defeito.",
       perigo: true, okTxt: "Reimprimir",
     });
@@ -886,6 +887,10 @@ function MonitoramentoNovo() {
     setReimprimindo(lote.tag);
     try {
       const r = await reimprimirEtiquetasDaTag(lote.tag, printerId, nome);
+      // a identificadora sai depois das etiquetas (fica por cima da pilha da TAG)
+      const loteRow = await acharLoteDaTag(lote.tag, undefined);
+      if (loteRow) await imprimirIdentificadorApi(loteRow, printerId);
+      else toast.warning(`Identificadora da TAG ${lote.tag} não saiu`, { description: "TAG não encontrada no registro de lotes." });
       void registrarSeparacaoLog({
         evento: "etiqueta_impressa", usuario: perfil?.nome ?? null, tag: lote.tag,
         detalhe: { via: "monitoramento-reimprimir", forcar: true, enviadas: r.enviadas },
