@@ -153,7 +153,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
 
         <div className="tvx-avisos">
           <div className="tvx-aviso alerta"><b>!</b><span>NÃO IMPRIMIR MUITAS TAGS DE UMA VEZ</span></div>
-          <div className="tvx-aviso info"><b>!</b><span>Cada um use seu próprio usuário: etiqueta impressa já conta como embalado, no nome de quem imprimiu.</span></div>
+          <div className="tvx-aviso info"><b>!</b><span>Cada um use seu próprio usuário: o embalado fica no nome de quem está logado.</span></div>
         </div>
 
         <div className="tvx-linha tvx-l1" style={{ gridTemplateColumns: `repeat(${Math.max(1, d.cortes.length)}, 1fr)` }}>
@@ -194,16 +194,15 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
 
         <div className="tvx-linha tvx-l3">
           <div className="tvx-cx">
-            <p className="tvx-rot">Quem embalou (finalizou a TAG)</p>
+            <p className="tvx-rot">Quem embalou</p>
             <div className="tvx-lista">
               {d.embalados.pessoas.length === 0 && <div className="tvx-nada">Ninguém embalou ainda hoje.</div>}
-              {d.embalados.pessoas.slice(0, 3).map((pe) => {
+              {d.embalados.pessoas.slice(0, 6).map((pe) => {
                 const maior = Math.max(1, ...d.embalados.pessoas.map((x) => n(x.pedidos)));
                 return (
                   <div className="tvx-pes" key={pe.nome}>
-                    <div className="tvx-nome"><span>{pe.nome}</span><b>{fmt(pe.pedidos)}</b></div>
+                    <div className="tvx-nome"><span>{pe.nome}</span><small>{fmt(pe.unidades)} un · {horaSP(pe.ultimo)}</small><b>{fmt(pe.pedidos)}</b></div>
                     <div className="tvx-trilho"><span style={{ width: `${(n(pe.pedidos) / maior) * 100}%` }} /></div>
-                    <div className="tvx-det">{fmt(pe.unidades)} unidades · último às {horaSP(pe.ultimo)}</div>
                   </div>
                 );
               })}
