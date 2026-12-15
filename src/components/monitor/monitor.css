@@ -282,9 +282,12 @@
 /* 15/dez: filtro de período em "Quem embalou" e motivos clicáveis */
 .tvx-rot-linha { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 0.5); margin-bottom: calc(var(--u) * 0.45); }
 .tvx-rot-linha .tvx-rot { margin: 0; white-space: nowrap; }
-.tvx-chips { display: flex; gap: calc(var(--u) * 0.25); flex-wrap: wrap; justify-content: flex-end; }
-.tvx-chip { font: inherit; font-size: calc(var(--u) * 0.72); font-weight: 600; color: var(--suave); background: var(--painel2); border: 1px solid transparent; border-radius: 999px; padding: calc(var(--u) * 0.12) calc(var(--u) * 0.55); cursor: pointer; }
-.tvx-chip:hover { color: var(--tinta); }
-.tvx-chip.on { color: var(--tinta); border-color: var(--verde); }
+.tvx-per { display: flex; align-items: center; gap: calc(var(--u) * 0.3); flex: none; }
+.tvx-per span { font-size: calc(var(--u) * 0.85); font-weight: 700; color: var(--tinta); min-width: calc(var(--u) * 5.4); text-align: center; white-space: nowrap; }
+.tvx-per button { font: inherit; font-size: calc(var(--u) * 1); line-height: 1; font-weight: 800; color: var(--tinta); background: var(--painel2); border: 0; border-radius: 999px; width: calc(var(--u) * 1.6); height: calc(var(--u) * 1.6); cursor: pointer; }
+.tvx-per button:disabled { opacity: 0.25; cursor: default; }
+/* linhas dos cortes não podem ser espremidas (ficavam cortadas pela metade) */
+.tvx-corte .tvx-det, .tvx-novos { flex-shrink: 0; }
+.tvx-corte .tvx-num { font-size: calc(var(--u) * 5.6); }
 .tvx-motivos li.clica { cursor: pointer; }
 .tvx-motivos li.clica:hover span { text-decoration: underline; }

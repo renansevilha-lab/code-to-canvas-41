@@ -94,6 +94,7 @@ type Pessoa = { nome: string; pedidos: number; unidades: number; ultimo: string;
 /** "Quem embalou" com filtro de período. */
 function QuemEmbalou({ hoje, agora }: { hoje: Pessoa[]; agora: Date }) {
   const [per, setPer] = useState<PeriodoEmb>("hoje");
+  const idx = PERIODOS_EMB.findIndex(([id]) => id === per);
   const [de, ate] = intervaloEmb(per, agora);
   const q = useQuery({
     queryKey: ["tv-expedicao", "embaladores", de, ate],
@@ -113,10 +114,10 @@ function QuemEmbalou({ hoje, agora }: { hoje: Pessoa[]; agora: Date }) {
     <div className="tvx-cx">
       <div className="tvx-rot-linha">
         <p className="tvx-rot">Quem embalou{total > 0 ? ` · ${fmt(total)}` : ""}</p>
-        <div className="tvx-chips">
-          {PERIODOS_EMB.map(([id, rot]) => (
-            <button key={id} type="button" className={"tvx-chip" + (per === id ? " on" : "")} onClick={() => setPer(id)}>{rot}</button>
-          ))}
+        <div className="tvx-per">
+          <button type="button" aria-label="Período anterior" disabled={idx === PERIODOS_EMB.length - 1} onClick={() => setPer(PERIODOS_EMB[idx + 1][0])}>‹</button>
+          <span>{PERIODOS_EMB[idx][1]}</span>
+          <button type="button" aria-label="Período seguinte" disabled={idx === 0} onClick={() => setPer(PERIODOS_EMB[idx - 1][0])}>›</button>
         </div>
       </div>
       <div className="tvx-lista">
