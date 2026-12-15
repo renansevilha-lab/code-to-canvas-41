@@ -10,6 +10,7 @@ import { supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY } from "@/inte
 import { cn } from "@/lib/utils";
 import { dataHoraBR } from "@/lib/fiscal";
 import { usePerfil } from "@/hooks/usePerfil";
+import { VinculosProduto } from "@/components/estoque/VinculosProduto";
 
 export const N = (v: number | null | undefined, casas = 0) => (v == null ? "—" : Number(v).toLocaleString("pt-BR", { maximumFractionDigits: casas }));
 export const BRL = (v: number | null | undefined) => (v == null ? "—" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
@@ -63,11 +64,12 @@ export function DetalheProduto({ sku, sis, onMudou }: { sku: string; sis: Sis | 
   const qc = useQueryClient();
   const { perfil } = usePerfil();
   const admin = !!perfil?.modulos.includes("todos");
+  const [ativar, setAtivar] = useState(false);
   const q = useQuery({
     queryKey: ["estoque-produto", sku], staleTime: 0, gcTime: 0, placeholderData: undefined,
     queryFn: async () => { const r = await chamarEstoque<Detalhe>({ modulo: "produto", sku }); if (!r.ok || !r.j) throw new Error((r.j as any)?.erro ?? `não foi possível ler (${r.status})`); return r.j; },
   });
-  const recarregar = () => { void qc.invalidateQueries({ queryKey: ["estoque-produto", sku] }); onMudou(); };
+  const recarregar = () => { void qc.invalidateQueries({ queryKey: ["estoque-produto", sku] }); void qc.invalidateQueries({ queryKey: ["estoque-vinculos", sku] }); onMudou(); };
   if (q.isLoading) return <div className="gz-nota" style={{ padding: 16 }}>Lendo o Tiny agora…</div>;
   if (q.error || !q.data) return <div className="gz-nota" style={{ padding: 16, color: VERMELHO }}>{String((q.error as Error)?.message ?? "sem dados")}</div>;
   const d = q.data;
@@ -112,7 +114,8 @@ export function DetalheProduto({ sku, sis, onMudou }: { sku: string; sis: Sis | 
         </section>
       </div>
       {!sis && fisico && d.tiny.ok && d.tiny.geral && <Lancar sku={sku} saldo={d.tiny.geral.saldo} onFeito={recarregar} />}
-      {!sis && fisico && admin && <AtivarSistema sku={sku} saldoTiny={d.tiny.geral?.saldo ?? null} onFeito={recarregar} />}
+      <VinculosProduto sku={sku} tipo={String(d.produto.tipo ?? "S")} controladoAqui={!!sis} admin={admin} abrirAtivar={() => setAtivar(true)} />
+      {!sis && fisico && admin && ativar && <AtivarSistema sku={sku} saldoTiny={d.tiny.geral?.saldo ?? null} onFeito={() => { setAtivar(false); recarregar(); }} onCancelar={() => setAtivar(false)} />}
       <section className="flex flex-col gap-2">
         <h3 className="gz-h2" style={{ fontSize: 14 }}>{sis ? `O que o sistema lançou no Tiny nos últimos ${d.dias} dias (antes do controle pelo sistema)` : `O que o sistema lançou nos últimos ${d.dias} dias`}</h3>
         {!extratoTiny.length ? <span className="gz-nota">Nenhum lançamento do sistema neste produto no período.</span> : (
@@ -379,8 +382,7 @@ function LancarSistema({ sku, saldo, onFeito }: { sku: string; saldo: number; on
 }
 
 /** Só o administrador: passar um produto para o controle pelo sistema, com o saldo contado de partida. */
-function AtivarSistema({ sku, saldoTiny, onFeito }: { sku: string; saldoTiny: number | null; onFeito: () => void }) {
-  const [aberto, setAberto] = useState(false);
+function AtivarSistema({ sku, saldoTiny, onFeito, onCancelar }: { sku: string; saldoTiny: number | null; onFeito: () => void; onCancelar: () => void }) {
   const [qtd, setQtd] = useState("");
   const [obs, setObs] = useState("");
   const [ocupado, setOcupado] = useState(false);
@@ -399,12 +401,10 @@ function AtivarSistema({ sku, saldoTiny, onFeito }: { sku: string; saldoTiny: nu
     toast.success(`${sku} agora é controlado pelo sistema (saldo ${N((data as { saldo?: number } | null)?.saldo ?? n)})`);
     onFeito();
   }
-  if (!aberto) {
-    return <button type="button" className="gz-btn gz-btn--text" style={{ alignSelf: "flex-start" }} onClick={() => setAberto(true)}>Controlar este produto só pelo sistema…</button>;
-  }
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="gz-h2" style={{ fontSize: 14 }}>Controlar só pelo sistema</h3>
+      <h3 className="gz-h2" style={{ fontSize: 14 }}>Vincular ao estoque do sistema</h3>
+      <span className="gz-nota">Informe o saldo contado agora na prateleira: é o ponto de partida do estoque do sistema.</span>
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1" style={{ width: 170 }}><span className="gz-nota">Saldo contado agora</span>
           <input style={campo} inputMode="decimal" value={qtd} onChange={(e) => setQtd(e.target.value)} placeholder={saldoTiny != null ? `Tiny diz ${N(saldoTiny)}` : "unidades"} />
@@ -412,8 +412,8 @@ function AtivarSistema({ sku, saldoTiny, onFeito }: { sku: string; saldoTiny: nu
         <label className="flex flex-col gap-1" style={{ flex: 1, minWidth: 240 }}><span className="gz-nota">Observação (opcional)</span>
           <input style={campo} value={obs} maxLength={200} onChange={(e) => setObs(e.target.value)} placeholder="ex.: contagem da prateleira em 07/12" />
         </label>
-        <button type="button" className="gz-btn gz-btn--primary" disabled={!valido || ocupado} onClick={() => void ativar()}>{ocupado ? "Ativando…" : "Ativar"}</button>
-        <button type="button" className="gz-btn gz-btn--text" onClick={() => setAberto(false)}>cancelar</button>
+        <button type="button" className="gz-btn gz-btn--primary" disabled={!valido || ocupado} onClick={() => void ativar()}>{ocupado ? "Vinculando…" : "Vincular"}</button>
+        <button type="button" className="gz-btn gz-btn--text" onClick={onCancelar}>cancelar</button>
       </div>
     </section>
   );

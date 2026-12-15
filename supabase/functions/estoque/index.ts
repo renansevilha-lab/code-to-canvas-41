@@ -1,5 +1,14 @@
 // ============================================================================
-// Edge Function: estoque v7 (09/dez/2026, pedido do dono)
+// Edge Function: estoque v8 (15/dez/2026, pedido do dono)
+// v8: ENVIO DO ESTOQUE DO SISTEMA À SHOPEE E AO MERCADO LIVRE, configurável por produto. ?modulo=enviar[&mkt=shopee|ml]
+//   [&confirmar=1] (cron "estoque-enviar-marketplaces" a cada 10 min; enviar-shopee segue valendo = só Shopee). Produtos e
+//   marketplaces em estoque_envio_config (por produto controlado pelo sistema: shopee, ml, reserva); anúncios achados pelo
+//   SKU (espelhos + envios do app) e pelos vínculos manuais de estoque_envio_vinculo. Mercado Livre: estoque distribuído do
+//   user product, SÓ a linha do galpão (seller_warehouse; PUT /user-products/{id}/stock/type/seller_warehouse com x-version,
+//   relê para conferir); o Full (meli_facility) é do CD do ML e nunca é mexido; anúncio só Full ou com variações antigas é
+//   pulado. Registro em debug_fulfillment (estoque-envio-shopee / estoque-envio-ml). Com login (galpão/financeiro):
+//   vinculos {sku}, envio-config {sku, shopee, ml, reserva}, ler-anuncio {marketplace, conta, item_id},
+//   vincular {marketplace, conta, item_id, model_id, sku}, desvincular {id} (tela /estoque › produto › Vínculos).
 // v7: SAÍDA NO TINY DOS KITS CADASTRADOS SÓ NO APP. ?modulo=kits-app[&confirmar=1] — kit que existe só no app
 //   (produto_cadastro_app, tipo K, sem id do Tiny; ex.: KITDENT-* = creme dental Bumi + espuma 15511 + dedeira 14074) não
 //   é conhecido pelo Tiny, então a venda dele não baixa nada lá. Para cada venda VÁLIDA que sai do galpão (Shopee/ML/
@@ -335,11 +344,14 @@ async function kitsApp(enviar: boolean, inicio: number) {
   return { ok: problemas.length === 0, enviar, vendas: esperado.size, enviados: res.filter((x) => x.ok).length, itens: res, problemas };
 }
 
-// ---------------------------------------------------------------- v6: envio do estoque do sistema à Shopee
+// ---------------------------------------------------------------- v8: envio do estoque do sistema aos marketplaces
+// (v6 só Shopee com a lista fixa 16876/16877; v8 = configuração por produto em estoque_envio_config, Mercado Livre e
+//  vínculo manual de anúncio em estoque_envio_vinculo.)
 const SHOPEE_HOST = "https://partner.shopeemobile.com";
-// Produtos base cujo estoque o app manda à Shopee (decisão do dono, 08/dez: só a família Ecoprime; o 16069 segue pelo Tiny).
-const ENVIA_SHOPEE = new Set(["16876", "16877"]);
+const ML_HOST = "https://api.mercadolibre.com";
 const RESERVA_PADRAO = 10; // unidades do produto base que nunca são anunciadas (decisão do dono, 08/dez/2026)
+const CONTAS_SHOPEE: Record<string, string> = { "522186766": "Shopee Ottz", "759046323": "Shopee Bumi" };
+const CONTAS_ML: Record<string, string> = { "1107117809": "Mercado Livre Ottz", "1299638625": "Mercado Livre SVL" };
 async function hmacHex(key: string, msg: string): Promise<string> {
   const enc = new TextEncoder();
   const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -370,85 +382,333 @@ async function shopee(c: CtxS, metodo: "GET" | "POST", path: string, dados: Reco
 const somaVendedor = (x: any): number | null => Array.isArray(x?.stock_info_v2?.seller_stock)
   ? x.stock_info_v2.seller_stock.reduce((t: number, e: any) => t + (Number(e?.stock) || 0), 0) : null;
 
-/** Estoque disponível dos produtos controlados pelo sistema → anúncios da Shopee (as duas lojas).
- *  disponível do SKU = piso((saldo do produto base − reserva) ÷ unidades do kit). Lê cada anúncio AO VIVO e só manda o
- *  que está diferente. Sem `enviar` = simulação (nada é mandado). */
-async function enviarShopee(enviar: boolean, reserva: number, inicio: number) {
+async function tokenMl(conta: string): Promise<string> {
+  for (let t = 0; t < 3; t++) {
+    const { data, error } = await db.from("oauth_tokens_ml").select("access_token").eq("user_id", Number(conta)).maybeSingle();
+    if (!error && data?.access_token) return String(data.access_token);
+    if (!error) break;
+    await pausa(600);
+  }
+  throw new Error(`token do Mercado Livre não encontrado para a conta ${conta}`);
+}
+async function ml(token: string, metodo: "GET" | "PUT", path: string, corpo?: unknown, extra?: Record<string, string>) {
+  const r = await fetch(ML_HOST + path, {
+    method: metodo, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(extra ?? {}) },
+    body: corpo === undefined ? undefined : JSON.stringify(corpo),
+  });
+  const txt = await r.text();
+  let body: any; try { body = JSON.parse(txt); } catch { body = { message: txt.slice(0, 300) }; }
+  return { status: r.status, body, versao: r.headers.get("x-version") };
+}
+
+type Cfg = { shopee: boolean; ml: boolean; reserva: number };
+type Alvo = { base: string; qtd: number; disponivel: number };
+type Vinc = { id: number; marketplace: string; conta: string; item_id: string; model_id: string; sku: string; item_nome: string | null; model_nome: string | null; criado_por: string | null; criado_em: string };
+/** produtos configurados + kits de um componente só deles, com o disponível de cada um */
+async function carregarAlvo(reservaForcada?: number) {
   await db.rpc("estoque_sistema_sincronizar").then(() => null, () => null);
-  const { data: saldos, error: e1 } = await db.from("view_estoque_sistema_saldo").select("sku, saldo");
-  if (e1) throw new Error("não consegui ler o saldo do sistema: " + e1.message);
-  const base = new Map<string, number>((saldos ?? []).filter((x: any) => ENVIA_SHOPEE.has(String(x.sku))).map((x: any) => [String(x.sku), Number(x.saldo) || 0]));
-  if (!base.size) return { ok: true, enviar, produtos: [], anuncios: [], aviso: "nenhum produto controlado pelo sistema" };
-  const { data: kits, error: e2 } = await db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_componente", [...base.keys()]);
+  const [cf, sd] = await Promise.all([
+    db.from("estoque_envio_config").select("sku, shopee, ml, reserva"),
+    db.from("view_estoque_sistema_saldo").select("sku, saldo"),
+  ]);
+  if (cf.error) throw new Error("não consegui ler a configuração do envio: " + cf.error.message);
+  if (sd.error) throw new Error("não consegui ler o saldo do sistema: " + sd.error.message);
+  const saldo = new Map<string, number>(((sd.data ?? []) as any[]).map((x) => [String(x.sku), Number(x.saldo) || 0]));
+  const cfg = new Map<string, Cfg>();
+  for (const c of (cf.data ?? []) as any[]) if (saldo.has(String(c.sku))) cfg.set(String(c.sku), { shopee: !!c.shopee, ml: !!c.ml, reserva: reservaForcada ?? Number(c.reserva ?? RESERVA_PADRAO) });
+  const alvo = new Map<string, Alvo>(); const fora: string[] = [];
+  if (!cfg.size) return { cfg, saldo, alvo, fora };
+  const disp = (b: string, q: number) => Math.max(0, Math.floor(Math.max(0, saldo.get(b)! - cfg.get(b)!.reserva) / q));
+  for (const b of cfg.keys()) alvo.set(b, { base: b, qtd: 1, disponivel: disp(b, 1) });
+  const { data: kits, error: e2 } = await db.from("produto_kits").select("sku_kit").in("sku_componente", [...cfg.keys()]);
   if (e2) throw new Error("não consegui ler os kits: " + e2.message);
   const idsKit = [...new Set((kits ?? []).map((k: any) => String(k.sku_kit)))];
-  // kit só entra se TODOS os componentes dele são um único produto controlado
   const { data: todos, error: e3 } = idsKit.length ? await db.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_kit", idsKit) : { data: [], error: null } as any;
   if (e3) throw new Error("não consegui ler a composição dos kits: " + e3.message);
   const comp = new Map<string, { c: string; q: number }[]>();
   for (const k of (todos ?? []) as any[]) { const l = comp.get(String(k.sku_kit)) ?? []; l.push({ c: String(k.sku_componente), q: Number(k.quantidade) || 0 }); comp.set(String(k.sku_kit), l); }
-  const alvo = new Map<string, { base: string; qtd: number; disponivel: number }>();
-  const disp = (b: string, q: number) => Math.max(0, Math.floor((Math.max(0, base.get(b)! - reserva)) / q));
-  for (const b of base.keys()) alvo.set(b, { base: b, qtd: 1, disponivel: disp(b, 1) });
-  const fora: string[] = [];
+  // kit só entra se TODOS os componentes dele são um único produto configurado
   for (const [kit, l] of comp) {
-    if (l.length === 1 && base.has(l[0].c) && l[0].q >= 1) alvo.set(kit, { base: l[0].c, qtd: l[0].q, disponivel: disp(l[0].c, l[0].q) });
+    if (l.length === 1 && cfg.has(l[0].c) && l[0].q >= 1) alvo.set(kit, { base: l[0].c, qtd: l[0].q, disponivel: disp(l[0].c, l[0].q) });
     else fora.push(kit);
   }
-  const skus = [...alvo.keys()];
-  // pais das variações (o envio do app registra o anúncio no SKU do pai)
+  return { cfg, saldo, alvo, fora };
+}
+async function lerVinculos(): Promise<Vinc[]> {
+  const { data, error } = await db.from("estoque_envio_vinculo").select("id, marketplace, conta, item_id, model_id, sku, item_nome, model_nome, criado_por, criado_em");
+  if (error) throw new Error("não consegui ler os vínculos: " + error.message);
+  return (data ?? []) as Vinc[];
+}
+/** anúncios (sem leitura ao vivo) que recebem o estoque destes SKUs: pelo espelho, pelos envios do app e pelos vínculos */
+async function descobrirAnuncios(skus: string[], vinculos: Vinc[]) {
+  const shopee = new Map<string, { shop: number; item: number }>();
+  const mlb = new Map<string, { conta: string; mlb: string; sku: string | null }>();
+  if (!skus.length) return { shopee, mlb };
   const { data: prods } = await db.from("produtos").select("sku, sku_pai").in("sku", skus);
   const pais = [...new Set(((prods ?? []) as any[]).map((p) => p.sku_pai).filter(Boolean).map(String))];
-  const itens = new Map<string, { shop: number; item: number }>();
-  const marca = (shop: unknown, item: unknown) => { const s = Number(shop), i = Number(item); if (s && i) itens.set(`${s}:${i}`, { shop: s, item: i }); };
-  const [v, a, p] = await Promise.all([
+  const [v, a, p, m, pm] = await Promise.all([
     db.from("shopee_anuncios_variacao").select("shop_id, item_id").in("sku", skus),
     db.from("shopee_anuncios").select("shop_id, item_id").in("sku_pai", [...skus, ...pais]),
     db.from("ia_publicacao").select("shop_id, item_id").eq("canal", "shopee").eq("estado", "publicado").in("sku", [...skus, ...pais]),
+    db.from("ml_anuncios").select("mlb, sku").in("sku", skus),
+    db.from("ia_publicacao").select("shop_id, item_id, sku").eq("canal", "mercado_livre").eq("estado", "publicado").in("sku", skus),
   ]);
-  if (v.error || a.error || p.error) throw new Error("não consegui ler os anúncios: " + (v.error ?? a.error ?? p.error)!.message);
+  const err = v.error ?? a.error ?? p.error ?? m.error ?? pm.error;
+  if (err) throw new Error("não consegui ler os anúncios: " + err.message);
+  const marca = (shop: unknown, item: unknown) => { const s = Number(shop), i = Number(item); if (s && i) shopee.set(`${s}:${i}`, { shop: s, item: i }); };
   for (const x of [...(v.data ?? []), ...(a.data ?? []), ...(p.data ?? [])] as any[]) marca(x.shop_id, x.item_id);
-
-  const linhas: any[] = []; const ctxs = new Map<number, CtxS>(); let parou: string | null = null;
-  for (const { shop, item } of itens.values()) {
-    if (Date.now() - inicio > ORCAMENTO_MS - 8000) { parou = "tempo"; break; }
-    try {
-      if (!ctxs.has(shop)) ctxs.set(shop, await ctxShopee(shop));
-      const c = ctxs.get(shop)!;
-      const bi = await shopee(c, "GET", "/api/v2/product/get_item_base_info", { item_id_list: item });
-      const it = bi?.response?.item_list?.[0];
-      if (bi?.error || !it) { linhas.push({ shop, item, erro: `não li o anúncio (${bi?.error ?? "não encontrado"})` }); continue; }
-      if (!["NORMAL", "UNLIST"].includes(String(it.item_status))) { linhas.push({ shop, item, pulado: `situação ${it.item_status}` }); continue; }
-      const trocas: { model_id: number; sku: string; hoje: number | null; vai: number }[] = [];
-      if (it.has_model) {
-        const ml = await shopee(c, "GET", "/api/v2/product/get_model_list", { item_id: item });
-        if (ml?.error) { linhas.push({ shop, item, erro: `não li as variações (${ml.error})` }); continue; }
-        for (const m of (ml?.response?.model ?? []) as any[]) {
-          const al = alvo.get(String(m.model_sku ?? "").trim()); if (!al) continue;
-          trocas.push({ model_id: Number(m.model_id), sku: String(m.model_sku).trim(), hoje: somaVendedor(m), vai: al.disponivel });
-        }
-      } else {
-        const al = alvo.get(String(it.item_sku ?? "").trim());
-        if (al) trocas.push({ model_id: 0, sku: String(it.item_sku).trim(), hoje: somaVendedor(it), vai: al.disponivel });
-      }
-      const mudar = trocas.filter((t) => t.hoje !== t.vai);
-      const linha: any = { shop, item, nome: String(it.item_name ?? "").slice(0, 80), situacao: it.item_status, variacoes: trocas, mudam: mudar.length };
-      if (enviar && mudar.length) {
-        const corpo = { item_id: item, stock_list: mudar.map((t) => ({ model_id: t.model_id, seller_stock: [{ stock: t.vai }] })) };
-        const r = await shopee(c, "POST", "/api/v2/product/update_stock", corpo);
-        const falhas = (r?.response?.failure_list ?? []) as any[];
-        linha.enviado = !r?.error && !falhas.length;
-        if (r?.error || falhas.length) linha.erro = r?.error ? `${r.error} ${r.message ?? ""}`.trim() : falhas.map((x) => `${x.model_id}: ${x.failed_reason}`).join(" · ");
-        await db.from("debug_fulfillment").insert({ modulo: "estoque-envio-shopee", etapa: `${shop}:${item}`, status_http: linha.enviado ? 200 : 400, resultado: { enviado: corpo, de: mudar, resposta: r } });
-      }
-      linhas.push(linha);
-    } catch (e) { linhas.push({ shop, item, erro: String((e as Error).message ?? e).slice(0, 200) }); }
+  for (const x of (m.data ?? []) as any[]) if (x.mlb) mlb.set(String(x.mlb), { conta: "1107117809", mlb: String(x.mlb), sku: String(x.sku) }); // o espelho é só da Ottz
+  for (const x of (pm.data ?? []) as any[]) if (x.item_id) mlb.set(String(x.item_id), { conta: String(x.shop_id), mlb: String(x.item_id), sku: String(x.sku) });
+  const set = new Set(skus);
+  for (const x of vinculos) {
+    if (!set.has(x.sku)) continue;
+    if (x.marketplace === "shopee") marca(x.conta, x.item_id);
+    else if (x.marketplace === "ml") mlb.set(x.item_id, { conta: x.conta, mlb: x.item_id, sku: x.sku });
   }
+  return { shopee, mlb };
+}
+
+/** Estoque disponível dos produtos controlados pelo sistema → anúncios da Shopee e do Mercado Livre.
+ *  disponível do SKU = piso((saldo do produto base − reserva) ÷ unidades do kit). Lê cada anúncio AO VIVO e só manda o
+ *  que está diferente. Sem `enviar` = simulação (nada é mandado). */
+async function enviarMarketplaces(enviar: boolean, mkt: "shopee" | "ml" | "todos", reservaForcada: number | undefined, inicio: number) {
+  const { cfg, saldo, alvo, fora } = await carregarAlvo(enviar ? undefined : reservaForcada);
+  const vinculos = await lerVinculos();
+  const produtos = [...alvo.entries()].map(([s, a]) => ({ sku: s, base: a.base, unidades_do_kit: a.qtd, saldo_base: saldo.get(a.base), disponivel: a.disponivel, shopee: cfg.get(a.base)!.shopee, ml: cfg.get(a.base)!.ml }));
+  if (!alvo.size) return { ok: true, enviar, produtos, anuncios: [], aviso: "nenhum produto configurado para envio" };
+  const skusS = [...alvo.entries()].filter(([, a]) => cfg.get(a.base)!.shopee).map(([s]) => s);
+  const skusM = [...alvo.entries()].filter(([, a]) => cfg.get(a.base)!.ml).map(([s]) => s);
+  const alvoS = new Map([...alvo].filter(([s]) => skusS.includes(s)));
+  const alvoM = new Map([...alvo].filter(([s]) => skusM.includes(s)));
+  const vincS = new Map(vinculos.filter((x) => x.marketplace === "shopee" && alvoS.has(x.sku)).map((x) => [`${x.conta}:${x.item_id}:${x.model_id}`, x.sku]));
+  const vincM = new Map(vinculos.filter((x) => x.marketplace === "ml" && alvoM.has(x.sku)).map((x) => [`${x.conta}:${x.item_id}`, x.sku]));
+  const linhas: any[] = []; let parou: string | null = null;
+
+  if (mkt !== "ml" && skusS.length) {
+    const { shopee: itens } = await descobrirAnuncios(skusS, vinculos);
+    const ctxs = new Map<number, CtxS>();
+    for (const { shop, item } of itens.values()) {
+      if (Date.now() - inicio > ORCAMENTO_MS - 8000) { parou = "tempo"; break; }
+      try {
+        if (!ctxs.has(shop)) ctxs.set(shop, await ctxShopee(shop));
+        const c = ctxs.get(shop)!;
+        const bi = await shopee(c, "GET", "/api/v2/product/get_item_base_info", { item_id_list: item });
+        const it = bi?.response?.item_list?.[0];
+        if (bi?.error || !it) { linhas.push({ mkt: "shopee", shop, item, erro: `não li o anúncio (${bi?.error ?? "não encontrado"})` }); continue; }
+        if (!["NORMAL", "UNLIST"].includes(String(it.item_status))) { linhas.push({ mkt: "shopee", shop, item, pulado: `situação ${it.item_status}` }); continue; }
+        const trocas: { model_id: number; sku: string; hoje: number | null; vai: number }[] = [];
+        if (it.has_model) {
+          const mlst = await shopee(c, "GET", "/api/v2/product/get_model_list", { item_id: item });
+          if (mlst?.error) { linhas.push({ mkt: "shopee", shop, item, erro: `não li as variações (${mlst.error})` }); continue; }
+          for (const m of (mlst?.response?.model ?? []) as any[]) {
+            const sk = vincS.get(`${shop}:${item}:${m.model_id}`) ?? String(m.model_sku ?? "").trim();
+            const al = alvoS.get(sk); if (!al) continue;
+            trocas.push({ model_id: Number(m.model_id), sku: sk, hoje: somaVendedor(m), vai: al.disponivel });
+          }
+        } else {
+          const sk = vincS.get(`${shop}:${item}:`) ?? String(it.item_sku ?? "").trim();
+          const al = alvoS.get(sk);
+          if (al) trocas.push({ model_id: 0, sku: sk, hoje: somaVendedor(it), vai: al.disponivel });
+        }
+        const mudar = trocas.filter((t) => t.hoje !== t.vai);
+        const linha: any = { mkt: "shopee", shop, item, nome: String(it.item_name ?? "").slice(0, 80), situacao: it.item_status, variacoes: trocas, mudam: mudar.length };
+        if (enviar && mudar.length) {
+          const corpo = { item_id: item, stock_list: mudar.map((t) => ({ model_id: t.model_id, seller_stock: [{ stock: t.vai }] })) };
+          const r = await shopee(c, "POST", "/api/v2/product/update_stock", corpo);
+          const falhas = (r?.response?.failure_list ?? []) as any[];
+          linha.enviado = !r?.error && !falhas.length;
+          if (r?.error || falhas.length) linha.erro = r?.error ? `${r.error} ${r.message ?? ""}`.trim() : falhas.map((x) => `${x.model_id}: ${x.failed_reason}`).join(" · ");
+          await db.from("debug_fulfillment").insert({ modulo: "estoque-envio-shopee", etapa: `${shop}:${item}`, status_http: linha.enviado ? 200 : 400, resultado: { enviado: corpo, de: mudar, resposta: r } });
+        }
+        linhas.push(linha);
+      } catch (e) { linhas.push({ mkt: "shopee", shop, item, erro: String((e as Error).message ?? e).slice(0, 200) }); }
+    }
+  }
+
+  if (mkt !== "shopee" && skusM.length && !parou) {
+    const { mlb: lista } = await descobrirAnuncios(skusM, vinculos);
+    const tokens = new Map<string, string>(); const upsFeitos = new Set<string>();
+    for (const x of lista.values()) {
+      if (Date.now() - inicio > ORCAMENTO_MS - 8000) { parou = "tempo"; break; }
+      const base: any = { mkt: "ml", shop: x.conta, item: x.mlb };
+      try {
+        if (!tokens.has(x.conta)) tokens.set(x.conta, await tokenMl(x.conta));
+        const tk = tokens.get(x.conta)!;
+        const g = await ml(tk, "GET", `/items/${x.mlb}?attributes=id,title,status,seller_id,user_product_id,variations,attributes`);
+        if (g.status !== 200) { linhas.push({ ...base, erro: `não li o anúncio (${g.status} ${g.body?.message ?? ""})`.trim() }); continue; }
+        const it = g.body;
+        if (String(it.seller_id) !== x.conta) { linhas.push({ ...base, erro: "o anúncio não é desta conta" }); continue; }
+        const nome = String(it.title ?? "").slice(0, 80);
+        if (!["active", "paused"].includes(String(it.status))) { linhas.push({ ...base, nome, pulado: `situação ${it.status}` }); continue; }
+        if (Array.isArray(it.variations) && it.variations.length) { linhas.push({ ...base, nome, pulado: "anúncio com variações no modelo antigo do ML" }); continue; }
+        const attrSku = ((it.attributes ?? []) as any[]).find((a) => a.id === "SELLER_SKU")?.value_name;
+        const sk = vincM.get(`${x.conta}:${x.mlb}`) ?? x.sku ?? (attrSku ? String(attrSku).trim() : "");
+        const al = alvoM.get(sk);
+        if (!al) { linhas.push({ ...base, nome, pulado: `SKU ${sk || "?"} não recebe estoque do sistema` }); continue; }
+        const up = String(it.user_product_id ?? "");
+        if (!up) { linhas.push({ ...base, nome, pulado: "anúncio sem user product (modelo antigo)" }); continue; }
+        if (upsFeitos.has(up)) { linhas.push({ ...base, nome, pulado: `mesmo estoque de outro anúncio (${up})` }); continue; }
+        upsFeitos.add(up);
+        const st = await ml(tk, "GET", `/user-products/${up}/stock`);
+        if (st.status !== 200) { linhas.push({ ...base, nome, erro: `não li o estoque (${st.status} ${st.body?.message ?? ""})`.trim() }); continue; }
+        const locs = ((st.body?.locations ?? []) as any[]);
+        const gal = locs.filter((l) => l.type === "seller_warehouse");
+        const full = locs.filter((l) => l.type === "meli_facility").reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+        if (!gal.length) { linhas.push({ ...base, nome, sku: sk, full, pulado: "sem estoque do galpão neste anúncio (só Full: o estoque é o do CD do ML)" }); continue; }
+        if (gal.length > 1) { linhas.push({ ...base, nome, sku: sk, full, pulado: "mais de um depósito do vendedor no anúncio: ajuste à mão" }); continue; }
+        const loc = gal[0]; const hoje = Number(loc.quantity ?? 0);
+        const troca = { model_id: 0, sku: sk, hoje, vai: al.disponivel };
+        const linha: any = { ...base, nome, situacao: it.status, up, full, variacoes: [troca], mudam: hoje !== al.disponivel ? 1 : 0 };
+        if (enviar && linha.mudam) {
+          const corpo = { locations: [{ store_id: loc.store_id, network_node_id: loc.network_node_id, quantity: al.disponivel }] };
+          const r = await ml(tk, "PUT", `/user-products/${up}/stock/type/seller_warehouse`, corpo, st.versao ? { "x-version": st.versao } : undefined);
+          let conferido: number | null = null;
+          if (r.status >= 200 && r.status < 300) {
+            await pausa(800);
+            const d = await ml(tk, "GET", `/user-products/${up}/stock`);
+            conferido = Number(((d.body?.locations ?? []) as any[]).find((l) => l.type === "seller_warehouse")?.quantity ?? NaN);
+          }
+          linha.enviado = conferido === al.disponivel;
+          if (!linha.enviado) linha.erro = r.status >= 200 && r.status < 300 ? `o ML aceitou mas mostra ${conferido}` : `${r.status} ${r.body?.message ?? r.body?.error ?? ""}`.trim();
+          await db.from("debug_fulfillment").insert({ modulo: "estoque-envio-ml", etapa: `${x.conta}:${x.mlb}`, status_http: linha.enviado ? 200 : (r.status || 400), resultado: { enviado: corpo, up, de: hoje, para: al.disponivel, conferido, resposta: r.body } });
+          if (linha.enviado) await db.from("ml_anuncios").update({ estoque: al.disponivel }).eq("mlb", x.mlb).then(() => null, () => null);
+        }
+        linhas.push(linha);
+      } catch (e) { linhas.push({ ...base, erro: String((e as Error).message ?? e).slice(0, 200) }); }
+    }
+  }
+
   const erros = linhas.filter((l) => l.erro);
-  if (enviar && erros.length) await avisar("Envio de estoque à Shopee: falhou", erros.slice(0, 10).map((l) => `• anúncio ${l.item} (loja ${l.shop}): ${l.erro}`), "aviso");
-  return { ok: true, enviar, reserva, parou,
-    produtos: skus.map((s) => ({ sku: s, base: alvo.get(s)!.base, unidades_do_kit: alvo.get(s)!.qtd, saldo_base: base.get(alvo.get(s)!.base), disponivel: alvo.get(s)!.disponivel })),
-    kits_fora: fora, anuncios: linhas, mudaram: linhas.reduce((t, l) => t + (l.mudam ?? 0), 0), enviados: linhas.filter((l) => l.enviado).length, erros: erros.length };
+  if (enviar && erros.length) await avisar("Envio de estoque aos marketplaces: falhou", erros.slice(0, 10).map((l) => `• ${l.mkt === "ml" ? "ML" : "Shopee"} ${l.item} (conta ${l.shop}): ${l.erro}`), "aviso");
+  return { ok: true, enviar, mkt, parou, produtos, kits_fora: fora, anuncios: linhas,
+    mudaram: linhas.reduce((t, l) => t + (l.mudam ?? 0), 0), enviados: linhas.filter((l) => l.enviado).length, erros: erros.length };
+}
+
+/** base controlada de um SKU (ele mesmo ou o componente único do kit) */
+async function baseDe(sku: string): Promise<{ base: string | null; qtd: number }> {
+  const { data: s } = await db.from("view_estoque_sistema_saldo").select("sku").eq("sku", sku).maybeSingle();
+  if (s) return { base: sku, qtd: 1 };
+  const { data: k } = await db.from("produto_kits").select("sku_componente, quantidade").eq("sku_kit", sku);
+  const l = (k ?? []) as any[];
+  if (l.length === 1) {
+    const c = String(l[0].sku_componente);
+    const { data: s2 } = await db.from("view_estoque_sistema_saldo").select("sku").eq("sku", c).maybeSingle();
+    if (s2) return { base: c, qtd: Number(l[0].quantidade) || 1 };
+  }
+  return { base: null, qtd: 1 };
+}
+
+/** módulos com login da tela de Estoque (vínculos do produto) */
+async function moduloVinculos(modulo: string, corpo: Record<string, unknown>, quem: string): Promise<Response> {
+  if (modulo === "vinculos") {
+    const sku = String(corpo.sku ?? "").trim();
+    if (!sku) return json({ ok: false, erro: "envie o sku" }, 400);
+    const { base, qtd } = await baseDe(sku);
+    if (!base) return json({ ok: true, sku, controlado: false });
+    const [{ data: cf }, vinculos] = await Promise.all([db.from("estoque_envio_config").select("shopee, ml, reserva, atualizado_em, atualizado_por").eq("sku", base).maybeSingle(), lerVinculos()]);
+    const { data: kits } = await db.from("produto_kits").select("sku_kit").eq("sku_componente", base);
+    const familia = [base, ...new Set(((kits ?? []) as any[]).map((k) => String(k.sku_kit)))];
+    const { shopee: sh, mlb } = await descobrirAnuncios(familia, vinculos);
+    // nomes e SKU pelo espelho
+    const itensS = [...sh.values()];
+    const [an, va, mla] = await Promise.all([
+      itensS.length ? db.from("shopee_anuncios").select("shop_id, item_id, nome, status").in("item_id", itensS.map((x) => x.item)) : Promise.resolve({ data: [] } as any),
+      itensS.length ? db.from("shopee_anuncios_variacao").select("shop_id, item_id, model_id, sku, nome_variacao, estoque").in("item_id", itensS.map((x) => x.item)) : Promise.resolve({ data: [] } as any),
+      mlb.size ? db.from("ml_anuncios").select("mlb, titulo, status, estoque, logistic_type").in("mlb", [...mlb.keys()]) : Promise.resolve({ data: [] } as any),
+    ]);
+    const fam = new Set(familia);
+    const anuncios: any[] = [];
+    for (const x of itensS) {
+      const a = ((an.data ?? []) as any[]).find((r) => Number(r.item_id) === x.item && Number(r.shop_id) === x.shop);
+      const vs = ((va.data ?? []) as any[]).filter((r) => Number(r.item_id) === x.item && Number(r.shop_id) === x.shop && fam.has(String(r.sku)));
+      const vinc = vinculos.filter((v) => v.marketplace === "shopee" && v.conta === String(x.shop) && v.item_id === String(x.item));
+      anuncios.push({ mkt: "shopee", conta: String(x.shop), conta_nome: CONTAS_SHOPEE[String(x.shop)] ?? String(x.shop), item_id: String(x.item), nome: a?.nome ?? vinc[0]?.item_nome ?? null, situacao: a?.status ?? null,
+        variacoes: vs.map((r) => ({ model_id: String(r.model_id), sku: String(r.sku), nome: r.nome_variacao ?? null, estoque: r.estoque ?? null, deste: String(r.sku) === sku })),
+        vinculos: vinc, deste: vs.some((r) => String(r.sku) === sku) || vinc.some((v) => v.sku === sku) });
+    }
+    for (const x of mlb.values()) {
+      const a = ((mla.data ?? []) as any[]).find((r) => String(r.mlb) === x.mlb);
+      const vinc = vinculos.filter((v) => v.marketplace === "ml" && v.conta === x.conta && v.item_id === x.mlb);
+      anuncios.push({ mkt: "ml", conta: x.conta, conta_nome: CONTAS_ML[x.conta] ?? x.conta, item_id: x.mlb, nome: a?.titulo ?? vinc[0]?.item_nome ?? null, situacao: a?.status ?? null, estoque: a?.estoque ?? null, logistica: a?.logistic_type ?? null,
+        sku: x.sku, variacoes: [], vinculos: vinc, deste: x.sku === sku });
+    }
+    const { data: sd } = await db.from("view_estoque_sistema_saldo").select("saldo").eq("sku", base).maybeSingle();
+    const reserva = Number(cf?.reserva ?? RESERVA_PADRAO);
+    const disponivel = Math.max(0, Math.floor(Math.max(0, Number(sd?.saldo ?? 0) - reserva) / qtd));
+    return json({ ok: true, sku, controlado: true, base, unidades_do_kit: qtd, saldo_base: Number(sd?.saldo ?? 0), disponivel,
+      config: cf ? { ...cf, existe: true } : { shopee: false, ml: false, reserva: RESERVA_PADRAO, existe: false }, anuncios, contas: { shopee: CONTAS_SHOPEE, ml: CONTAS_ML } });
+  }
+  if (modulo === "envio-config") {
+    const sku = String(corpo.sku ?? "").trim();
+    const { base } = await baseDe(sku);
+    if (!base || base !== sku) return json({ ok: false, erro: "a configuração vale para o produto controlado pelo sistema (o produto base, não o kit)" }, 400);
+    const reserva = Math.floor(Number(corpo.reserva ?? RESERVA_PADRAO));
+    if (!Number.isFinite(reserva) || reserva < 0 || reserva > 100000) return json({ ok: false, erro: "reserva inválida" }, 400);
+    const { error } = await db.from("estoque_envio_config").upsert({ sku, shopee: corpo.shopee === true, ml: corpo.ml === true, reserva, atualizado_em: new Date().toISOString(), atualizado_por: quem }, { onConflict: "sku" });
+    if (error) return json({ ok: false, erro: error.message }, 500);
+    return json({ ok: true });
+  }
+  if (modulo === "ler-anuncio") {
+    const mkt = String(corpo.marketplace ?? ""); const conta = String(corpo.conta ?? "").trim();
+    let item = String(corpo.item_id ?? "").trim().toUpperCase().replace(/\s/g, "");
+    if (mkt === "shopee") {
+      if (!CONTAS_SHOPEE[conta]) return json({ ok: false, erro: "loja da Shopee inválida" }, 400);
+      const m = item.match(/(\d{6,})\D*$/); if (!m) return json({ ok: false, erro: "informe o ID do anúncio (só números)" }, 400);
+      const id = Number(m[1]); const c = await ctxShopee(Number(conta));
+      const bi = await shopee(c, "GET", "/api/v2/product/get_item_base_info", { item_id_list: id });
+      const it = bi?.response?.item_list?.[0];
+      if (bi?.error || !it) return json({ ok: false, erro: `a Shopee não achou o anúncio ${id} nesta loja (${bi?.error ?? "não encontrado"})` }, 404);
+      let variacoes: any[] = [];
+      if (it.has_model) {
+        const mlst = await shopee(c, "GET", "/api/v2/product/get_model_list", { item_id: id });
+        const tiers = (mlst?.response?.tier_variation ?? []) as any[];
+        variacoes = ((mlst?.response?.model ?? []) as any[]).map((md) => ({ model_id: String(md.model_id), sku: String(md.model_sku ?? "").trim(), estoque: somaVendedor(md),
+          nome: ((md.tier_index ?? []) as number[]).map((ix, i) => tiers[i]?.option_list?.[ix]?.option).filter(Boolean).join(" · ") || null }));
+      }
+      return json({ ok: true, marketplace: "shopee", conta, item_id: String(id), nome: it.item_name, situacao: it.item_status, sku: String(it.item_sku ?? "").trim(), estoque: it.has_model ? null : somaVendedor(it), variacoes });
+    }
+    if (mkt === "ml") {
+      if (!CONTAS_ML[conta]) return json({ ok: false, erro: "conta do Mercado Livre inválida" }, 400);
+      const m = item.match(/(MLB)?(\d{6,})/); if (!m) return json({ ok: false, erro: "informe o código do anúncio (MLB…)" }, 400);
+      item = "MLB" + m[2];
+      const tk = await tokenMl(conta);
+      const g = await ml(tk, "GET", `/items/${item}?attributes=id,title,status,seller_id,user_product_id,variations,attributes,shipping`);
+      if (g.status !== 200) return json({ ok: false, erro: `o ML não achou o anúncio ${item} (${g.status})` }, 404);
+      if (String(g.body.seller_id) !== conta) return json({ ok: false, erro: "o anúncio é de outra conta" }, 400);
+      let galpao: number | null = null, full: number | null = null;
+      if (g.body.user_product_id) {
+        const st = await ml(tk, "GET", `/user-products/${g.body.user_product_id}/stock`);
+        const locs = (st.body?.locations ?? []) as any[];
+        const gl = locs.filter((l) => l.type === "seller_warehouse"); if (gl.length) galpao = gl.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+        full = locs.filter((l) => l.type === "meli_facility").reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+      }
+      const attrSku = ((g.body.attributes ?? []) as any[]).find((a) => a.id === "SELLER_SKU")?.value_name ?? null;
+      return json({ ok: true, marketplace: "ml", conta, item_id: item, nome: g.body.title, situacao: g.body.status, sku: attrSku, estoque: galpao, full, logistica: g.body.shipping?.logistic_type ?? null,
+        variacoes: [], variacoes_antigas: Array.isArray(g.body.variations) && g.body.variations.length > 0, sem_galpao: galpao == null });
+    }
+    return json({ ok: false, erro: "marketplace inválido" }, 400);
+  }
+  if (modulo === "vincular") {
+    const mkt = String(corpo.marketplace ?? ""); const conta = String(corpo.conta ?? "").trim(); const item = String(corpo.item_id ?? "").trim();
+    const model = String(corpo.model_id ?? "").trim(); const sku = String(corpo.sku ?? "").trim();
+    if (mkt === "shopee" ? !CONTAS_SHOPEE[conta] : mkt === "ml" ? !CONTAS_ML[conta] : true) return json({ ok: false, erro: "marketplace ou conta inválidos" }, 400);
+    if (!/^(MLB)?\d{6,}$/.test(item)) return json({ ok: false, erro: "anúncio inválido" }, 400);
+    const { base } = await baseDe(sku);
+    if (!base) return json({ ok: false, erro: `o ${sku} não é controlado pelo sistema nem é kit de um produto controlado` }, 400);
+    const { error } = await db.from("estoque_envio_vinculo").upsert({ marketplace: mkt, conta, item_id: item, model_id: mkt === "ml" ? "" : model, sku,
+      item_nome: String(corpo.item_nome ?? "").slice(0, 200) || null, model_nome: String(corpo.model_nome ?? "").slice(0, 120) || null, criado_por: quem, criado_em: new Date().toISOString() },
+      { onConflict: "marketplace,conta,item_id,model_id" });
+    if (error) return json({ ok: false, erro: error.message }, 500);
+    return json({ ok: true, base });
+  }
+  if (modulo === "desvincular") {
+    const id = Number(corpo.id);
+    if (!Number.isFinite(id)) return json({ ok: false, erro: "vínculo inválido" }, 400);
+    const { error } = await db.from("estoque_envio_vinculo").delete().eq("id", id);
+    if (error) return json({ ok: false, erro: error.message }, 500);
+    return json({ ok: true });
+  }
+  return json({ ok: false, erro: "modulo desconhecido" }, 400);
 }
 
 Deno.serve(async (req) => {
@@ -458,10 +718,17 @@ Deno.serve(async (req) => {
   if (req.method === "POST") { try { corpoReq = (await req.json()) ?? {}; } catch { corpoReq = {}; } }
   const modulo = String(corpoReq.modulo ?? u.searchParams.get("modulo") ?? "previa");
   try {
-    if (modulo === "enviar-shopee") {
-      const reserva = Math.max(0, Number(corpoReq.reserva ?? u.searchParams.get("reserva") ?? RESERVA_PADRAO) || 0);
+    if (modulo === "enviar" || modulo === "enviar-shopee") {
+      const pedido = String(corpoReq.mkt ?? u.searchParams.get("mkt") ?? "");
+      const mkt = modulo === "enviar-shopee" ? "shopee" : pedido === "shopee" || pedido === "ml" ? pedido : "todos";
+      const rv = corpoReq.reserva ?? u.searchParams.get("reserva");
+      const reserva = rv == null || rv === "" ? undefined : Math.max(0, Number(rv) || 0); // só na simulação: o envio real usa a reserva configurada
       const enviar = String(corpoReq.confirmar ?? u.searchParams.get("confirmar") ?? "") === "1" || corpoReq.confirmar === true;
-      return json(await enviarShopee(enviar, enviar ? RESERVA_PADRAO : reserva, inicio)); // no envio real a reserva é sempre a fixa
+      return json(await enviarMarketplaces(enviar, mkt as "shopee" | "ml" | "todos", reserva, inicio));
+    }
+    if (modulo === "vinculos" || modulo === "envio-config" || modulo === "ler-anuncio" || modulo === "vincular" || modulo === "desvincular") {
+      const q = await usuario(req); if (!q.ok) return json({ ok: false, erro: q.erro }, q.status ?? 401);
+      return await moduloVinculos(modulo, corpoReq, q.nome ?? "usuário");
     }
     if (modulo === "kits-app") {
       const enviar = String(corpoReq.confirmar ?? u.searchParams.get("confirmar") ?? "") === "1" || corpoReq.confirmar === true;
