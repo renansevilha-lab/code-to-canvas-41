@@ -109,7 +109,7 @@ export function gerarZplIdentificador(o: {
 
 // Imprime a etiqueta identificadora de UM lote (ZPL cru via fulfillment-inbound
 // -> PrintNode). Reutilizada pelos dois fluxos de impressão: por lote ("Lotes do
-// dia") e por SKU (fila priorizada). No modo automático pula lote de 1 pedido.
+// dia") e por SKU (fila priorizada). Sai também em lote de 1 pedido.
 // A lista "lotes de hoje" atualiza a cada 30s — uma TAG recém-criada (aplicar
 // TAG + imprimir na mesma tacada) ainda não está no cache e a identificadora
 // era pulada EM SILÊNCIO (caso real: TAG 1009-35 do ML, 10/set). Fallback: se
@@ -134,9 +134,9 @@ export async function imprimirIdentificadorApi(
   // NÃO usar a contagem de etiquetas enviadas: a etiqueta Shopee tem ~2 blocos
   // ^XA por pedido, então "enviadas" dava ~2x (8 pedidos apareciam como 14/16).
   const pedidosReal = lote.qtd_pedidos;
-  // Lote de 1 pedido não precisa de identificadora (pedido do dono, 14/dez):
-  // na impressão automática ela é pulada; o botão manual continua imprimindo.
-  if (opts?.auto && pedidosReal <= 1) return;
+  // Sai para TODO lote, inclusive de 1 pedido (10/set: a bancada recebeu 3
+  // etiquetas ML de lotes unitários sem identificadora e não soube a TAG).
+  // 14/dez pulamos o lote de 1 pedido; 15/dez o dono pediu de volta.
   if (!printerId) {
     if (!opts?.auto) toast.warning("Escolha a impressora primeiro.");
     return;

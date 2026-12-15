@@ -1913,11 +1913,10 @@ function LotesDoDia({
   });
 
   // Imprime a etiqueta identificadora de UM lote (ZPL cru via fulfillment-inbound
-  // -> PrintNode). No modo automático pula lote de 1 pedido (não faz sentido).
+  // -> PrintNode). Sai também em lote de 1 pedido.
   const [msgLote, setMsgLote] = useState<string | null>(null);
 
   async function imprimirIdentificador(lote: TagLoteRow, opts?: { auto?: boolean }) {
-    if (opts?.auto && lote.qtd_pedidos < 2) return; // evita piscar o spinner à toa
     setImprimindoIdent(lote.tag);
     try {
       await imprimirIdentificadorApi(lote, printerId, opts);
