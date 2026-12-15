@@ -1354,15 +1354,16 @@ Bloco de 50 = job de ~830 kB na fila própria, impresso normal. A tela trata `ok
 aviso com a `mensagem` (Separação, Lotes do dia, Multi SKU, A enviar/Risco). Lote pequeno que sai com 0 logo depois da venda = etiqueta
 ainda não gerada pela Shopee (o `pregerar` grava minutos depois); clicar de novo resolve.
 
-## 5.5.0.1 Impresso = embalado (14/dez/2026, pedido do dono)
+## 5.5.0.1 Impresso = embalado — DESFEITO (14→15/dez/2026, pedido do dono)
 
-Etiqueta com impressão CONFIRMADA (`impressao_etiquetas.estado = 'done'`, de qualquer tela: Separação, Multi SKU, Lotes do dia,
-A enviar/Risco) marca o pedido como embalado sozinho: gatilho `trg_impressao_embalar` → `separacao_tiny` 1 → 3, `separacao_embalar_fila`
-(o Tiny recebe pelo cron 197), `separacao_log` 'embalado' no nome de quem imprimiu (`detalhe.via = impressao_confirmada`). Não precisa mais
-clicar em "Marcar embalado" (o botão segue para forçar). Job preso/erro não embala. Por isso **cada um precisa entrar com o próprio usuário**.
-Identificadora automática pula lote de 1 pedido (o botão manual imprime). O monitor (`/monitor`) voltou à regra de antes de 13/dez
-(embalado = registro de embalado, que agora nasce na impressão) e mostra "NÃO IMPRIMIR MUITAS TAGS DE UMA VEZ". SQL e desfazer em
-`docs/separacao-embalar-ao-imprimir.sql`.
+Em 14/dez o gatilho `trg_impressao_embalar` marcava embalado sozinho quando a impressora confirmava a etiqueta; em 15/dez o dono
+pediu para desfazer (migração `separacao_embalar_ao_imprimir_desfaz`): voltou o clique em "Marcar embalado". Nas 9 h em que ficou ligado,
+68 pedidos (15/dez 08h23–09h01, Kevin/Nikolas/Vinicius) foram embalados por ele (`separacao_log` evento 'embalado', `detalhe.via =
+impressao_confirmada`) e não foram revertidos. Continuam valendo: identificadora automática pula lote de 1 pedido (o botão manual
+imprime) e o monitor (`/monitor`) com a regra de antes de 13/dez (embalado = registro de embalado) e o aviso "NÃO IMPRIMIR MUITAS TAGS
+DE UMA VEZ". **Monitoramento (`/monitoramento`, 15/dez):** cada cartão mostra "Impressa por" (1ª `etiqueta_impressa` da TAG no
+`separacao_log`, senão quem criou a TAG) e o botão "Reimprimir etiquetas" (forçado: Shopee por loja com `forcar=1`, ML/TikTok pedido a
+pedido, na impressora da Separação, com confirmação). As funções de impressão saíram de `separacao.tsx` para `src/lib/imprimirEtiquetas.ts`.
 
 ## 5.5.0 Embalar sem esperar o Tiny (27/nov/2026, pedido do dono)
 

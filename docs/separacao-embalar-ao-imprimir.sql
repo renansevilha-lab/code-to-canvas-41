@@ -11,3 +11,4 @@
 --   drop trigger if exists trg_impressao_embalar on public.impressao_etiquetas;
 --   drop function if exists public.separacao_embalar_ao_imprimir();
 --   e executar a definicao de debug_fulfillment (modulo 'expedicao-tv-ddl', etapa 'antes_volta_14dez') para o monitor de 13/dez.
+-- 15/dez/2026: DESFEITO a pedido do dono (migracao separacao_embalar_ao_imprimir_desfaz: drop do gatilho e da funcao).

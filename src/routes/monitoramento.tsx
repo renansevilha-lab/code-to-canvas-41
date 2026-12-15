@@ -22,6 +22,9 @@ import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
 import { registrarSeparacaoLog } from "@/lib/separacaoLog";
 import { rotuloCanal } from "@/lib/canais";
+import { confirmarSep, HostDialogosSep } from "@/components/separacao/ui/dialogos";
+import { reimprimirEtiquetasDaTag } from "@/lib/imprimirEtiquetas";
+import { listarImpressoras } from "@/lib/impressoras";
 
 // ============================================================================
 // Monitoramento de Lotes de Separação — painel de bancada ao vivo.
@@ -836,6 +839,67 @@ function MonitoramentoNovo() {
   const totais = totaisQ.data ?? null;
   const todosLotes = lotesQ.data ?? [];
 
+  // Quem imprimiu cada TAG: a 1ª "etiqueta_impressa" do registro da separação
+  // (sem ela, quem criou a TAG). Reimpressão não troca o nome.
+  const tagsNaTela = useMemo(() => todosLotes.map((l) => l.tag).sort(), [todosLotes]);
+  const impressoPorQ = useQuery({
+    queryKey: ["monitoramento", "impresso_por", tagsNaTela.join(",")],
+    enabled: tagsNaTela.length > 0,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const m = new Map<string, { nome: string; em: string }>();
+      const pri = new Map<string, number>();
+      for (let i = 0; i < tagsNaTela.length; i += 150) {
+        const { data, error } = await supabaseExternal.from("separacao_log")
+          .select("tag, usuario, evento, criado_em")
+          .in("tag", tagsNaTela.slice(i, i + 150))
+          .in("evento", ["etiqueta_impressa", "tag_aplicada"])
+          .not("usuario", "is", null)
+          .order("criado_em", { ascending: true })
+          .limit(2000);
+        if (error) throw error;
+        for (const r of (data ?? []) as { tag: string; usuario: string; evento: string; criado_em: string }[]) {
+          const p = r.evento === "etiqueta_impressa" ? 2 : 1;
+          if ((pri.get(r.tag) ?? 0) >= p) continue;
+          pri.set(r.tag, p);
+          m.set(r.tag, { nome: r.usuario, em: r.criado_em });
+        }
+      }
+      return m;
+    },
+  });
+  const [reimprimindo, setReimprimindo] = useState<string | null>(null);
+  async function reimprimir(lote: Lote) {
+    if (reimprimindo) return;
+    let printerId = 0;
+    try { printerId = Number(localStorage.getItem("separacao.printerId")) || 0; } catch { /* noop */ }
+    if (!printerId) { toast.warning("Escolha a impressora na tela de Separação primeiro."); return; }
+    let nome = `impressora ${printerId}`;
+    try { nome = (await listarImpressoras()).find((x) => x.printer_id === printerId)?.nome ?? nome; } catch { /* segue com o id */ }
+    const ok = await confirmarSep({
+      kicker: "Reimprimir etiquetas", titulo: `Reimprimir todas as etiquetas da TAG ${lote.tag}?`,
+      resumo: `${num(lote.qtd_pedidos)} pedido(s) · sai na ${nome}.`,
+      aviso: "As etiquetas que já saíram vão sair de novo. Use só se o papel se perdeu ou saiu com defeito.",
+      perigo: true, okTxt: "Reimprimir",
+    });
+    if (!ok) return;
+    setReimprimindo(lote.tag);
+    try {
+      const r = await reimprimirEtiquetasDaTag(lote.tag, printerId, nome);
+      void registrarSeparacaoLog({
+        evento: "etiqueta_impressa", usuario: perfil?.nome ?? null, tag: lote.tag,
+        detalhe: { via: "monitoramento-reimprimir", forcar: true, enviadas: r.enviadas },
+      });
+      if (r.semConta > 0) toast.warning(`${r.semConta} pedido(s) não saem pelo app`, { description: "Mercado Livre da SVL ou TikTok da Bumi: imprima pelo painel do marketplace." });
+      if (r.enviadas === 0) toast.warning(`TAG ${lote.tag}: nenhuma etiqueta saiu`);
+      void qc.invalidateQueries({ queryKey: ["monitoramento"] });
+    } catch (e) {
+      toast.error(`Falha ao reimprimir a TAG ${lote.tag}`, { description: (e as Error).message });
+    } finally {
+      setReimprimindo(null);
+    }
+  }
+
   const [tipoFiltro, setTipoFiltro] = useState<string | null>(null);
   const [prazoFiltro, setPrazoFiltro] = useState<string[]>([]);
   const [expandidas, setExpandidas] = useState<Set<string>>(new Set());
@@ -897,6 +961,7 @@ function MonitoramentoNovo() {
 
   return (
     <div ref={raiz} className="pm-ui" style={{ display: "flex", flexDirection: "column", gap: 14, padding: "16px clamp(12px, 2vw, 28px) 32px", background: "var(--pm-bg)", minHeight: "100%", overflow: "auto" }}>
+      <HostDialogosSep />
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 18px" }}>
         <span style={{ ...MONO_M, fontSize: "clamp(40px, 6vw, 64px)", fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1 }}>{relogio}</span>
         <span style={{ display: "flex", flexDirection: "column" }}>
@@ -1024,9 +1089,23 @@ function MonitoramentoNovo() {
                   <i style={{ display: "block", height: "100%", width: `${ped ? Math.min(100, (conf / ped) * 100) : 0}%`, background: etCor }} />
                 </div>
               </div>
+              {(() => {
+                const ip = impressoPorQ.data?.get(c.tag);
+                return (
+                  <div style={{ fontSize: 13, color: "var(--pm-t2)" }}>
+                    Impressa por <b style={{ color: "var(--pm-t)", fontWeight: 700 }}>{ip?.nome ?? "—"}</b>
+                    {ip && <span style={{ ...MONO_M, color: "var(--pm-t3)" }}> · {new Date(ip.em).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" })}</span>}
+                  </div>
+                );
+              })()}
               {aberta && <div style={{ borderTop: "1px solid var(--pm-b)", paddingTop: 8 }}><PedidosDaTag tag={c.tag} /></div>}
               <>
                   {conf < ped && <span style={{ fontSize: 12, color: "var(--pm-am)", fontWeight: 600 }}>{ped - conf} etiqueta(s) ainda sem confirmação da impressora</span>}
+                  <button type="button" disabled={reimprimindo !== null} onClick={() => void reimprimir(c)}
+                    style={{ height: 40, borderRadius: 10, border: "1px solid var(--pm-bc, var(--pm-b))", background: "var(--pm-s)", color: "var(--pm-t)", cursor: "pointer", fontSize: 13.5, fontWeight: 600, opacity: reimprimindo !== null ? 0.6 : 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                    {reimprimindo === c.tag && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Reimprimir etiquetas
+                  </button>
                   <button type="button" disabled={finalizando !== null || !quemEfetivo} onClick={() => void finalizar(c)}
                     style={{ height: 52, borderRadius: 12, border: 0, background: "var(--pm-a)", color: "var(--pm-oa)", cursor: "pointer", fontSize: 15, fontWeight: 700, opacity: finalizando !== null || !quemEfetivo ? 0.6 : 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
                     {finalizando === c.tag && <Loader2 className="h-4 w-4 animate-spin" />}

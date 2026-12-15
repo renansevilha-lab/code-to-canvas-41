@@ -80,7 +80,7 @@ import {
 import { rotuloCanal } from "@/lib/canais";
 import { useObsSeparacao, editarObsSeparacao, ObsLinha } from "@/lib/separacaoObs";
 import { buscarMlFlex } from "@/lib/mlFlex";
-import { pdfParaZpl } from "@/lib/pdfZpl";
+import { type ImprimirResponse, marcaToLoja, marcaToCanal, mlContaIntegrada, tiktokIntegrado, imprimirLoteApi, imprimirPedidoMlApi, imprimirPedidoTiktokApi, imprimirMlPedidos } from "@/lib/imprimirEtiquetas";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { idade, int as intBR, LOGO } from "@/components/dashboard/formato";
 import {
@@ -165,21 +165,6 @@ function useImpressoras() {
   });
 }
 
-interface ImprimirResponse {
-  modulo: string;
-  tag: string;
-  printnode_job_id: number;
-  etiquetas_enviadas: number;
-  pedidos_no_lote: number;
-  etiquetas_prontas: number;
-  ja_impressos_pulados?: number;
-  pedidos_impressos?: string[];
-  aviso: string | null;
-  erro?: string;
-  /** false = o servidor não imprimiu nada (lote com mais de 50 da loja, etiqueta ainda não gerada, já impresso...) */
-  ok?: boolean;
-  mensagem?: string;
-}
 
 // ---- botão único (14/set): reservar TAG → imprimir → aplicar no Tiny ----
 interface ReservarTagResponse { tag: string; grupo: string; pedidos: number; pulados: number; order_sns: string[]; ficaram_para_proxima?: number; limite_por_loja?: number }
@@ -1377,95 +1362,6 @@ interface PedidoSepRow {
   falta_estoque_por?: string | null;
 }
 
-/** Qual LOJA Shopee — só faz sentido quando marcaToCanal() === "shopee". */
-function marcaToLoja(m: string | null): "ottz" | "svl" | "tiktok" | null {
-  if (!m) return null;
-  const s = m.toLowerCase();
-  // TikTok PRIMEIRO: o canal se chama "TikTok Shop l Bumi Pet" e casaria o
-  // "bumi" da SVL logo abaixo, mandando pedido TikTok para a etiqueta Shopee.
-  if (s.includes("tiktok")) return "tiktok";
-  if (s.includes("ottz")) return "ottz";
-  // "Bumi Pet [Shopee]" = a SVL renomeada no Tiny (mesmo shop 759046323).
-  // Sem esta grafia o botão de imprimir morria com "TikTok não usa etiqueta"
-  // e o fluxo por SKU pulava os lotes da SVL em silêncio.
-  if (s.includes("svl") || s.includes("sevilla") || s.includes("bumi")) return "svl";
-  return null;
-}
-
-/**
- * Qual MARKETPLACE — decide a rota de impressão (Shopee = ZPL pelo
- * shopee-sync-ads; ML = PDF pelo ml-etiqueta). Antes disso "Mercado Livre
- * (Ottz Pet)" casava o "ottz" do marcaToLoja e ia parar na rota da Shopee.
- */
-/**
- * A etiqueta do ML sai pelo token da conta OTTZ. Os pedidos "[SVLL] Mercado
- * Livre" sao da segunda conta, que NAO esta integrada — a API do ML responde
- * 403 e nao ha o que fazer pelo app (tem que imprimir pelo painel do ML).
- * Saber disso aqui evita o operador clicar e tomar erro na bancada.
- */
-function mlContaIntegrada(m: string | null): boolean {
-  const s = (m ?? "").toLowerCase();
-  return !(s.includes("svl") || s.includes("sevilla") || s.includes("bumi"));
-}
-
-function marcaToCanal(m: string | null): "shopee" | "mercadolivre" | "tiktok" | "outro" {
-  if (!m) return "outro";
-  const s = m.toLowerCase();
-  if (s.includes("tiktok")) return "tiktok";
-  if (s.includes("mercado livre") || s.includes("mercadolivre") || s.includes("meli")) {
-    return "mercadolivre";
-  }
-  if (s.includes("shopee")) return "shopee";
-  return "outro";
-}
-
-async function imprimirLoteApi(
-  loja: "ottz" | "svl",
-  tag: string,
-  printerId: number,
-  printerNome?: string,
-  forcar = false,
-): Promise<{ enviadas: number; jaPulados: number; impressos: string[] }> {
-  const url =
-    `${EXTERNAL_URL}/functions/v1/shopee-sync-ads` +
-    `?modulo=imprimir&loja=${loja}&tag=${encodeURIComponent(tag)}&printer_id=${printerId}` +
-    (forcar ? "&forcar=1" : "");
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` },
-  });
-  const data = (await resp.json().catch(() => ({}))) as ImprimirResponse;
-  if (!resp.ok || data.erro) {
-    toast.error(`Falha ao imprimir lote ${tag}`, {
-      description: data.erro ?? `HTTP ${resp.status}`,
-    });
-    return { enviadas: 0, jaPulados: 0, impressos: [] };
-  }
-  // ok:false = nada saiu (ex.: mais de 50 pedidos da loja, etiqueta ainda não
-  // gerada pela Shopee, todos já impressos). Antes virava toast de sucesso com 0.
-  if (data.ok === false) {
-    const jaPulados = data.ja_impressos_pulados ?? 0;
-    const titulo = `Lote ${tag} · ${loja === "ottz" ? "Ottz" : "Bumi"}: nenhuma etiqueta impressa`;
-    if (jaPulados > 0) toast.info(titulo, { description: data.mensagem ?? "Todos já tinham sido impressos.", duration: 8000 });
-    else toast.warning(titulo, { description: data.mensagem ?? "O servidor não informou o motivo.", duration: 15000 });
-    return { enviadas: 0, jaPulados, impressos: [] };
-  }
-  if ((data.etiquetas_prontas ?? 0) < (data.pedidos_no_lote ?? 0)) {
-    toast.warning(
-      `Lote ${tag}: ${data.etiquetas_enviadas} de ${data.pedidos_no_lote} etiquetas`,
-      {
-        description:
-          data.aviso ?? "Alguns pedidos não tinham etiqueta pronta na Shopee.",
-        duration: 10000,
-      },
-    );
-  } else {
-    toast.success(
-      `Lote ${tag}: ${data.etiquetas_enviadas} etiqueta(s) enviadas`,
-      { description: printerNome ?? "" },
-    );
-  }
-  return { enviadas: data.etiquetas_enviadas ?? 0, jaPulados: data.ja_impressos_pulados ?? 0, impressos: data.pedidos_impressos ?? [] };
-}
 
 /**
  * O `imprimir` devolve assim que ENTREGA os jobs ao PrintNode — a impressora
@@ -1527,140 +1423,6 @@ async function imprimirPedidoApi(
   }
 }
 
-/**
- * Etiqueta do Mercado Livre. Rota separada da Shopee de propósito: o ML entrega
- * PDF (o PrintNode imprime nativamente) e a Shopee entrega ZPL. Não há lote —
- * o ML dá uma etiqueta por envio, então aqui é sempre um pedido por vez.
- * O envio só tem etiqueta quando o ML libera (`ready_to_ship`). Antes disso a
- * função devolve 200 com `liberado: false` — é ESTADO do pedido, não erro do
- * app. (Era 409, e o monitor de erros da tela acusava "Runtime error" na
- * bancada por um pedido que o ML apenas ainda segura.) Continuamos aceitando
- * 409 para não depender da ordem do deploy front × função.
- */
-async function imprimirPedidoMlApi(
-  orderId: string,
-  printerId: number,
-  printerNome?: string,
-): Promise<boolean> {
-  const url =
-    `${EXTERNAL_URL}/functions/v1/ml-etiqueta` +
-    `?modulo=imprimir&order_id=${encodeURIComponent(orderId)}&printer_id=${printerId}`;
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` },
-  });
-  const data = (await resp.json().catch(() => ({}))) as {
-    erro?: string; enviado?: boolean; liberado?: boolean; motivo?: string;
-    status?: string; substatus?: string; dica?: string;
-  };
-  if (resp.status === 409 || data.liberado === false) {
-    toast.warning(`ML ${orderId}: envio ainda não liberado`, {
-      description: data.dica ?? data.motivo ?? `status ${data.status ?? "?"}`,
-      duration: 10000,
-    });
-    return false;
-  }
-  if (!resp.ok || data.erro) {
-    toast.error(`Falha ao imprimir ML ${orderId}`, {
-      description: data.erro ?? `HTTP ${resp.status}`,
-    });
-    return false;
-  }
-  if (data.enviado === false) {
-    toast.warning(`ML ${orderId}: não foi para a impressora`, {
-      description: data.motivo ?? "a impressora recusou o trabalho",
-    });
-    return false;
-  }
-  toast.success(`Etiqueta ML ${orderId} enviada`, { description: printerNome ?? "" });
-  return true;
-}
-
-/**
- * TikTok: só a loja da ACZ ("TikTok Shop ACZ") está conectada ao app. A "TikTok
- * Shop l Bumi Pet" não autorizou o app — essa segue pelo painel do TikTok.
- */
-function tiktokIntegrado(m: string | null): boolean {
-  const s = (m ?? "").toLowerCase();
-  return s.includes("tiktok") && s.includes("acz");
-}
-
-/**
- * Etiqueta do TikTok (09/dez/2026): o tiktok-etiqueta devolve o PDF 10×15 do
- * pacote; aqui ele vira ZPL (lib/pdfZpl, o mesmo das etiquetas da Amazon) e
- * volta para a função, que põe na fila da impressora e grava o mesmo controle
- * de impressão da Shopee e do ML (confirmação, preso, liberação do embalar).
- */
-async function imprimirPedidoTiktokApi(
-  orderId: string,
-  printerId: number,
-  printerNome?: string,
-): Promise<boolean> {
-  const base = `${EXTERNAL_URL}/functions/v1/tiktok-etiqueta`;
-  const headers = { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}`, apikey: EXTERNAL_PUBLISHABLE_KEY };
-  const resp = await fetch(`${base}?modulo=pdf&order_id=${encodeURIComponent(orderId)}`, { headers });
-  const data = (await resp.json().catch(() => ({}))) as {
-    erro?: string; liberado?: boolean; motivo?: string; status?: string;
-    etiquetas?: { pacote: string; pdf_b64: string }[];
-  };
-  if (data.liberado === false) {
-    toast.warning(`TikTok ${orderId}: etiqueta ainda não disponível`, { description: data.motivo ?? `status ${data.status ?? "?"}`, duration: 10000 });
-    return false;
-  }
-  if (!resp.ok || data.erro || !data.etiquetas?.length) {
-    toast.error(`Falha ao buscar a etiqueta TikTok ${orderId}`, { description: data.erro ?? `HTTP ${resp.status}` });
-    return false;
-  }
-  let enviadas = 0;
-  for (const e of data.etiquetas) {
-    const bin = atob(e.pdf_b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const { zpl } = await pdfParaZpl(bytes);
-    const zplB64 = btoa(unescape(encodeURIComponent(zpl)));
-    const r = await fetch(`${base}?modulo=imprimir`, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ order_id: orderId, printer_id: printerId, zpl_b64: zplB64 }),
-    });
-    const j = (await r.json().catch(() => ({}))) as { enviado?: boolean; motivo?: string; erro?: string };
-    if (!r.ok || !j.enviado) {
-      toast.error(`TikTok ${orderId}: não foi para a impressora`, { description: j.erro ?? j.motivo ?? `HTTP ${r.status}` });
-      continue;
-    }
-    enviadas++;
-  }
-  if (enviadas === 0) return false;
-  toast.success(`Etiqueta TikTok ${orderId} enviada`, { description: printerNome ?? "" });
-  return true;
-}
-
-/**
- * Etiquetas do ML de uma lista de pedidos, uma a uma — o ML nao tem lote na API
- * (cada envio tem a sua etiqueta). Usado pelos dois caminhos da tela: o
- * botao do painel de lotes e o "Imprimir etiqueta" da fila (por SKU).
- * Pedidos da conta SVL sao contados a parte: a integracao e da conta Ottz.
- */
-async function imprimirMlPedidos(
-  pedidos: { numero_ecommerce: string; marca_canal: string | null }[],
-  printerId: number,
-  printerNome?: string,
-): Promise<{ ok: number; semConta: number; okSns: string[] }> {
-  let ok = 0, semConta = 0;
-  const okSns: string[] = [];
-  for (const p of pedidos) {
-    const ehTiktok = marcaToCanal(p.marca_canal) === "tiktok";
-    if (ehTiktok ? !tiktokIntegrado(p.marca_canal) : !mlContaIntegrada(p.marca_canal)) { semConta++; continue; }
-    try {
-      const foi = ehTiktok
-        ? await imprimirPedidoTiktokApi(p.numero_ecommerce, printerId, printerNome)
-        : await imprimirPedidoMlApi(p.numero_ecommerce, printerId, printerNome);
-      if (foi) { ok++; okSns.push(p.numero_ecommerce); }
-    } catch {
-      /* imprimirPedidoMlApi ja avisa o operador; segue para o proximo */
-    }
-  }
-  return { ok, semConta, okSns };
-}
 
 // ============ Pedidos individuais expandidos (por SKU) ============
 
@@ -2791,7 +2553,7 @@ function LotesDoDia({
           <p><strong className="text-foreground">1.</strong> Escolha a impressora acima (só precisa uma vez).</p>
           <p><strong className="text-foreground">2.</strong> Na fila, clique em <strong>Imprimir etiqueta</strong> num bloco → a TAG (ex.: <span className="font-mono">1307-01</span>) é criada na hora, as etiquetas saem e o marcador vai para o Tiny só nos pedidos impressos.</p>
           <p><strong className="text-foreground">3.</strong> Aqui no painel, clique em <strong>Imprimir</strong> — as etiquetas saem na Zebra.</p>
-          <p><strong className="text-foreground">4.</strong> Etiqueta que a impressora confirmou já conta como embalada (no sistema na hora, no Tiny logo depois), no nome de quem imprimiu. Cada um usa o próprio usuário.</p>
+          <p><strong className="text-foreground">4.</strong> Confira as etiquetas e clique em <strong>Marcar embalado</strong>.</p>
         </div>
       )}
 
