@@ -70,6 +70,74 @@ const LOGO_GRUPO: Record<string, { src: string; alt: string }> = {
   TIKTOK: { src: "/logos/tiktok-icon.png", alt: "TikTok" },
 };
 
+// Período do bloco "Quem embalou" (15/dez, pedido do dono). "Hoje" usa o expedicao_tv;
+// os outros leem expedicao_embaladores(p_de, p_ate) do banco.
+type PeriodoEmb = "hoje" | "ontem" | "7d" | "mes" | "mes_ant";
+const PERIODOS_EMB: Array<[PeriodoEmb, string]> = [["hoje", "Hoje"], ["ontem", "Ontem"], ["7d", "7 dias"], ["mes", "Mês"], ["mes_ant", "Mês passado"]];
+function diaSP(d: Date): string { return d.toLocaleDateString("en-CA", { timeZone: SP }); }
+function intervaloEmb(p: PeriodoEmb, agora: Date): [string, string] {
+  const hoje = diaSP(agora);
+  const [y, m] = hoje.split("-").map(Number);
+  const menos = (dias: number) => diaSP(new Date(agora.getTime() - dias * 86_400_000));
+  if (p === "ontem") return [menos(1), menos(1)];
+  if (p === "7d") return [menos(6), hoje];
+  if (p === "mes") return [`${y}-${String(m).padStart(2, "0")}-01`, hoje];
+  if (p === "mes_ant") {
+    const ya = m === 1 ? y - 1 : y, ma = m === 1 ? 12 : m - 1;
+    const ult = new Date(Date.UTC(ya, ma, 0)).getUTCDate();
+    return [`${ya}-${String(ma).padStart(2, "0")}-01`, `${ya}-${String(ma).padStart(2, "0")}-${String(ult).padStart(2, "0")}`];
+  }
+  return [hoje, hoje];
+}
+type Pessoa = { nome: string; pedidos: number; unidades: number; ultimo: string; dias?: number };
+
+/** "Quem embalou" com filtro de período. */
+function QuemEmbalou({ hoje, agora }: { hoje: Pessoa[]; agora: Date }) {
+  const [per, setPer] = useState<PeriodoEmb>("hoje");
+  const [de, ate] = intervaloEmb(per, agora);
+  const q = useQuery({
+    queryKey: ["tv-expedicao", "embaladores", de, ate],
+    enabled: per !== "hoje",
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.rpc("expedicao_embaladores" as never, { p_de: de, p_ate: ate } as never);
+      if (error) throw new Error(error.message);
+      return data as unknown as { pedidos: number; unidades: number; pessoas: Pessoa[] };
+    },
+  });
+  const pessoas = per === "hoje" ? hoje : q.data?.pessoas ?? [];
+  const maior = Math.max(1, ...pessoas.map((x) => n(x.pedidos)));
+  const total = pessoas.reduce((a, x) => a + n(x.pedidos), 0);
+  const varios = per !== "hoje" && per !== "ontem";
+  return (
+    <div className="tvx-cx">
+      <div className="tvx-rot-linha">
+        <p className="tvx-rot">Quem embalou{total > 0 ? ` · ${fmt(total)}` : ""}</p>
+        <div className="tvx-chips">
+          {PERIODOS_EMB.map(([id, rot]) => (
+            <button key={id} type="button" className={"tvx-chip" + (per === id ? " on" : "")} onClick={() => setPer(id)}>{rot}</button>
+          ))}
+        </div>
+      </div>
+      <div className="tvx-lista">
+        {per !== "hoje" && q.isLoading && <div className="tvx-nada">Carregando…</div>}
+        {per !== "hoje" && q.isError && <div className="tvx-nada">Não consegui ler: {(q.error as Error)?.message}</div>}
+        {!(per !== "hoje" && (q.isLoading || q.isError)) && pessoas.length === 0 && <div className="tvx-nada">Ninguém embalou neste período.</div>}
+        {pessoas.slice(0, 6).map((pe) => (
+          <div className="tvx-pes" key={pe.nome}>
+            <div className="tvx-nome">
+              <span>{pe.nome}</span>
+              <small>{fmt(pe.unidades)} un · {varios ? `${fmt(pe.dias ?? 0)} dia(s)` : horaSP(pe.ultimo)}</small>
+              <b>{fmt(pe.pedidos)}</b>
+            </div>
+            <div className="tvx-trilho"><span style={{ width: `${(n(pe.pedidos) / maior) * 100}%` }} /></div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function LogoGrupo({ grupo, className }: { grupo: string; className: string }) {
   const l = LOGO_GRUPO[grupo];
   if (!l) return <span className={className + " sem"} />;
@@ -118,12 +186,13 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
   const dataExtenso = agora.toLocaleDateString("pt-BR", { timeZone: SP, weekday: "long", day: "numeric", month: "long" });
   const dif = n(d.embalados.pedidos) - n(d.embalados.ontem_hora);
   const p = d.problemas;
-  const motivos: Array<[string, number]> = [
-    ["Não importados ou sem aprovação no Tiny", n(p.nao_importado) + n(p.tiny_nao_aprovou)],
-    [`Sem nota fiscal há mais de ${prazoTexto(n(d.prazos.etiqueta_min))}`, n(p.sem_nota)],
-    ["Com nota, Shopee não liberou o envio", n(p.shopee_nao_liberou)],
-    ["Envio liberado, etiqueta não gerada", n(p.shopee_recusou)],
-    ["Impressão com erro ou presa", n(p.impressao)],
+  // [rótulo, quantidade, chave da lista que abre numa nova aba]
+  const motivos: Array<[string, number, string]> = [
+    ["Não importados ou sem aprovação no Tiny", n(p.nao_importado) + n(p.tiny_nao_aprovou), "tiny"],
+    [`Sem nota fiscal há mais de ${prazoTexto(n(d.prazos.etiqueta_min))}`, n(p.sem_nota), "sem_nota"],
+    ["Com nota, Shopee não liberou o envio", n(p.shopee_nao_liberou), "shopee_nao_liberou"],
+    ["Envio liberado, etiqueta não gerada", n(p.shopee_recusou), "shopee_recusou"],
+    ["Impressão com erro ou presa", n(p.impressao), "impressao"],
   ];
   const a = d.atencao;
   // Números do dia: só os pedidos com prazo de envio até hoje (a conta vem pronta do banco, por corte).
@@ -183,8 +252,11 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
               <span>{n(p.total) === 0 ? <>nenhum pedido<br />travado agora</> : <>passaram do prazo normal<br />e não dá para separar</>}</span>
             </div>
             <ul className="tvx-motivos">
-              {motivos.map(([rot, v]) => (
-                <li key={rot} className={v ? undefined : "zero"}><span>{rot}</span><b>{fmt(v)}</b></li>
+              {motivos.map(([rot, v, chave]) => (
+                <li key={rot} className={v ? "clica" : "zero"} title={v ? "Abrir a lista destes pedidos numa nova aba" : undefined}
+                  onClick={v ? () => window.open(`/monitor-problemas?motivo=${chave}`, "_blank", "noopener") : undefined}>
+                  <span>{rot}</span><b>{fmt(v)}</b>
+                </li>
               ))}
             </ul>
           </div>
@@ -193,21 +265,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
         </div>
 
         <div className="tvx-linha tvx-l3">
-          <div className="tvx-cx">
-            <p className="tvx-rot">Quem embalou</p>
-            <div className="tvx-lista">
-              {d.embalados.pessoas.length === 0 && <div className="tvx-nada">Ninguém embalou ainda hoje.</div>}
-              {d.embalados.pessoas.slice(0, 6).map((pe) => {
-                const maior = Math.max(1, ...d.embalados.pessoas.map((x) => n(x.pedidos)));
-                return (
-                  <div className="tvx-pes" key={pe.nome}>
-                    <div className="tvx-nome"><span>{pe.nome}</span><small>{fmt(pe.unidades)} un · {horaSP(pe.ultimo)}</small><b>{fmt(pe.pedidos)}</b></div>
-                    <div className="tvx-trilho"><span style={{ width: `${(n(pe.pedidos) / maior) * 100}%` }} /></div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <QuemEmbalou hoje={d.embalados.pessoas} agora={agora} />
 
           <div className="tvx-cx">
             <p className="tvx-rot">Últimos embalados</p>

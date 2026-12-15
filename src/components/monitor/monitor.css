@@ -278,3 +278,13 @@
 .tvx-aviso.alerta { background: #2e2512; border: calc(var(--u) * 0.12) solid #7a5d1c; color: #ffe2a3; }
 .tvx-aviso.alerta b { background: var(--ambar); color: #1b1404; }
 .tvx-ritmo .tvx-ff b { color: var(--ambar); }
+
+/* 15/dez: filtro de período em "Quem embalou" e motivos clicáveis */
+.tvx-rot-linha { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 0.5); margin-bottom: calc(var(--u) * 0.45); }
+.tvx-rot-linha .tvx-rot { margin: 0; white-space: nowrap; }
+.tvx-chips { display: flex; gap: calc(var(--u) * 0.25); flex-wrap: wrap; justify-content: flex-end; }
+.tvx-chip { font: inherit; font-size: calc(var(--u) * 0.72); font-weight: 600; color: var(--suave); background: var(--painel2); border: 1px solid transparent; border-radius: 999px; padding: calc(var(--u) * 0.12) calc(var(--u) * 0.55); cursor: pointer; }
+.tvx-chip:hover { color: var(--tinta); }
+.tvx-chip.on { color: var(--tinta); border-color: var(--verde); }
+.tvx-motivos li.clica { cursor: pointer; }
+.tvx-motivos li.clica:hover span { text-decoration: underline; }
