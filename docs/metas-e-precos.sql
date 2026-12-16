@@ -225,7 +225,7 @@ begin
               when y.rec > cfg.peso_maior * sum(y.rec) filter (where y.grupo in ('ok','alvo','preco','custo')) over () then 2 else 1 end,
          round(y.rec, 2), y.ped, y.un, round(y.mc, 2), round(y.ma * 100, 2), round(y.ads + y.extra_ads, 2), round(y.extra_ads, 2), round(y.t * 100, 2),
          round(y.mh * 100, 2), round(y.md * 100, 2), round(y.dp * 100, 2), y.tol, round(y.cr * 100, 1), y.imp, round(y.ajuste, 4),
-         y.base, y.base_nome, y.base_marca, y.base_custo, coalesce(y.fab, false), y.vars
+         y.base, y.base_nome, y.base_marca, coalesce(nullif(round(cmv_na_data(y.base, hoje), 2), 0), y.base_custo), coalesce(y.fab, false), y.vars
     from (select f.*, case when f.g <> 'manter' then f.g when not f.entra then 'fora' when f.ma >= cfg.mc_alvo then 'ok'
                            when f.mh >= cfg.mc_alvo - 0.0005 then 'alvo'
                            when f.ma >= 0.15 or f.md >= cfg.mc_alvo - 0.002 then case when f.mexe and f.dp >= 0.003 then 'preco' else 'alvo' end else 'custo' end grupo,
