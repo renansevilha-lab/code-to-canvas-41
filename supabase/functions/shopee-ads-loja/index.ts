@@ -57,7 +57,9 @@ async function capturar(shop: number, p: URLSearchParams) {
   const ate = iso.test(p.get("ate") || "") ? p.get("ate")! : ontem;
   const de = iso.test(p.get("de") || "") ? p.get("de")! : maisDias(ate, 1 - Math.min(31, Math.max(1, Number(p.get("dias") || 4))));
   const { data: grupos, error: eg } = await sb.from("shopee_ads_grupo").select("campaign_id, item_ids").eq("shop_id", shop).eq("ativo", true);
-  if (eg) throw new Error("shopee_ads_grupo: " + eg.message);
+  const seco = p.get("dry") === "1"; // só lê a Shopee e soma, não grava
+  if (eg && !seco) throw new Error("shopee_ads_grupo: " + eg.message);
+  const lista = eg ? [{ campaign_id: Number(p.get("grupo") || 0), item_ids: p.get("grupo") ? [Number(p.get("item") || 1)] : [] }] : (grupos ?? []);
   const erros: string[] = []; let linhas = 0; let gasto = 0; let parou: string | null = null;
   // deno-lint-ignore no-explicit-any
   const pedir = async (cam: string, met: string, par: Record<string, unknown>): Promise<any> => {
@@ -69,7 +71,7 @@ async function capturar(shop: number, p: URLSearchParams) {
   // anúncio em grupo: uma chamada cobre o período inteiro
   // deno-lint-ignore no-explicit-any
   const porDia = new Map<string, any[]>();
-  for (const g of grupos ?? []) {
+  for (const g of lista) {
     const itens = (g.item_ids ?? []) as number[];
     if (!itens.length) continue;
     try {
@@ -100,7 +102,7 @@ async function capturar(shop: number, p: URLSearchParams) {
         if (!r.response?.has_next_page) break;
       }
       const agora = new Date().toISOString();
-      if (reg.length) { const { error } = await sb.from("shopee_ads_extra_diario").upsert(reg.map((x) => ({ ...x, atualizado_em: agora }))); if (error) throw new Error("gravar: " + error.message); }
+      if (reg.length && !seco) { const { error } = await sb.from("shopee_ads_extra_diario").upsert(reg.map((x) => ({ ...x, atualizado_em: agora }))); if (error) throw new Error("gravar: " + error.message); }
       linhas += reg.length; gasto += reg.reduce((s, x) => s + x.gasto, 0);
       await espera(250);
     } catch (e) { erros.push(dia + ": " + (e as Error).message); if (erros.length > 4) { parou = dia; break; } }
