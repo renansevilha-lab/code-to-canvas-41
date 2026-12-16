@@ -75,7 +75,7 @@ end $do$;
 -- ───────────────────────────── retrato diário
 create or replace function public.precos_metas_calcular() returns jsonb
 language plpgsql security definer set search_path to 'public' set statement_timeout to '120s' as $f$
-declare cfg preco_meta_config; hoje date := (now() at time zone 'America/Sao_Paulo')::date; t0 timestamptz := clock_timestamp(); n int; tempos text := '';
+declare cfg preco_meta_config; hoje date := (now() at time zone 'America/Sao_Paulo')::date; t0 timestamptz := clock_timestamp(); n int; tempos text := ''; d date;
 begin
   select * into cfg from preco_meta_config where id = 1;
 
@@ -166,23 +166,25 @@ begin
 
   -- opções com preço de hoje, custo de hoje e o menor preço que chega à meta (terminado em 9)
   tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _v=';
+  select max(data) into d from ads_anuncio_snapshot where marketplace = 'shopee' and data > hoje - 5;
+  create temp table _sn on commit drop as
+    select q.* from (select s.shop_id, s.anuncio_id, s.variacao_id, s.sku, s.preco, s.preco_original, s.estoque, bool_or(s.variacao_id <> '') over (partition by s.shop_id, s.anuncio_id) tem_var
+                       from ads_anuncio_snapshot s where s.marketplace = 'shopee' and s.data = d and s.preco > 0) q
+      join _a a on a.shop_id = q.shop_id and a.item_id = q.anuncio_id and a.g = 'manter' where q.variacao_id <> '' or not q.tem_var;
+  create temp table _cus on commit drop as select z.sku, cmv_na_data(z.sku, hoje) c from (select distinct sku from _sn where sku is not null) z;
+  create temp table _kk on commit drop as
+    select o.sku, case when count(*) = 1 then max(coalesce(k.quantidade, 1)) end q,
+           case when count(*) = 1 then max(coalesce(k.quantidade, 1) * replace(substring(pc.nome from '(?i)([0-9]+(?:,[0-9]+)?) ?kg'), ',', '.')::numeric) end kg
+      from _cus o left join produto_kits k on k.sku_kit = o.sku left join produtos pc on pc.sku = coalesce(k.sku_componente, o.sku) group by 1;
+  analyze _sn; analyze _cus; analyze _kk; analyze _a; analyze _s;
   create temp table _v on commit drop as
-    with ult as (select max(data) d from ads_anuncio_snapshot where marketplace = 'shopee'),
-    sn as (select s.*, bool_or(s.variacao_id <> '') over (partition by s.shop_id, s.anuncio_id) tem_var
-             from ads_anuncio_snapshot s, ult where s.marketplace = 'shopee' and s.data = ult.d and s.preco > 0),
-    cus as (select z.sku, cmv_na_data(z.sku, hoje) c
-              from (select distinct sn.sku from sn join _a a on a.shop_id = sn.shop_id and a.item_id = sn.anuncio_id where a.g = 'manter' and sn.sku is not null) z),
-    b as (select a.shop_id, a.item_id, a.imp, a.ajuste, coalesce(nullif(sn.variacao_id, ''), '0') model_id, sn.sku, round(sn.preco, 2) p, round(coalesce(sn.preco_original, sn.preco), 2) po,
+    with b as (select a.shop_id, a.item_id, a.imp, a.ajuste, coalesce(nullif(sn.variacao_id, ''), '0') model_id, sn.sku, round(sn.preco, 2) p, round(coalesce(sn.preco_original, sn.preco), 2) po,
                  coalesce(sn.estoque, 0) e, coalesce(round(cus.c, 2), 0) c, round(coalesce(u.un, 0)) un, p.nome pnome, kk.q, kk.kg
-            from _a a join sn on sn.shop_id = a.shop_id and sn.anuncio_id = a.item_id and (sn.variacao_id <> '' or not sn.tem_var)
-            left join cus on cus.sku = sn.sku
+            from _a a join _sn sn on sn.shop_id = a.shop_id and sn.anuncio_id = a.item_id
+            left join _cus cus on cus.sku = sn.sku
             left join (select shop_id, item_id, sku, sum(un) un from _s group by 1, 2, 3) u on u.shop_id = a.shop_id and u.item_id = a.item_id and u.sku = sn.sku
             left join produtos p on p.sku = sn.sku
-            left join lateral (select case when count(*) = 1 then max(z.q) end q,
-                                      case when count(*) = 1 then max(z.q * replace(substring(z.nome from '(?i)([0-9]+(?:,[0-9]+)?) ?kg'), ',', '.')::numeric) end kg
-                                 from (select coalesce(k.quantidade, 1) q, pc.nome from (select sn.sku s) o left join produto_kits k on k.sku_kit = o.s
-                                         left join produtos pc on pc.sku = coalesce(k.sku_componente, o.s)) z) kk on true
-           where a.g = 'manter'),
+            left join _kk kk on kk.sku = sn.sku),
     m as (select b.*, b.p * (1 - t.pct - b.imp - b.ajuste) - t.fx rende, (b.p * (1 - t.pct - b.imp - b.ajuste) - t.fx - b.c) / b.p mg from b join _t t on b.p >= t.a and b.p < t.b)
     select m.*, case when m.c <= 0 or m.mg >= cfg.mc_alvo then m.p else coalesce(
              (select coalesce(min(g.np) filter (where (g.rende - m.c) / g.np >= cfg.mc_alvo),
@@ -194,7 +196,7 @@ begin
                        where z.np > m.p and z.np <= m.p * (1 + cfg.teto_aumento) and (m.po <= m.p or z.np < m.po)) g), m.p) end np0,
            coalesce(case when m.pnome like '% - %' then nullif(btrim(regexp_replace(regexp_replace(m.pnome, '^.* - ', ''), '\s+l\s+', ' ', 'g')), '') end,
                     case when m.kg is not null then replace((trim_scale(round(m.kg, 2)))::text, '.', ',') || ' kg' end,
-                    case when m.model_id = '0' then 'Único' end, m.sku, 'Opção') rotulo
+                    case when m.model_id = '0' then 'Único' end, case when m.q > 1 then round(m.q) || ' unidades' end, left(m.pnome, 40), m.sku, 'Opção') rotulo
       from m;
   alter table _v add column np numeric;
   update _v set np = case when np0 / p - 1 < 0.005 then p else round(np0, 2) end;
