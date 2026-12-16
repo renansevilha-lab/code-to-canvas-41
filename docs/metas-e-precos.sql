@@ -203,11 +203,11 @@ begin
   create temp table _f on commit drop as
     with w as (select v.*, case when sum(v.un) over (partition by v.shop_id, v.item_id) > 0 then v.un else 1 end w from _v v),
     z as (select shop_id, item_id, sum(w * p) r0, sum(w * np) r1, sum(w * c) cc,
-                 sum(w * (p * (1 - t0.pct - imp - ajuste) - t0.fx - c)) m0,
-                 sum(w * (np * (1 - t1.pct - imp - ajuste) - t1.fx - c)) m1,
+                 sum(w * (p * (1 - ta.pct - imp - ajuste) - ta.fx - c)) m0,
+                 sum(w * (np * (1 - tb.pct - imp - ajuste) - tb.fx - c)) m1,
                  bool_or(np <> p) mexe,
                  jsonb_agg(jsonb_build_object('v', model_id, 's', sku, 'n', rotulo, 'p', p, 'po', po, 'e', e, 'c', c, 'u', un, 'np', np, 'q', coalesce(q, 1)) order by un desc, p) vars
-            from w join _t t0 on p >= t0.a and p < t0.b join _t t1 on np >= t1.a and np < t1.b group by 1, 2)
+            from w join _t ta on p >= ta.a and p < ta.b join _t tb on np >= tb.a and np < tb.b group by 1, 2)
     select a.*, z.r0, z.r1, z.m0, z.m1, z.mexe, coalesce(z.vars, '[]'::jsonb) vars, (a.ads + a.extra_ads) / a.rec t,
            z.m0 / nullif(z.r0, 0) mh, z.m1 / nullif(z.r1, 0) md, z.r1 / nullif(z.r0, 0) - 1 dp,
            case when z.m0 / nullif(z.r0, 0) < cfg.mc_alvo and z.cc > 0 then (cfg.mc_alvo * z.r0 - z.m0) / z.cc else 0 end cr
