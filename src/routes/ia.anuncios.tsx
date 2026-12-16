@@ -23,6 +23,7 @@ import { AnunciosAchados } from "@/components/ia/anuncio/AnunciosAchados";
 import { EtiquetaMarcacao, PainelTestesAB, marcacoesDoSku, useMarcacoes } from "@/components/ads/MarcacoesTeste";
 import { AnunciosNoAr, MudancasAnuncios, SeletorVisao, type Visao } from "@/components/ia/anuncios/Acompanhamento";
 import { EstoqueFinanceiro } from "@/components/ia/anuncios/EstoqueFinanceiro";
+import { MetasPrecos } from "@/components/ia/anuncios/MetasPrecos";
 import { chamarVariacoes, importarCriadosDoTiny } from "@/lib/iaAnuncio";
 import {
   CANAIS, CANAIS_COM_HISTORICO, ROTULO_ETAPA, nomeCanal, nomeEmpresa,
@@ -46,6 +47,8 @@ type Busca = {
   tk?: string;
   /** visão Estoque (09/dez): gi = situação do giro, lei = leitura do estoque, sv = sem vender há, eo = ordem, loc = onde */
   gi?: string; lei?: string; sv?: string; eo?: string; loc?: string;
+  /** visão Metas e preços (16/dez): mp = parte (custo | medir | alvo; sem valor = subir preço), on = onda */
+  mp?: string; on?: string;
 };
 const umDe = (v: unknown, ops: string[]) => (ops.includes(String(v)) ? String(v) : undefined);
 
@@ -105,7 +108,7 @@ export const Route = createFileRoute("/ia/anuncios")({
     ordem: ORDENS.some((x) => x.id === s.ordem) && s.ordem !== ORDEM_PADRAO ? String(s.ordem) : undefined,
     p: Number(s.p) > 1 ? Math.floor(Number(s.p)) : undefined,
     teste: s.teste === "1" ? "1" : undefined,
-    ver: umDe(s.ver, ["produtos", "mudancas", "estoque"]),
+    ver: umDe(s.ver, ["produtos", "mudancas", "estoque", "precos"]),
     loja: umDe(s.loja, ["ottz", "svl"]),
     at: umDe(s.at, ["estoque", "caindo", "prejuizo", "teste", "medicao"]),
     ord: umDe(s.ord, ["queda", "mexido", "margem", "estoque"]),
@@ -121,6 +124,8 @@ export const Route = createFileRoute("/ia/anuncios")({
     sv: umDe(s.sv, ["60", "90", "180", "nunca"]),
     eo: umDe(s.eo, ["dias", "cobertura", "estoque", "nome"]),
     loc: umDe(s.loc, ["galpao", "fulls"]),
+    mp: umDe(s.mp, ["custo", "medir", "alvo"]),
+    on: umDe(s.on, ["2", "3"]),
   }),
   component: AnunciosPage,
 });
@@ -128,7 +133,7 @@ export const Route = createFileRoute("/ia/anuncios")({
 function AnunciosPage() {
   const busca = Route.useSearch();
   const { q, marca, sit, tipo, sem, giro, ordem, p, teste, fam } = busca;
-  const ver: Visao = busca.ver === "produtos" ? "produtos" : busca.ver === "mudancas" ? "mudancas" : busca.ver === "estoque" ? "estoque" : "noar";
+  const ver: Visao = busca.ver === "produtos" ? "produtos" : busca.ver === "mudancas" ? "mudancas" : busca.ver === "estoque" ? "estoque" : busca.ver === "precos" ? "precos" : "noar";
   const nav = useNavigate({ from: "/ia/anuncios" });
   const set = (x: Partial<Busca>) => void nav({ search: (s: Busca) => ({ ...s, p: undefined, ...x }), replace: true, resetScroll: false });
   const pagina = p ?? 1;
@@ -223,7 +228,7 @@ function AnunciosPage() {
   if (ver !== "produtos") {
     return (
       <ProtecaoPacking antigo={antigo()}>
-        {ver === "mudancas" ? <MudancasAnuncios busca={busca} set={set} /> : ver === "estoque" ? <EstoqueFinanceiro busca={busca} set={set} /> : <AnunciosNoAr busca={busca} set={set} />}
+        {ver === "mudancas" ? <MudancasAnuncios busca={busca} set={set} /> : ver === "estoque" ? <EstoqueFinanceiro busca={busca} set={set} /> : ver === "precos" ? <MetasPrecos busca={busca} set={set} /> : <AnunciosNoAr busca={busca} set={set} />}
       </ProtecaoPacking>
     );
   }
