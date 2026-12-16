@@ -75,9 +75,11 @@ end $do$;
 -- ───────────────────────────── retrato diário
 create or replace function public.precos_metas_calcular() returns jsonb
 language plpgsql security definer set search_path to 'public' set statement_timeout to '120s' as $f$
-declare cfg preco_meta_config; hoje date := (now() at time zone 'America/Sao_Paulo')::date; t0 timestamptz := clock_timestamp(); n int;
+declare cfg preco_meta_config; hoje date := (now() at time zone 'America/Sao_Paulo')::date; t0 timestamptz := clock_timestamp(); n int; tempos text := '';
 begin
   select * into cfg from preco_meta_config where id = 1;
+
+  create temp table _t on commit drop as select preco_min a, coalesce(preco_max + 0.01, 1e9) b, pct, fixo_unidade fx from shopee_tarifa_vigente();
 
   create temp table _s on commit drop as
     select m.shop_id, m.anuncio_id item_id, m.sku, m.receita rec, coalesce(m.unidades, 0) un, coalesce(m.pedidos, 0) ped,
@@ -86,11 +88,12 @@ begin
      where m.marketplace = 'shopee' and m.nivel = 'sku' and m.anuncio_id is not null and m.receita > 0;
 
   -- taxa de 5% da campanha (regra 1000091), na mesma janela de 30 dias
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _taxa=';
   create temp table _taxa on commit drop as
     with f as (
       select p.shop_id, sum((x ->> 'fee_amount')::numeric) v
         from pedidos_validos p join escrow_componentes e on e.order_sn = p.id
-        cross join lateral jsonb_path_query(e.raw_json, '$.**.net_service_fee_info_list[*]') x
+        cross join lateral jsonb_path_query(e.raw_json, '$.order_income.net_service_fee_info_list[*]') x
        where p.marketplace = 'shopee' and p.data_pedido >= ((hoje - 30)::timestamp at time zone 'America/Sao_Paulo')
          and p.data_pedido < (hoje::timestamp at time zone 'America/Sao_Paulo')
          and x ->> 'rule_id' = '1000091'
@@ -98,6 +101,7 @@ begin
     select r.shop_id, coalesce(f.v, 0) / nullif(r.rec, 0) pp from (select shop_id, sum(rec) rec from _s group by 1) r left join f using (shop_id);
 
   -- composição de cada SKU vendido, com a situação do produto físico
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _c=';
   create temp table _c on commit drop as
     select s.sku, coalesce(k.sku_componente, s.sku) comp, coalesce(k.quantidade, 1) q, coalesce(p.nome, e.nome) nome,
            coalesce(nullif(p.marca, ''), e.marca, '') marca, coalesce(p.custo, e.custo, 0) custo, p.sku is not null cadastro,
@@ -109,6 +113,7 @@ begin
       left join mv_estoque_valor e on e.sku = coalesce(k.sku_componente, s.sku);
 
   -- semanas com venda na Shopee, por produto físico
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _w=';
   create temp table _w on commit drop as
     with v as (
       select coalesce(nullif(pi.sku_filho, ''), pi.sku_pai) sku, hoje - 1 - (p.data_pedido at time zone 'America/Sao_Paulo')::date d
@@ -121,6 +126,7 @@ begin
       from v left join produto_kits k on k.sku_kit = v.sku group by 1;
 
   -- estoque de produto fabricado aqui não entra no "escoar": ninguém contou, o saldo não é confiável
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _cls=';
   create temp table _cls on commit drop as
     select c1.sku,
            case when not bool_and(c1.cadastro) then 'ocasional'
@@ -130,6 +136,7 @@ begin
            (array_agg(c1.comp order by c1.custo * c1.q desc, c1.comp))[1] base
       from _c c1 left join _w w on w.comp = c1.comp group by c1.sku;
 
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _a=';
   create temp table _a on commit drop as
     with g as (select s.shop_id, s.item_id, k.g, sum(s.rec) rec from _s s join _cls k using (sku) group by 1, 2, 3),
     gg as (select distinct on (shop_id, item_id) shop_id, item_id, g.g from g order by shop_id, item_id, rec desc),
@@ -158,6 +165,7 @@ begin
       left join shopee_anuncios an on an.shop_id = t.shop_id and an.item_id::text = t.item_id;
 
   -- opções com preço de hoje, custo de hoje e o menor preço que chega à meta (terminado em 9)
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _v=';
   create temp table _v on commit drop as
     with ult as (select max(data) d from ads_anuncio_snapshot where marketplace = 'shopee'),
     sn as (select s.*, bool_or(s.variacao_id <> '') over (partition by s.shop_id, s.anuncio_id) tem_var
@@ -175,15 +183,15 @@ begin
                                  from (select coalesce(k.quantidade, 1) q, pc.nome from (select sn.sku s) o left join produto_kits k on k.sku_kit = o.s
                                          left join produtos pc on pc.sku = coalesce(k.sku_componente, o.s)) z) kk on true
            where a.g = 'manter'),
-    m as (select b.*, (b.p - coalesce(shopee_comissao(b.p), b.p * 0.2) - (b.imp + b.ajuste) * b.p - b.c) / b.p mg from b)
+    m as (select b.*, b.p * (1 - t.pct - b.imp - b.ajuste) - t.fx rende, (b.p * (1 - t.pct - b.imp - b.ajuste) - t.fx - b.c) / b.p mg from b join _t t on b.p >= t.a and b.p < t.b)
     select m.*, case when m.c <= 0 or m.mg >= cfg.mc_alvo then m.p else coalesce(
-             (select t.np from (select ceil(m.p * 10)::int / 10.0 - 0.01 + g * 0.1 np from generate_series(0, ceil(m.p * cfg.teto_aumento * 10)::int + 1) g) t
-               where t.np > m.p and t.np <= m.p * (1 + cfg.teto_aumento) + 0.005 and (m.po <= m.p or t.np < m.po)
-                 and (t.np - shopee_comissao(t.np) - (m.imp + m.ajuste) * t.np - m.c) / t.np >= cfg.mc_alvo order by t.np limit 1),
-             (select max(t.np) from (select ceil(m.p * 10)::int / 10.0 - 0.01 + g * 0.1 np from generate_series(0, ceil(m.p * cfg.teto_aumento * 10)::int + 1) g) t
-               where t.np >= m.p and t.np <= m.p * (1 + cfg.teto_aumento) and (m.po <= m.p or t.np < m.po)
-                 -- subir e cruzar a faixa de tarifa (R$ 80, 100, 200) pode dar menos dinheiro: só vale preço que rende mais
-                 and t.np - shopee_comissao(t.np) - (m.imp + m.ajuste) * t.np > m.p - shopee_comissao(m.p) - (m.imp + m.ajuste) * m.p), m.p) end np0,
+             (select coalesce(min(g.np) filter (where (g.rende - m.c) / g.np >= cfg.mc_alvo),
+                              -- não chega à meta dentro do teto: o maior preço que ainda rende mais (cruzar R$ 80, 100 ou 200 muda a tarifa)
+                              max(g.np) filter (where g.rende > m.rende))
+                from (select z.np, z.np * (1 - t.pct - m.imp - m.ajuste) - t.fx rende
+                        from (select ceil(m.p * 10)::int / 10.0 - 0.01 + i * 0.1 np from generate_series(0, ceil(m.p * cfg.teto_aumento * 10)::int) i) z
+                        join _t t on z.np >= t.a and z.np < t.b
+                       where z.np > m.p and z.np <= m.p * (1 + cfg.teto_aumento) and (m.po <= m.p or z.np < m.po)) g), m.p) end np0,
            coalesce(case when m.pnome like '% - %' then nullif(btrim(regexp_replace(regexp_replace(m.pnome, '^.* - ', ''), '\s+l\s+', ' ', 'g')), '') end,
                     case when m.kg is not null then replace((trim_scale(round(m.kg, 2)))::text, '.', ',') || ' kg' end,
                     case when m.model_id = '0' then 'Único' end, m.sku, 'Opção') rotulo
@@ -191,19 +199,21 @@ begin
   alter table _v add column np numeric;
   update _v set np = case when np0 / p - 1 < 0.005 then p else round(np0, 2) end;
 
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000) || ' _f=';
   create temp table _f on commit drop as
     with w as (select v.*, case when sum(v.un) over (partition by v.shop_id, v.item_id) > 0 then v.un else 1 end w from _v v),
     z as (select shop_id, item_id, sum(w * p) r0, sum(w * np) r1, sum(w * c) cc,
-                 sum(w * (p - coalesce(shopee_comissao(p), p * 0.2) - (imp + ajuste) * p - c)) m0,
-                 sum(w * (np - coalesce(shopee_comissao(np), np * 0.2) - (imp + ajuste) * np - c)) m1,
+                 sum(w * (p * (1 - t0.pct - imp - ajuste) - t0.fx - c)) m0,
+                 sum(w * (np * (1 - t1.pct - imp - ajuste) - t1.fx - c)) m1,
                  bool_or(np <> p) mexe,
                  jsonb_agg(jsonb_build_object('v', model_id, 's', sku, 'n', rotulo, 'p', p, 'po', po, 'e', e, 'c', c, 'u', un, 'np', np, 'q', coalesce(q, 1)) order by un desc, p) vars
-            from w group by 1, 2)
+            from w join _t t0 on p >= t0.a and p < t0.b join _t t1 on np >= t1.a and np < t1.b group by 1, 2)
     select a.*, z.r0, z.r1, z.m0, z.m1, z.mexe, coalesce(z.vars, '[]'::jsonb) vars, (a.ads + a.extra_ads) / a.rec t,
            z.m0 / nullif(z.r0, 0) mh, z.m1 / nullif(z.r1, 0) md, z.r1 / nullif(z.r0, 0) - 1 dp,
            case when z.m0 / nullif(z.r0, 0) < cfg.mc_alvo and z.cc > 0 then (cfg.mc_alvo * z.r0 - z.m0) / z.cc else 0 end cr
       from _a a left join z using (shop_id, item_id);
 
+  tempos := tempos || round(extract(epoch from clock_timestamp() - t0) * 1000);
   delete from preco_meta_anuncio;
   insert into preco_meta_anuncio (shop_id, item_id, loja, nome, foto, grupo, motivo, onda, receita, pedidos, unidades, margem_rs, margem_sem_taxa, ads_rs, ads_extra_rs, ads_pct,
       margem_hoje, margem_depois, reajuste, tolerancia, custo_corte, imposto, ajuste, base_sku, base_nome, base_marca, base_custo, fabricado, vars)
@@ -216,7 +226,7 @@ begin
          y.base, y.base_nome, y.base_marca, y.base_custo, coalesce(y.fab, false), y.vars
     from (select f.*, case when f.g <> 'manter' then f.g when not f.entra then 'fora' when f.ma >= cfg.mc_alvo then 'ok'
                            when f.mh >= cfg.mc_alvo - 0.0005 then 'alvo'
-                           when f.ma >= 0.15 then case when f.mexe and f.dp >= 0.003 then 'preco' else 'alvo' end else 'custo' end grupo,
+                           when f.ma >= 0.15 or f.md >= cfg.mc_alvo - 0.002 then case when f.mexe and f.dp >= 0.003 then 'preco' else 'alvo' end else 'custo' end grupo,
                  case when f.m0 - f.t * f.r0 > 0 and f.m1 - f.t * f.r1 > 0 then greatest(0, round(100 * (1 - (f.m0 - f.t * f.r0) / (f.m1 - f.t * f.r1)))) end tol
             from _f f) y;
   get diagnostics n = row_count;
@@ -226,7 +236,7 @@ begin
     from preco_meta_anuncio where grupo in ('ok','alvo','preco','custo') group by shop_id
   on conflict (dia, shop_id) do update set anuncios = excluded.anuncios, receita = excluded.receita, margem_rs = excluded.margem_rs,
     margem_sem_taxa_rs = excluded.margem_sem_taxa_rs, ads_rs = excluded.ads_rs;
-  return jsonb_build_object('ok', true, 'anuncios', n, 'ms', round(extract(epoch from clock_timestamp() - t0) * 1000));
+  return jsonb_build_object('ok', true, 'anuncios', n, 'tempos', tempos, 'ms', round(extract(epoch from clock_timestamp() - t0) * 1000));
 end $f$;
 
 -- ───────────────────────────── resultado dos aumentos: pedidos por dia contra anúncios parecidos que não mudaram
