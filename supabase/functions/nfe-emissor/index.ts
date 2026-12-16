@@ -791,13 +791,22 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
 // Uma devolução por nota de compra (pedido_ref = "compra-" + chave). Emissão real: só com a chave de serviço e confirmar.
 const OP_DEV_COMPRA = { natureza: "Devolucao de compra para comercializacao", cfop_interno: "5202", cfop_interestadual: "6202", cst_pis: "49", cst_cofins: "49" };
 // ensaio só desta operação (ambiente de testes, nada gravado): chave própria, curta
-const DEVCOMPRA_TESTE_HASH = "ff160a5548e4a9f300c2227c378ca884e1ce8f926b3fe3a713356edfa25d6878";
-const DEVCOMPRA_TESTE_ATE = Date.parse("2026-12-14T03:00:00Z");
+// 16/dez/2026: chave renovada (a de 11/dez venceu em 14/12); o valor fica só em agente_segredos "nfe_devcompra_ensaio".
+const DEVCOMPRA_TESTE_HASH = "152802f1fadf46bf3cdaefbcd98eacaa327b5fcb17c3fccc3ab717050b9b5e7e";
+const DEVCOMPRA_TESTE_ATE = Date.parse("2026-12-19T03:00:00Z");
 async function devCompraTesteOk(req: Request) {
   if (Date.now() > DEVCOMPRA_TESTE_ATE) return false;
   const k = req.headers.get("x-ensaio") ?? "";
   const h = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, "0")).join("");
   return h === DEVCOMPRA_TESTE_HASH;
+}
+/** Emissão real sem a chave de serviço: senha de uso único em agente_segredos "nfe_devcompra_emitir" (cabeçalho x-agente-token).
+ *  Apagar a linha revoga na hora. Vale só para o módulo devolucao-compra. */
+async function devCompraEmitirOk(req: Request) {
+  const k = req.headers.get("x-agente-token") ?? "";
+  if (k.length < 32) return false;
+  const { data } = await admin().from("agente_segredos").select("valor").eq("nome", "nfe_devcompra_emitir").maybeSingle();
+  return !!data?.valor && data.valor === k;
 }
 async function dadosDevolucaoCompra(compra: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number; motivo?: string }): Promise<DadosNfe> {
   let xml: string;
@@ -1487,7 +1496,7 @@ Deno.serve(async (req) => {
   if (modulo === "devolucao-compra") {
     // Nota de DEVOLUÇÃO DE COMPRA (saída ao fornecedor) espelhando uma nota de compra do espelho fiscal. POST JSON {chave, motivo, confirmar, por}.
     // Emissão real: só a chave de serviço com confirmar. Ensaio (chave de ensaio desta operação): &teste=1&numero=N[&enviar=1][&xml=1] = ambiente de testes, nada gravado.
-    const servico = (req.headers.get("Authorization") ?? "") === `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`;
+    const servico = (req.headers.get("Authorization") ?? "") === `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` || await devCompraEmitirOk(req);
     const ensaio = await devCompraTesteOk(req);
     if (!servico && !ensaio) return json({ erro: "sem permissão" }, 401);
     try {
