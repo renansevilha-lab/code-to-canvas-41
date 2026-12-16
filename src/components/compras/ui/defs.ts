@@ -256,3 +256,75 @@ export interface NotaEntrada {
   /** A nota já entrou como matéria-prima na Produção (producao_entrada pela chave ou número + CNPJ). */
   materia_prima?: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Quadro estilo Trello (16/dez/2026): colunas e etiquetas dos cartões.
+// Usado pelos dois visuais. "Recebida" = conferida com estoque, contas ou custo
+// em aberto (até 60 dias); "Concluída" = o resto das conferidas.
+// ---------------------------------------------------------------------------
+
+export type ColunaId = "orcamento" | "aguardando" | "conferencia" | "divergente" | "concluida" | "fechada";
+export const COLUNAS: Array<{ id: ColunaId; nome: string; dica: string; cor: string }> = [
+  { id: "orcamento", nome: "Orçamento", dica: "Ainda não viraram pedido", cor: "#5C6470" },
+  { id: "aguardando", nome: "Aguardando", dica: "Pedido feito, esperando chegar", cor: "#B7791F" },
+  { id: "conferencia", nome: "Conferência", dica: "Chegou, contando a carga", cor: "#2F6FB0" },
+  { id: "divergente", nome: "Divergência", dica: "A carga não bateu", cor: "#C9432F" },
+  { id: "concluida", nome: "Recebida", dica: "Conferida; falta estoque, contas ou custo", cor: "#0E8A5F" },
+  { id: "fechada", nome: "Concluída", dica: "Recebida e fechada", cor: "#3F4A5A" },
+];
+
+export function colunaDe(o: OrdemQuadro): ColunaId {
+  const s = o.kanban_status;
+  if (s === "orcamento" || s === "aguardando" || s === "conferencia" || s === "divergente") return s;
+  if (s === "concluida") return grupoDe(o) === "fechar" ? "concluida" : "fechada";
+  return "aguardando";
+}
+
+export interface Etiqueta { id: string; txt: string; cor: string; vazada?: boolean; dica?: string }
+export const ETIQUETAS_FILTRO: Array<{ id: string; nome: string; cor: string }> = [
+  { id: "div", nome: "Divergência", cor: "#C9432F" },
+  { id: "atrasada", nome: "Atrasada", cor: "#D9730D" },
+  { id: "semnf", nome: "Sem nota", cor: "#B7791F" },
+  { id: "falta_estoque", nome: "Falta estoque", cor: "#0E8A5F" },
+  { id: "falta_contas", nome: "Falta contas", cor: "#2F6FB0" },
+  { id: "falta_custo", nome: "Falta custo", cor: "#0F766E" },
+  { id: "app", nome: "Criada no app", cor: "#6E56CF" },
+];
+
+/** Passos do pós-chegada ainda em aberto. */
+export function passosEmAberto(o: OrdemQuadro): PassoFechar[] {
+  const r: PassoFechar[] = [];
+  if (!o.estoque_lancado_em) r.push("estoque");
+  if (!o.contas_lancadas_em) r.push("contas");
+  if (!o.custo_em) r.push("custo");
+  return r;
+}
+
+export function etiquetasDe(o: OrdemQuadro, coluna: ColunaId, hoje: string): Etiqueta[] {
+  const e: Etiqueta[] = [];
+  const quem = (por: string | null, em: string | null) => `${por ? `${por} · ` : ""}${em ? diaHora(em) : ""}`;
+  if (o.kanban_status === "divergente") e.push({ id: "div", txt: "Divergência na carga", cor: "#C9432F" });
+  if (o.divergencia_oc_nf) {
+    e.push({ id: "div", txt: `OC ≠ NF · ${o.divergencia_oc_nf_detalhe?.length ?? 0}`, cor: "#C9432F", dica: `Quantidades da ordem diferem da nota ${o.divergencia_oc_nf_nfs ?? ""}` });
+  }
+  if (o.kanban_status === "aguardando" && o.data_prevista && o.data_prevista < hoje) {
+    e.push({ id: "atrasada", txt: `Atrasada ${diasEntre(o.data_prevista, hoje)} d`, cor: "#D9730D" });
+  }
+  const chegou = o.kanban_status === "conferencia" || o.kanban_status === "divergente" || o.kanban_status === "concluida";
+  if (o.tem_nf) e.push({ id: "nf", txt: o.nf_numero ? `NF ${o.nf_numero}` : "Com nota", cor: "#6E56CF", dica: o.nf_em ? `Nota aplicada em ${diaHora(o.nf_em)}` : undefined });
+  else if (chegou && coluna !== "fechada") e.push({ id: "semnf", txt: "Sem nota", cor: "#B7791F", vazada: true });
+  const passos: Array<[PassoFechar, string, string, string | null, string | null, string]> = [
+    ["estoque", "Estoque lançado", "Falta estoque", o.estoque_lancado_em, o.estoque_lancado_por, "#0E8A5F"],
+    ["contas", "Contas lançadas", "Falta contas", o.contas_lancadas_em, o.contas_lancadas_por, "#2F6FB0"],
+    ["custo", "Custo formado", "Falta custo", o.custo_em, o.custo_por, "#0F766E"],
+  ];
+  for (const [id, feito, falta, em, por, cor] of passos) {
+    if (em) e.push({ id, txt: feito, cor, dica: quem(por, em) });
+    else if (coluna === "concluida") e.push({ id: `falta_${id}`, txt: falta, cor, vazada: true });
+  }
+  if (o.tiny_id < 0) {
+    const mp = (o.numero ?? "").startsWith("SUG-MP");
+    e.push({ id: "app", txt: ehSugestao(o) ? (mp ? "Matéria-prima · app" : "Sugestão · app") : "NF · app", cor: "#8B7BD8", vazada: true });
+  }
+  return e;
+}

@@ -160,3 +160,15 @@ export function ParKV({ k, v, ultimo }: { k: string; v: ReactNode; ultimo?: bool
     </div>
   );
 }
+
+/** Etiqueta colorida do cartão (estilo Trello). Vazada = etapa em aberto. */
+export function EtiquetaR({ txt, cor, vazada, dica }: { txt: string; cor: string; vazada?: boolean; dica?: string }) {
+  return (
+    <span title={dica} style={{
+      fontSize: 10.5, fontWeight: 700, padding: "3px 7px", borderRadius: 5, whiteSpace: "nowrap", lineHeight: 1,
+      ...(vazada ? { color: cor, border: `1px solid ${cor}`, background: "var(--pm-s, #fff)" } : { color: "#fff", background: cor, border: `1px solid ${cor}` }),
+    }}>
+      {txt}
+    </span>
+  );
+}

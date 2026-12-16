@@ -11,7 +11,9 @@ import {
   type Grupo, type OrdemQuadro, type Passo, atrasoDias, diaMes, faltaFechar, fornecedorDe, grupoDe, num,
   ehSugestao, passoConcluivel, passosDe, proximoPasso, rotuloOrdem,
 } from "./defs";
-import { BotaoR, Busca, Progresso, SeloR, Trilha, cartaoR, kicker, mini, tnum } from "./pecas";
+import { BotaoR, Busca, Pilulas, Progresso, SeloR, Trilha, cartaoR, kicker, mini, tnum } from "./pecas";
+import { QuadroKanban } from "./QuadroKanban";
+import type { ColunaId } from "./defs";
 
 export interface QuadroNovoProps {
   ordens: OrdemQuadro[];
@@ -27,6 +29,15 @@ export interface QuadroNovoProps {
   onFeitoNoTiny: (o: OrdemQuadro, passo: "estoque" | "contas" | "custo") => void;
   onNovaEntrada: () => void;
   onIrNotas: () => void;
+  /** quadro em colunas (16/dez/2026) */
+  autor: string | null;
+  onMover: (o: OrdemQuadro, coluna: ColunaId) => void;
+  onArquivar: (o: OrdemQuadro) => void;
+}
+
+const CHAVE_MODO = "compras.quadro.modo";
+function lerModo(): "colunas" | "lista" {
+  try { return localStorage.getItem(CHAVE_MODO) === "lista" ? "lista" : "colunas"; } catch { return "colunas"; }
 }
 
 const NOME_GRUPO: Record<Grupo, { nome: string; sub: string }> = {
@@ -44,6 +55,8 @@ export function QuadroNovo(p: QuadroNovoProps) {
   const [foco, setFoco] = useState<Grupo | null>(null);
   const [abertos, setAbertos] = useState<Record<string, boolean>>({ andamento: true, aguardando: true, fechar: true });
   const [verTudo, setVerTudo] = useState<Record<string, boolean>>({});
+  const [modo, setModoSt] = useState<"colunas" | "lista">(lerModo);
+  const setModo = (m: "colunas" | "lista") => { try { localStorage.setItem(CHAVE_MODO, m); } catch { /* sem storage */ } setModoSt(m); };
 
   const porGrupo = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -75,6 +88,7 @@ export function QuadroNovo(p: QuadroNovoProps) {
   }, [p.ordens]);
 
   const irPara = (g: Grupo) => {
+    setModo("lista");
     setFoco(g);
     setAbertos((a) => ({ ...a, [g]: true }));
     requestAnimationFrame(() => document.getElementById(`cp-grupo-${g}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -152,8 +166,24 @@ export function QuadroNovo(p: QuadroNovoProps) {
 
       {p.erro && <div style={{ ...cartaoR, padding: "12px 16px", color: "var(--pm-r)" }}>Não consegui ler as ordens: {p.erro}</div>}
 
+      {!p.carregando && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <Pilulas<"colunas" | "lista"> valor={modo} onValor={setModo} ops={[
+            { id: "colunas", nome: "Quadro" },
+            { id: "lista", nome: "Lista" },
+          ]} />
+          <span style={mini}>{modo === "colunas" ? "Arraste os cartões entre as colunas; clique para abrir" : "Uma linha por ordem, com a linha do tempo"}</span>
+        </div>
+      )}
+
+      {!p.carregando && modo === "colunas" && (
+        <QuadroKanban ordens={p.ordens} busca={busca} ehAdm={p.ehAdm} autor={p.autor}
+          onAbrir={p.onAbrir} onChegou={p.onChegou} onFeitoNoTiny={p.onFeitoNoTiny}
+          onMover={p.onMover} onArquivar={p.onArquivar} />
+      )}
+
       {/* grupos */}
-      {!p.carregando && ORDEM_GRUPOS.map((g) => {
+      {!p.carregando && modo === "lista" && ORDEM_GRUPOS.map((g) => {
         const lista = porGrupo[g];
         if (lista.length === 0 && (g === "andamento" || g === "fechar" || g === "orcamento") && !busca) {
           if (g !== "andamento") return null;
