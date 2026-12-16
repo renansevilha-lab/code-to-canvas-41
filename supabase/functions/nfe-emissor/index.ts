@@ -856,7 +856,7 @@ async function dadosDevolucaoCompra(compra: any, eFull: any, op: any, o: { ambie
     infCpl: `Devolucao total da NF-e ${compra.numero} serie ${compra.serie} de ${dataCompra}${o.motivo ? ". " + semAcento(o.motivo) : ""}`.slice(0, 5000), respTec: null,
   };
 }
-async function emitirDevolucaoCompra(o: { chave: string; motivo?: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; xml: boolean } | null }): Promise<RespDev> {
+async function emitirDevolucaoCompra(o: { chave: string; motivo?: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; xml: boolean; ref?: string } | null }): Promise<RespDev> {
   const db = admin();
   const { data: f } = await db.from("fiscal_nfe").select("chave, numero, serie, emit_doc, emit_nome, dest_doc, xml_path, cancelada, v_nf").eq("chave", o.chave).maybeSingle();
   if (!f) return { status: 404, body: { ok: false, codigo: "sem_nota", erro: "a nota de compra não está no espelho fiscal" } };
@@ -877,6 +877,8 @@ async function emitirDevolucaoCompra(o: { chave: string; motivo?: string; confir
   // ensaio no ambiente de testes da SEFAZ: não grava nada e não usa número de produção
   if (o.teste) {
     const d = await dadosDevolucaoCompra(f, eFull, op, { ambiente: 2, serie: em.serie, numero: o.teste.numero, motivo: o.motivo });
+    // só no ensaio: a nota de compra real não existe no ambiente de testes (rejeição 267); ref_teste troca a chave referenciada
+    if (o.teste.ref && /^\d{44}$/.test(o.teste.ref)) d.refNFe = [o.teste.ref];
     const r = await nfeAssinada(d, assinadorDe(em));
     const base = { ok: true, teste: true, ...resumoDe(d, r.chave, r.totais.vNF), totais: r.totais, folhas: folhas(lerXml(r.xml).NFe.infNFe), xml: o.teste.xml ? r.xml : undefined };
     if (!o.teste.enviar) return { status: 200, body: base };
@@ -1504,7 +1506,7 @@ Deno.serve(async (req) => {
       const chave = String(b.chave ?? u.searchParams.get("chave") ?? "").replace(/\D/g, "");
       if (chave.length !== 44) return json({ erro: "informe a chave da nota de compra (44 dígitos)" }, 400);
       const motivo = String(b.motivo ?? u.searchParams.get("motivo") ?? "").trim() || undefined;
-      const teste = u.searchParams.get("teste") === "1" || !servico ? { numero: Number(u.searchParams.get("numero") ?? 0), enviar: u.searchParams.get("enviar") === "1", xml: u.searchParams.get("xml") === "1" } : null;
+      const teste = u.searchParams.get("teste") === "1" || !servico ? { numero: Number(u.searchParams.get("numero") ?? 0), enviar: u.searchParams.get("enviar") === "1", xml: u.searchParams.get("xml") === "1", ref: u.searchParams.get("ref_teste") ?? undefined } : null;
       if (teste && !teste.numero) return json({ erro: "no ensaio, informe o numero" }, 400);
       const confirmar = (b.confirmar === true || u.searchParams.get("confirmar") === "1") && servico && !teste;
       const r = await emitirDevolucaoCompra({ chave, motivo, confirmar, criadoPor: String(b.por ?? (servico ? "servico" : "ensaio")), teste });
