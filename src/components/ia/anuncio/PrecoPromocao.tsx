@@ -122,7 +122,7 @@ interface Achados {
   achados: EmDesconto[]; lidos: number; total: number; erro: string | null; varredura: boolean;
   descontos: Desconto[]; lidosIds: number[]; regras: RegraRepeticao[]; erroRepeticao: string | null;
 }
-async function acharDescontos(qc: QueryClient, shopId: number, ids: number[]): Promise<Achados> {
+export async function acharDescontos(qc: QueryClient, shopId: number, ids: number[]): Promise<Achados> {
   const [on, up, promos, rep] = await Promise.allSettled([
     lerLista(qc, shopId, "ongoing"), lerLista(qc, shopId, "upcoming"), lerPromosDosItens(qc, shopId, ids), lerRepeticoes(qc, shopId),
   ]);

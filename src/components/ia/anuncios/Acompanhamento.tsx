@@ -15,7 +15,7 @@ import { int } from "@/components/dashboard/formato";
 import { AnaliseAnuncioAds } from "@/components/ads/AnaliseAnuncioAds";
 import { BlocoOQueFazer, PainelTestesAB, chamarTesteAb, marcacoesDoItem, useMarcacoes } from "@/components/ads/MarcacoesTeste";
 
-export type Visao = "noar" | "produtos" | "mudancas" | "estoque";
+export type Visao = "noar" | "produtos" | "mudancas" | "estoque" | "precos";
 export type BuscaVisao = {
   ver?: string; q?: string; loja?: string; at?: string; ord?: string; mud7?: string; teste?: string; p?: number; f?: string; campo?: string;
   /** marketplace (sem valor = todos) · dias = período de Anúncios no ar ("30"; padrão 7) · per = período de Mudanças ("7"; padrão 30) */
@@ -24,6 +24,8 @@ export type BuscaVisao = {
   tk?: string;
   /** visão Estoque (09/dez): gi = situação do giro, lei = leitura do estoque, sv = sem vender há, eo = ordem, loc = onde */
   gi?: string; lei?: string; sv?: string; eo?: string; loc?: string;
+  /** visão Metas e preços (16/dez): mp = parte (custo | medir | alvo; sem valor = subir preço), on = onda */
+  mp?: string; on?: string;
 };
 
 type Mudanca = {
@@ -129,11 +131,11 @@ const selectCx: CSSProperties = { border: 0, background: "transparent", fontSize
 const cab: CSSProperties = { fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--pm-t2)" };
 const sub: CSSProperties = { fontSize: 11, color: "var(--pm-t2)" };
 
-/** Seletor das visões da aba (Produtos · Anúncios no ar · Mudanças · Estoque). */
+/** Seletor das visões da aba (Produtos · Anúncios no ar · Mudanças · Estoque · Metas e preços). */
 export function SeletorVisao({ ver, onVer }: { ver: Visao; onVer: (v: Visao) => void }) {
-  const ops: { id: Visao; nome: string }[] = [{ id: "produtos", nome: "Produtos" }, { id: "noar", nome: "Anúncios no ar" }, { id: "mudancas", nome: "Mudanças" }, { id: "estoque", nome: "Estoque" }];
+  const ops: { id: Visao; nome: string }[] = [{ id: "produtos", nome: "Produtos" }, { id: "noar", nome: "Anúncios no ar" }, { id: "mudancas", nome: "Mudanças" }, { id: "estoque", nome: "Estoque" }, { id: "precos", nome: "Metas e preços" }];
   return (
-    <div style={{ display: "flex", gap: 2, padding: 3, border: "1px solid var(--pm-bc)", borderRadius: 12, background: "var(--pm-s)" }}>
+    <div style={{ display: "flex", gap: 2, padding: 3, border: "1px solid var(--pm-bc)", borderRadius: 12, background: "var(--pm-s)", maxWidth: "100%", overflowX: "auto", scrollbarWidth: "none" }}>
       {ops.map((o) => {
         const on = o.id === ver;
         return (
