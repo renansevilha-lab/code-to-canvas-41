@@ -75,9 +75,9 @@ end $do$;
 -- ───────────────────────────── retrato diário
 create or replace function public.precos_metas_calcular() returns jsonb
 language plpgsql security definer set search_path to 'public' set statement_timeout to '120s' as $f$
-declare c preco_meta_config; hoje date := (now() at time zone 'America/Sao_Paulo')::date; t0 timestamptz := clock_timestamp(); n int;
+declare cfg preco_meta_config; hoje date := (now() at time zone 'America/Sao_Paulo')::date; t0 timestamptz := clock_timestamp(); n int;
 begin
-  select * into c from preco_meta_config where id = 1;
+  select * into cfg from preco_meta_config where id = 1;
 
   create temp table _s on commit drop as
     select m.shop_id, m.anuncio_id item_id, m.sku, m.receita rec, coalesce(m.unidades, 0) un, coalesce(m.pedidos, 0) ped,
@@ -176,12 +176,12 @@ begin
                                          left join produtos pc on pc.sku = coalesce(k.sku_componente, o.s)) z) kk on true
            where a.g = 'manter'),
     m as (select b.*, (b.p - coalesce(shopee_comissao(b.p), b.p * 0.2) - (b.imp + b.ajuste) * b.p - b.c) / b.p mg from b)
-    select m.*, case when m.c <= 0 or m.mg >= c.mc_alvo then m.p else coalesce(
-             (select t.np from (select ceil(m.p * 10)::int / 10.0 - 0.01 + g * 0.1 np from generate_series(0, ceil(m.p * c.teto_aumento * 10)::int + 1) g) t
-               where t.np > m.p and t.np <= m.p * (1 + c.teto_aumento) + 0.005 and (m.po <= m.p or t.np < m.po)
-                 and (t.np - shopee_comissao(t.np) - (m.imp + m.ajuste) * t.np - m.c) / t.np >= c.mc_alvo order by t.np limit 1),
-             (select max(t.np) from (select ceil(m.p * 10)::int / 10.0 - 0.01 + g * 0.1 np from generate_series(0, ceil(m.p * c.teto_aumento * 10)::int + 1) g) t
-               where t.np >= m.p and t.np <= m.p * (1 + c.teto_aumento) and (m.po <= m.p or t.np < m.po)
+    select m.*, case when m.c <= 0 or m.mg >= cfg.mc_alvo then m.p else coalesce(
+             (select t.np from (select ceil(m.p * 10)::int / 10.0 - 0.01 + g * 0.1 np from generate_series(0, ceil(m.p * cfg.teto_aumento * 10)::int + 1) g) t
+               where t.np > m.p and t.np <= m.p * (1 + cfg.teto_aumento) + 0.005 and (m.po <= m.p or t.np < m.po)
+                 and (t.np - shopee_comissao(t.np) - (m.imp + m.ajuste) * t.np - m.c) / t.np >= cfg.mc_alvo order by t.np limit 1),
+             (select max(t.np) from (select ceil(m.p * 10)::int / 10.0 - 0.01 + g * 0.1 np from generate_series(0, ceil(m.p * cfg.teto_aumento * 10)::int + 1) g) t
+               where t.np >= m.p and t.np <= m.p * (1 + cfg.teto_aumento) and (m.po <= m.p or t.np < m.po)
                  -- subir e cruzar a faixa de tarifa (R$ 80, 100, 200) pode dar menos dinheiro: só vale preço que rende mais
                  and t.np - shopee_comissao(t.np) - (m.imp + m.ajuste) * t.np > m.p - shopee_comissao(m.p) - (m.imp + m.ajuste) * m.p), m.p) end np0,
            coalesce(case when m.pnome like '% - %' then nullif(btrim(regexp_replace(regexp_replace(m.pnome, '^.* - ', ''), '\s+l\s+', ' ', 'g')), '') end,
@@ -201,7 +201,7 @@ begin
             from w group by 1, 2)
     select a.*, z.r0, z.r1, z.m0, z.m1, z.mexe, coalesce(z.vars, '[]'::jsonb) vars, (a.ads + a.extra_ads) / a.rec t,
            z.m0 / nullif(z.r0, 0) mh, z.m1 / nullif(z.r1, 0) md, z.r1 / nullif(z.r0, 0) - 1 dp,
-           case when z.m0 / nullif(z.r0, 0) < c.mc_alvo and z.cc > 0 then (c.mc_alvo * z.r0 - z.m0) / z.cc else 0 end cr
+           case when z.m0 / nullif(z.r0, 0) < cfg.mc_alvo and z.cc > 0 then (cfg.mc_alvo * z.r0 - z.m0) / z.cc else 0 end cr
       from _a a left join z using (shop_id, item_id);
 
   delete from preco_meta_anuncio;
@@ -209,13 +209,13 @@ begin
       margem_hoje, margem_depois, reajuste, tolerancia, custo_corte, imposto, ajuste, base_sku, base_nome, base_marca, base_custo, fabricado, vars)
   select y.shop_id, y.item_id, case when y.shop_id = 759046323 then 'Bumi' else 'Ottz' end, coalesce(y.nome, y.base_nome, y.item_id), y.foto, y.grupo,
          case when y.grupo = 'fora' then y.motivo end,
-         case when y.grupo <> 'preco' then null when coalesce(y.tol, 0) < c.queda_tipica then 3
-              when y.rec > c.peso_maior * sum(y.rec) filter (where y.grupo in ('ok','alvo','preco','custo')) over () then 2 else 1 end,
+         case when y.grupo <> 'preco' then null when coalesce(y.tol, 0) < cfg.queda_tipica then 3
+              when y.rec > cfg.peso_maior * sum(y.rec) filter (where y.grupo in ('ok','alvo','preco','custo')) over () then 2 else 1 end,
          round(y.rec, 2), y.ped, y.un, round(y.mc, 2), round(y.ma * 100, 2), round(y.ads + y.extra_ads, 2), round(y.extra_ads, 2), round(y.t * 100, 2),
          round(y.mh * 100, 2), round(y.md * 100, 2), round(y.dp * 100, 2), y.tol, round(y.cr * 100, 1), y.imp, round(y.ajuste, 4),
          y.base, y.base_nome, y.base_marca, y.base_custo, coalesce(y.fab, false), y.vars
-    from (select f.*, case when f.g <> 'manter' then f.g when not f.entra then 'fora' when f.ma >= c.mc_alvo then 'ok'
-                           when f.mh >= c.mc_alvo - 0.0005 then 'alvo'
+    from (select f.*, case when f.g <> 'manter' then f.g when not f.entra then 'fora' when f.ma >= cfg.mc_alvo then 'ok'
+                           when f.mh >= cfg.mc_alvo - 0.0005 then 'alvo'
                            when f.ma >= 0.15 then case when f.mexe and f.dp >= 0.003 then 'preco' else 'alvo' end else 'custo' end grupo,
                  case when f.m0 - f.t * f.r0 > 0 and f.m1 - f.t * f.r1 > 0 then greatest(0, round(100 * (1 - (f.m0 - f.t * f.r0) / (f.m1 - f.t * f.r1)))) end tol
             from _f f) y;
