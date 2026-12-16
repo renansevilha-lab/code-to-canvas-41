@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, Archive, ArrowLeft, Boxes, Check, CheckCircle2, FileText, FileUp, Layers, Loader2,
-  Package as PackageIcon, PackagePlus, RefreshCw, Trash2, Truck,
+  Clock, MessageSquare, Package as PackageIcon, PackagePlus, RefreshCw, Search, Trash2, Truck, X,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -34,7 +34,7 @@ import { NotasServico } from "@/components/compras/ui/NotasServico";
 import { OrdemNova, type ItemTela } from "@/components/compras/ui/OrdemNova";
 import { RascunhoCompra, ehRascunhoSugestao } from "@/components/compras/ui/RascunhoCompra";
 import { Pilulas } from "@/components/compras/ui/pecas";
-import { type OrdemQuadro, ehSugestao, hojeBRT, rotuloOrdem } from "@/components/compras/ui/defs";
+import { type OrdemQuadro, diaHora, diaMes, diasEntre, ehSugestao, grupoDe, hojeBRT, rotuloOrdem } from "@/components/compras/ui/defs";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -167,16 +167,17 @@ const SELO_APP = "bg-violet-100 text-violet-800 dark:bg-violet-950/40 dark:text-
 // Divergência OC × NF gravada na ordem.
 const SELO_DIV = "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300";
 
-// Colunas do RECEBIMENTO (mesmo desenho do quadro do Fulfillment).
+// Colunas do quadro (visual antigo, estilo Trello — 16/dez/2026). "Recebida" =
+// carga conferida com estoque, contas ou custo ainda em aberto; "Concluída" =
+// tudo fechado (ou recebida há mais de 60 dias, fechada no Tiny antes do app).
 const STAGES: Array<{ id: string; label: string; curto: string; col: string; tint: string }> = [
   { id: "orcamento", label: "Em orçamento", curto: "Orçamento", col: "#5C6470", tint: "#F2F3F5" },
   { id: "aguardando", label: "Aguardando chegada", curto: "Aguardando", col: "#B7791F", tint: "#FDF6EA" },
   { id: "conferencia", label: "Em conferência", curto: "Conferência", col: "#2F6FB0", tint: "#EEF5FC" },
   { id: "divergente", label: "Divergência", curto: "Divergência", col: "#C9432F", tint: "#FBEFED" },
-  { id: "concluida", label: "Recebida", curto: "Recebida", col: "#0E8A5F", tint: "#EBF7F1" },
+  { id: "concluida", label: "Recebida · falta fechar", curto: "Recebida", col: "#0E8A5F", tint: "#EBF7F1" },
+  { id: "fechada", label: "Concluída", curto: "Concluída", col: "#3F4A5A", tint: "#EEF0F3" },
 ];
-const STAGE_MAP = Object.fromEntries(STAGES.map((s) => [s.id, s]));
-const stageDe = (status: string) => STAGE_MAP[status] ?? STAGE_MAP["aguardando"];
 
 const EMB_TIPOS: Array<{ id: string; label: string }> = [
   { id: "caixa", label: "Caixa" },
@@ -184,7 +185,7 @@ const EMB_TIPOS: Array<{ id: string; label: string }> = [
   { id: "unidade", label: "Unidade solta" },
 ];
 
-function fornecedorDe(o: Ordem): string {
+function fornecedorDe(o: Pick<Ordem, "fornecedor_fantasia" | "fornecedor_nome">): string {
   return o.fornecedor_fantasia?.trim() || o.fornecedor_nome?.trim() || "—";
 }
 function dataBR(iso: string | null): string {
@@ -428,6 +429,63 @@ function ComprasPageAntiga({ onUsarNovo }: { onUsarNovo: () => void }) {
 // Kanban
 // ============================================================================
 
+// Etiquetas do cartão (como as do Trello). `id` serve ao filtro.
+interface Etiqueta { id: string; txt: string; cor: string; vazada?: boolean; dica?: string }
+const ETQ_FILTRO: Array<{ id: string; nome: string; cor: string }> = [
+  { id: "div", nome: "Divergência", cor: "#C9432F" },
+  { id: "atrasada", nome: "Atrasada", cor: "#D9730D" },
+  { id: "semnf", nome: "Sem nota", cor: "#B7791F" },
+  { id: "falta_estoque", nome: "Falta estoque", cor: "#0E8A5F" },
+  { id: "falta_contas", nome: "Falta contas", cor: "#2F6FB0" },
+  { id: "falta_custo", nome: "Falta custo", cor: "#0F766E" },
+  { id: "app", nome: "Criada no app", cor: "#6E56CF" },
+];
+
+function colunaDe(o: OrdemQuadro): string {
+  const s = o.kanban_status;
+  if (s === "orcamento" || s === "aguardando" || s === "conferencia" || s === "divergente") return s;
+  if (s === "concluida") return grupoDe(o) === "fechar" ? "concluida" : "fechada";
+  return "aguardando";
+}
+
+function etiquetasDe(o: OrdemQuadro, coluna: string, hoje: string): Etiqueta[] {
+  const e: Etiqueta[] = [];
+  const quem = (por: string | null, em: string | null) => `${por ? `${por} · ` : ""}${em ? diaHora(em) : ""}`;
+  if (o.kanban_status === "divergente") e.push({ id: "div", txt: "Divergência na carga", cor: "#C9432F" });
+  if (o.divergencia_oc_nf) e.push({ id: "div", txt: `OC ≠ NF · ${o.divergencia_oc_nf_detalhe?.length ?? 0}`, cor: "#C9432F", dica: `Quantidades da OC diferem da NF ${o.divergencia_oc_nf_nfs ?? ""}` });
+  if (o.kanban_status === "aguardando" && o.data_prevista && o.data_prevista < hoje) {
+    e.push({ id: "atrasada", txt: `Atrasada ${diasEntre(o.data_prevista, hoje)} d`, cor: "#D9730D" });
+  }
+  const chegou = o.kanban_status === "conferencia" || o.kanban_status === "divergente" || o.kanban_status === "concluida";
+  if (o.tem_nf) e.push({ id: "nf", txt: o.nf_numero ? `NF ${o.nf_numero}` : "Com nota", cor: "#6E56CF", dica: o.nf_em ? `Nota aplicada em ${diaHora(o.nf_em)}` : undefined });
+  else if (chegou && coluna !== "fechada") e.push({ id: "semnf", txt: "Sem nota", cor: "#B7791F", vazada: true });
+  const passos: Array<[string, string, string, string | null, string | null, string]> = [
+    ["estoque", "Estoque lançado", "Falta estoque", o.estoque_lancado_em, o.estoque_lancado_por, "#0E8A5F"],
+    ["contas", "Contas lançadas", "Falta contas", o.contas_lancadas_em, o.contas_lancadas_por, "#2F6FB0"],
+    ["custo", "Custo formado", "Falta custo", o.custo_em, o.custo_por, "#0F766E"],
+  ];
+  for (const [id, feito, falta, em, por, cor] of passos) {
+    if (em) e.push({ id, txt: feito, cor, dica: quem(por, em) });
+    else if (coluna === "concluida") e.push({ id: `falta_${id}`, txt: falta, cor, vazada: true });
+  }
+  if (o.tiny_id < 0) e.push({ id: "app", txt: ehSugestao(o) ? ((o.numero ?? "").startsWith("SUG-MP") ? "Matéria-prima · app" : "Sugestão · app") : "NF · app", cor: "#8B7BD8", vazada: true });
+  return e;
+}
+
+function EtiquetaTag({ e }: { e: Etiqueta }) {
+  return (
+    <span title={e.dica}
+      className="text-[10px] font-bold px-2 py-[3px] rounded-[4px] whitespace-nowrap leading-none"
+      style={e.vazada
+        ? { color: e.cor, border: `1px solid ${e.cor}`, background: "#fff" }
+        : { color: "#fff", background: e.cor }}>
+      {e.txt}
+    </span>
+  );
+}
+
+const PAGINA_FECHADAS = 30;
+
 function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
@@ -437,58 +495,75 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [sincronizando, setSincronizando] = useState(false);
   const [novaNf, setNovaNf] = useState(false);
+  const [busca, setBusca] = useState("");
+  const [filtros, setFiltros] = useState<string[]>([]);
+  const [verFechadas, setVerFechadas] = useState(PAGINA_FECHADAS);
 
+  // Mesma fonte do visual novo: a view já traz nota, custo e progresso por ordem.
   const ordensQ = useQuery({
-    queryKey: ["compras", "ordens"],
-    queryFn: async (): Promise<Ordem[]> => {
+    queryKey: ["compras", "quadro"],
+    queryFn: async (): Promise<OrdemQuadro[]> => {
       const { data, error } = await supabaseExternal
-        .from("compras_ordens").select("*")
+        .from("view_compras_quadro").select("*")
         .is("arquivada_em", null)
         .order("data_pedido", { ascending: false })
-        .limit(300);
+        .limit(600);
       if (error) throw error;
-      return (data ?? []) as Ordem[];
+      return (data ?? []) as OrdemQuadro[];
     },
   });
+  const ordens = useMemo(() => ordensQ.data ?? [], [ordensQ.data]);
+  const hoje = hojeBRT();
 
-  // Progresso recebido/pedido por ordem (as ordens da janela têm poucas linhas).
-  const progQ = useQuery({
-    queryKey: ["compras", "progresso"],
-    queryFn: async (): Promise<Map<number, { ped: number; rec: number }>> => {
-      const { data, error } = await supabaseExternal
-        .from("compra_ordem_itens")
-        .select("ordem_tiny_id, quantidade, qtd_nf, qtd_recebida")
-        .limit(5000);
-      if (error) throw error;
-      const map = new Map<number, { ped: number; rec: number }>();
-      for (const r of (data ?? []) as { ordem_tiny_id: number; quantidade: number; qtd_nf: number | null; qtd_recebida: number }[]) {
-        const g = map.get(r.ordem_tiny_id) ?? { ped: 0, rec: 0 };
-        g.ped += esperado(r);
-        g.rec += num(r.qtd_recebida);
-        map.set(r.ordem_tiny_id, g);
-      }
-      return map;
-    },
-  });
-
-  const ordens = ordensQ.data ?? [];
-
-  async function moverPara(tinyId: number, status: string) {
-    const atual = ordens.find((o) => o.tiny_id === tinyId);
-    if (!atual || atual.kanban_status === status) return;
-    qc.setQueryData<Ordem[]>(["compras", "ordens"], (old) =>
-      (old ?? []).map((o) => (o.tiny_id === tinyId ? { ...o, kanban_status: status } : o)),
+  function patchLocal(tinyId: number, patch: Partial<OrdemQuadro>) {
+    qc.setQueryData<OrdemQuadro[]>(["compras", "quadro"], (old) =>
+      (old ?? []).map((o) => (o.tiny_id === tinyId ? { ...o, ...patch } : o)),
     );
-    const { error } = await supabaseExternal
-      .from("compras_ordens").update({ kanban_status: status }).eq("tiny_id", tinyId);
-    if (error) {
-      toast.error("Falha ao mover", { description: error.message });
-      void qc.invalidateQueries({ queryKey: ["compras", "ordens"] });
-    }
   }
 
-  async function arquivar(o: Ordem) {
-    qc.setQueryData<Ordem[]>(["compras", "ordens"], (old) =>
+  async function gravar(tinyId: number, patch: Record<string, unknown>, local: Partial<OrdemQuadro>, erroTxt: string) {
+    patchLocal(tinyId, local);
+    const { error } = await supabaseExternal.from("compras_ordens").update(patch).eq("tiny_id", tinyId);
+    if (error) toast.error(erroTxt, { description: error.message });
+    void qc.invalidateQueries({ queryKey: ["compras"] });
+  }
+
+  async function moverPara(tinyId: number, coluna: string) {
+    const atual = ordens.find((o) => o.tiny_id === tinyId);
+    if (!atual || colunaDe(atual) === coluna) return;
+    if (coluna !== "fechada") {
+      // "Recebida" grava 'concluida'; se a ordem já está toda fechada, ela continua em Concluída.
+      await gravar(tinyId, { kanban_status: coluna }, { kanban_status: coluna }, "Falha ao mover");
+      return;
+    }
+    // Concluída: carga recebida e estoque, contas e custo fechados.
+    const falta = [
+      !atual.estoque_lancado_em && "estoque" as const,
+      !atual.contas_lancadas_em && "contas" as const,
+      !atual.custo_em && "custo" as const,
+    ].filter((x): x is "estoque" | "contas" | "custo" => !!x);
+    if (falta.length > 0) {
+      const ok = window.confirm(
+        `Mover ${rotuloOrdem(atual)} para Concluída?\n\n` +
+        `Ainda falta: ${falta.map((p) => NOME_PASSO_TINY[p]).join(", ")}.\n` +
+        `Ao confirmar, essas etapas ficam marcadas como já feitas no Tiny. Nada é lançado no Tiny.`,
+      );
+      if (!ok) return;
+    }
+    const patch: Record<string, unknown> = { kanban_status: "concluida" };
+    const local: Partial<OrdemQuadro> = { kanban_status: "concluida" };
+    for (const p of falta) {
+      const f = patchFeitoNoTiny(p, perfil?.nome);
+      Object.assign(patch, f);
+      if (p === "estoque") Object.assign(local, f);
+      if (p === "contas") Object.assign(local, f);
+      if (p === "custo") Object.assign(local, { custo_em: f.custo_ok_em, custo_por: f.custo_ok_por });
+    }
+    await gravar(tinyId, patch, local, "Falha ao concluir");
+  }
+
+  async function arquivar(o: OrdemQuadro) {
+    qc.setQueryData<OrdemQuadro[]>(["compras", "quadro"], (old) =>
       (old ?? []).filter((x) => x.tiny_id !== o.tiny_id),
     );
     const { error } = await supabaseExternal
@@ -497,34 +572,15 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
       .eq("tiny_id", o.tiny_id);
     if (error) {
       toast.error("Falha ao arquivar", { description: error.message });
-      void qc.invalidateQueries({ queryKey: ["compras", "ordens"] });
+      void qc.invalidateQueries({ queryKey: ["compras"] });
     }
   }
 
   async function sincronizar() {
     setSincronizando(true);
     try {
-      const resp = await fetch(
-        `${EXTERNAL_URL}/functions/v1/compras-sync?modulo=sync&dias=90&max=25`,
-        { method: "POST", headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } },
-      );
-      const d = (await resp.json().catch(() => ({}))) as {
-        inseridas?: number; atualizadas?: number; erro?: string;
-      };
-      if (!resp.ok || d.erro) throw new Error(d.erro ?? `HTTP ${resp.status}`);
-      // NF de entrada + conciliação com a OC (item 1) — mesma função, módulo `nf`
-      let nfTxt = "";
-      try {
-        const rn = await fetch(
-          `${EXTERNAL_URL}/functions/v1/compras-sync?modulo=nf&dias=60&max=12`,
-          { method: "POST", headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } },
-        );
-        const dn = (await rn.json().catch(() => ({}))) as { inseridas?: number; conciliadas?: number; erro?: string };
-        if (rn.ok && !dn.erro) nfTxt = ` · NFs: ${dn.inseridas ?? 0} nova(s), ${dn.conciliadas ?? 0} conciliada(s)`;
-      } catch { /* a conciliação também roda por cron */ }
-      toast.success(`Sincronizado com o Tiny`, {
-        description: `${d.inseridas ?? 0} nova(s) · ${d.atualizadas ?? 0} atualizada(s)${nfTxt}`,
-      });
+      const txt = await sincronizarComTiny();
+      toast.success("Sincronizado com o Tiny", { description: txt });
       await qc.invalidateQueries({ queryKey: ["compras"] });
     } catch (e) {
       toast.error("Falha ao sincronizar", { description: (e as Error).message });
@@ -533,13 +589,30 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
     }
   }
 
-  const hoje = new Date().toISOString().slice(0, 10);
-  // "Em aberto" = aguardando chegada ou em conferencia; orcamento ainda nao conta.
+  // Etiquetas e coluna de cada ordem, calculadas uma vez.
+  const cartoes = useMemo(() => ordens.map((o) => {
+    const coluna = colunaDe(o);
+    return { o, coluna, etq: etiquetasDe(o, coluna, hoje) };
+  }), [ordens, hoje]);
+
+  const contagemFiltro = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const c of cartoes) for (const id of new Set(c.etq.map((e) => e.id))) m[id] = (m[id] ?? 0) + 1;
+    return m;
+  }, [cartoes]);
+
+  const termo = busca.trim().toLowerCase();
+  const visiveis = cartoes.filter((c) => {
+    if (filtros.length > 0 && !c.etq.some((e) => filtros.includes(e.id))) return false;
+    if (!termo) return true;
+    const alvo = `${c.o.numero ?? ""} ${c.o.tiny_id} ${c.o.fornecedor_nome ?? ""} ${c.o.fornecedor_fantasia ?? ""} ${c.o.nf_numero ?? ""}`.toLowerCase();
+    return alvo.includes(termo);
+  });
+
   const orcamentos = ordens.filter((o) => o.kanban_status === "orcamento");
-  const abertas = ordens.filter(
-    (o) => o.kanban_status !== "concluida" && o.kanban_status !== "orcamento",
-  );
-  const totalUn = abertas.reduce((s, o) => s + num(o.itens_qtd), 0);
+  const abertas = ordens.filter((o) => ["aguardando", "conferencia", "divergente"].includes(o.kanban_status));
+  const aFechar = cartoes.filter((c) => c.coluna === "concluida").length;
+  const totalUn = abertas.reduce((s, o) => s + Math.max(0, num(o.ped) - num(o.rec)), 0);
 
   return (
     <>
@@ -571,6 +644,7 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
         {[
           { label: "Em orçamento", value: orcamentos.length },
           { label: "Aguardando / conferindo", value: abertas.length },
+          { label: "Recebidas · falta fechar", value: aFechar },
           { label: "Unidades a receber", value: formatNumber(totalUn) },
         ].map((c) => (
           <Card key={c.label} className="px-4 py-2.5 flex flex-col gap-0.5 min-w-[110px]">
@@ -580,19 +654,55 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
         ))}
       </div>
 
+      {/* Busca e filtro por etiqueta */}
+      <div className="flex items-center gap-2 flex-wrap">
+        <div className="relative">
+          <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Fornecedor, OC ou NF"
+            className="h-8 w-[220px] pl-8 text-[12.5px]" />
+        </div>
+        <span className="text-[11.5px] font-semibold text-muted-foreground ml-1">Etiquetas:</span>
+        {ETQ_FILTRO.map((f) => {
+          const on = filtros.includes(f.id);
+          return (
+            <button key={f.id} type="button"
+              onClick={() => setFiltros((x) => (on ? x.filter((y) => y !== f.id) : [...x, f.id]))}
+              className="text-[11px] font-bold px-2.5 py-1 rounded-[4px] whitespace-nowrap"
+              style={on ? { background: f.cor, color: "#fff", border: `1px solid ${f.cor}` } : { color: f.cor, border: `1px solid ${f.cor}`, background: "transparent" }}>
+              {f.nome} · {contagemFiltro[f.id] ?? 0}
+            </button>
+          );
+        })}
+        {(filtros.length > 0 || termo) && (
+          <button type="button" onClick={() => { setFiltros([]); setBusca(""); }}
+            className="text-[11px] text-muted-foreground underline flex items-center gap-1">
+            <X className="h-3 w-3" /> limpar
+          </button>
+        )}
+      </div>
+
       {ordensQ.isLoading && (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin mr-2" /> Carregando ordens…
         </div>
       )}
+      {ordensQ.error && (
+        <div className="text-sm text-red-600">Não consegui ler as ordens: {(ordensQ.error as Error).message}</div>
+      )}
 
       {!ordensQ.isLoading && (
         <div
-          className="grid gap-3.5 overflow-x-auto pb-1.5 items-start"
-          style={{ gridTemplateColumns: "repeat(5, minmax(200px, 1fr))" }}
+          className="grid gap-3 overflow-x-auto pb-1.5 items-start"
+          style={{ gridTemplateColumns: `repeat(${STAGES.length}, minmax(236px, 1fr))` }}
         >
           {STAGES.map((stage) => {
-            const doStage = ordens.filter((o) => stageDe(o.kanban_status).id === stage.id);
+            let doStage = visiveis.filter((c) => c.coluna === stage.id);
+            const total = doStage.length;
+            if (stage.id === "fechada") {
+              doStage = [...doStage]
+                .sort((a, b) => (b.o.recebido_em ?? b.o.data_pedido ?? "").localeCompare(a.o.recebido_em ?? a.o.data_pedido ?? ""))
+                .slice(0, verFechadas);
+            }
             const over = dragId !== null && dragOver === stage.id;
             return (
               <div
@@ -602,34 +712,37 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
                 onDrop={(e) => {
                   e.preventDefault();
                   const id = Number(e.dataTransfer.getData("text/plain") || dragId);
+                  setDragOver(null);
                   if (id) void moverPara(id, stage.id);
                 }}
-                className="flex flex-col gap-2.5 min-h-[200px] rounded-[14px] p-1.5 pb-2.5"
+                className="flex flex-col gap-2 min-h-[200px] rounded-[12px] p-1.5 pb-2.5"
                 style={{
                   background: over ? "#F7F6FD" : stage.tint,
                   border: over ? "1.5px dashed var(--color-primary)" : `1.5px solid ${stage.tint}`,
                 }}
               >
-                <div className="flex items-center gap-2 px-2 py-2 -mx-1.5 -mt-1.5 rounded-t-[10px]" style={{ background: stage.col }}>
+                <div className="flex items-center gap-2 px-2 py-2 -mx-1.5 -mt-1.5 rounded-t-[10px]" style={{ background: stage.col }}
+                  title={stage.label}>
                   <span className="h-[7px] w-[7px] rounded-full bg-white shrink-0" />
                   <span className="text-[11.5px] font-bold uppercase tracking-wide text-white">{stage.curto}</span>
                   <div className="flex-1" />
                   <span className="text-[11px] font-bold text-white font-mono px-2 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,.28)" }}>
-                    {doStage.length}
+                    {total}
                   </span>
                 </div>
 
-                {doStage.length === 0 ? (
+                {total === 0 ? (
                   <div className="rounded-xl border border-dashed border-[#C9CFD8] py-5 px-4 flex flex-col items-center gap-1.5 text-center" style={{ background: "rgba(255,255,255,.5)" }}>
                     <span className="text-[#B8BEC8] text-base">◌</span>
-                    <span className="text-[12px] font-medium text-[#8B93A1]">Nenhuma ordem</span>
+                    <span className="text-[12px] font-medium text-[#8B93A1]">
+                      {stage.id === "fechada" ? "Arraste aqui o que já foi fechado" : "Nenhuma ordem"}
+                    </span>
                   </div>
                 ) : (
-                  doStage.map((o) => {
+                  doStage.map(({ o, etq }) => {
                     const sit = SIT_TINY[o.situacao_tiny ?? ""] ?? null;
-                    const p = progQ.data?.get(o.tiny_id);
-                    const ped = p?.ped ?? num(o.itens_qtd);
-                    const rec = p?.rec ?? 0;
+                    const ped = num(o.ped) || num(o.itens_qtd);
+                    const rec = num(o.rec);
                     const pct = ped > 0 ? Math.min(100, (rec / ped) * 100) : 0;
                     const atrasada = !!o.data_prevista && o.kanban_status === "aguardando" && o.data_prevista < hoje;
                     return (
@@ -639,29 +752,33 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
                         onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", String(o.tiny_id)); ev.dataTransfer.effectAllowed = "move"; setDragId(o.tiny_id); }}
                         onDragEnd={() => { setDragId(null); setDragOver(null); }}
                         onClick={() => { if (!dragId) onAbrir(o.tiny_id); }}
-                        className="bg-card rounded-xl p-3 flex flex-col gap-2 cursor-grab"
-                        style={{ border: "1px solid #E6E8EC", borderLeft: `4px solid ${stage.col}`, opacity: dragId === o.tiny_id ? 0.4 : 1 }}
+                        className="bg-card rounded-[10px] px-3 py-2.5 flex flex-col gap-1.5 cursor-grab shadow-[0_1px_1px_rgba(9,30,66,.18)] hover:shadow-[0_2px_6px_rgba(9,30,66,.22)] transition-shadow"
+                        style={{ border: "1px solid #E6E8EC", opacity: dragId === o.tiny_id ? 0.4 : 1 }}
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="text-[13px] font-extrabold font-mono">OC #{o.numero ?? o.tiny_id}</span>
+                        {etq.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {etq.map((e, i) => <EtiquetaTag key={`${e.id}-${i}`} e={e} />)}
+                          </div>
+                        )}
+                        <span className="text-[13px] font-semibold leading-snug line-clamp-2">{fornecedorDe(o)}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11.5px] font-bold font-mono text-muted-foreground">{rotuloOrdem(o)}</span>
                           <div className="flex-1" />
                           {sit && <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap", sit.cls)}>{sit.label}</span>}
-                          {o.tiny_id < 0 && <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap", SELO_APP)}>{ehSugestao(o) ? "Sugestão · app" : "NF · app"}</span>}
-                          <SelosEC o={o} />
                         </div>
-                        {o.divergencia_oc_nf && (
-                          <span className={cn("self-start text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap", SELO_DIV)}
-                            title={`Quantidades da OC diferem da NF ${o.divergencia_oc_nf_nfs ?? ""} — a conferência usa a NF`}>
-                            OC ≠ NF · {o.divergencia_oc_nf_detalhe?.length ?? 0} item(ns)
-                          </span>
-                        )}
-                        <span className="text-[12.5px] font-semibold leading-snug line-clamp-2">{fornecedorDe(o)}</span>
-                        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                          <Truck className="h-3 w-3 shrink-0" />
-                          <span>{dataBR(o.data_pedido)}</span>
-                          {o.data_prevista && (
-                            <span className={cn(atrasada && "text-red-600 font-bold")}>
-                              · prev. {dataBR(o.data_prevista)}
+                        <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground flex-wrap">
+                          <span className="flex items-center gap-1"><Truck className="h-3 w-3 shrink-0" />{dataBR(o.data_pedido)}</span>
+                          {o.data_prevista && o.kanban_status !== "concluida" && (
+                            <span className={cn("flex items-center gap-1 rounded px-1", atrasada && "bg-red-600 text-white font-bold")}>
+                              <Clock className="h-3 w-3 shrink-0" /> prev. {dataBR(o.data_prevista)}
+                            </span>
+                          )}
+                          {o.recebido_em && o.kanban_status === "concluida" && (
+                            <span className="flex items-center gap-1"><CheckCircle2 className="h-3 w-3 shrink-0" />{diaMes(o.recebido_em)}</span>
+                          )}
+                          {num(o.apont_n) > 0 && (
+                            <span className="flex items-center gap-1" title={o.apont_ultimo ?? undefined}>
+                              <MessageSquare className="h-3 w-3 shrink-0" />{num(o.apont_n)}
                             </span>
                           )}
                         </div>
@@ -683,6 +800,12 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
                       </div>
                     );
                   })
+                )}
+                {stage.id === "fechada" && total > doStage.length && (
+                  <button type="button" onClick={() => setVerFechadas((n) => n + PAGINA_FECHADAS)}
+                    className="text-[12px] font-semibold text-muted-foreground hover:text-foreground py-1.5 rounded-lg hover:bg-white/60">
+                    Mostrar mais ({total - doStage.length})
+                  </button>
                 )}
               </div>
             );
