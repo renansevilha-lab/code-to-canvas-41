@@ -347,10 +347,11 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
     // pagamento intermediado (o marketplace recebe): com o CNPJ de quem intermediou, é pagamento integrado (tpIntegra 1)
     // regra do Tiny: pagamento que não fecha com o total da nota vai como "sem pagamento" (90); integrado só com código de autorização
     pag: pg.length && Math.abs(pg.reduce((a, x) => a + Number(x.valor ?? 0), 0) - vNF) > 0.005 ? [{ tPag: "90", vPag: 0 }]
-      : pg.length ? pg.map((x) => x.cnpjIntermediador && x.codigoAutorizacao
-      // tPag 99 exige xPag também no integrado (rejeição 441 em 08/12, pedido 261208CSVH3059)
-      ? { tPag: String(x.tipoPagamento).padStart(2, "0"), xPag: Number(x.tipoPagamento) === 99 ? "Outros" : undefined, vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
-      : Number(x.tipoPagamento) === 99 ? { tPag: "99", xPag: "Outros", vPag: Number(x.valor) }
+      : pg.length ? pg.map((x) => Number(x.tipoPagamento) === 99
+      // tPag 99 ("Outros") exige xPag (rejeição 441, 08/12) e NÃO aceita o grupo de cartão, nem integrado (rejeição 963, 15/12, pedido 2612161WJ960PG)
+      ? { tPag: "99", xPag: "Outros", vPag: Number(x.valor) }
+      : x.cnpjIntermediador && x.codigoAutorizacao
+      ? { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "1", cnpjCred: String(x.cnpjIntermediador), cAut: x.codigoAutorizacao ? String(x.codigoAutorizacao) : undefined, cnpjReceb: eFull.cnpj }
       : { tPag: String(x.tipoPagamento).padStart(2, "0"), vPag: Number(x.valor), tpIntegra: "2" })
       // sem pagamento informado no pedido: como o Tiny faz por canal (Mercado Livre = "Outros"; os demais = carteira digital)
       : cfg.pag_sem_integrado === "90" ? [{ tPag: "90", vPag: 0 }] // SVL: o Tiny manda "sem pagamento" no pedido cópia
@@ -1047,11 +1048,12 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
   //    "esgotadas" ocupavam as 50 vagas da consulta e as notas NOVAS nunca eram mandadas. Agora: espera 15 min entre tentativas,
   //    "cannot accept invoices yet" tenta por 24 h (96), o resto 4 vezes; nota nunca mandada vai primeiro; consulta com folga.
   const ESPERA_SHOPEE = 15 * 60_000;
-  const limiteShopee = (sh: any) => /cannot accept invoices yet/i.test(String(sh?.upload ?? "")) ? 96 : 4;
+  // 16/dez: "error_server System error" da Shopee também é passageiro (11/12, dia da queda da SEFAZ: 2 notas desistiram em 4 tentativas)
+  const limiteShopee = (sh: any) => /cannot accept invoices yet|error_server|system error/i.test(String(sh?.upload ?? "")) ? 96 : 4;
   const { data: semShopee } = await db.from("nfe_emissao").select("id, pedido_ref, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("estado", "autorizada").eq("canal", "shopee_bumi")
     // filtro NO BANCO: sem ele, o limite devolvia 50 notas quaisquer (quase todas já aceitas) e as pendentes nunca eram vistas
     .or("dados->shopee->>ok.is.null,dados->shopee->>ok.neq.true")
-    .gte("criado_em", new Date(Date.now() - 5 * 86400_000).toISOString()).order("criado_em", { ascending: true }).limit(500);
+    .gte("criado_em", new Date(Date.now() - 8 * 86400_000).toISOString()).order("criado_em", { ascending: true }).limit(500);
   const filaShopee = ((semShopee ?? []) as any[]).filter((x) => {
     const sh = x.dados?.shopee;
     if (sh?.ok === true) return false;
