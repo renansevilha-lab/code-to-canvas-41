@@ -91,10 +91,13 @@ export function MetasPrecos({ busca, set }: { busca: BuscaVisao; set: (x: Partia
   const pesoSel = comMudanca.reduce((s, z) => s + Number(z.x.receita), 0) || 1;
   const reajSel = comMudanca.reduce((s, z) => s + z.c.reajuste * Number(z.x.receita), 0) / pesoSel;
 
-  const abrirConferencia = () => setConferir(comMudanca.map(({ x, c }) => ({
+  const montarPedidos = (lista: { x: Anuncio; c: ReturnType<typeof calcular> }[]): PedidoPreco[] => lista.map(({ x, c }) => ({
     shop_id: x.shop_id, item_id: x.item_id, nome: x.nome, foto: x.foto, onda: x.onda, reajuste: c.reajuste, tolerancia: c.tolerancia,
     mudancas: c.mudam.map((v) => ({ v: v.v, s: v.s, n: v.n, de: v.p, para: v.novo, e: v.e, margem: margemNoPreco(x, v.novo, v.c, tarifa) })),
-  })));
+  }));
+  const abrirConferencia = () => setConferir(montarPedidos(comMudanca));
+  // o anúncio aberto, sozinho: mesmo caminho da barra de seleção (conferência ao vivo + clique em Enviar)
+  const conferirUm = (x: Anuncio) => { const c = calcular(x, precos, tarifa); if (c.mudam.length) setConferir(montarPedidos([{ x, c }])); };
   const voltarPreco = (m: Medicao) => setConferir([{
     shop_id: m.shop_id, item_id: m.item_id, nome: m.nome, foto: m.foto, onda: m.onda, reajuste: 0, tolerancia: null, voltar: m.id,
     mudancas: m.mudancas.map((q) => ({ v: q.v, s: q.s ?? null, n: q.n ?? q.v, de: q.para, para: q.de, e: null, margem: null })),
@@ -161,7 +164,7 @@ export function MetasPrecos({ busca, set }: { busca: BuscaVisao; set: (x: Partia
           {aba === "preco" && (
             <SubirPreco linhas={subir} onda={onda} setOnda={(o) => { setAberto(null); set({ on: o === 1 ? undefined : String(o) }); }} typ={typ} total={Number(p.resumo?.todas?.receita ?? 0)} tarifa={tarifa} precos={precos}
               setPreco={(k, v) => setPrecos((s) => { const n = { ...s }; if (v == null) delete n[k]; else n[k] = v; return n; })}
-              sel={sel} setSel={setSel} aberto={aberto} setAberto={setAberto} alvo={alvo} alvoAds={alvoAds} teto={Number(p.config.teto_aumento) * 100} />
+              sel={sel} setSel={setSel} aberto={aberto} setAberto={setAberto} onConferir={conferirUm} alvo={alvo} alvoAds={alvoAds} teto={Number(p.config.teto_aumento) * 100} />
           )}
           {aba === "custo" && <ReverCusto linhas={custo} p={p} alvo={alvo} onSalvou={recarregar} />}
           {aba === "medir" && <EmMedicao lista={medicoes} onMudou={recarregar} onVoltar={voltarPreco} />}
@@ -233,9 +236,9 @@ function Meta({ rotulo, valor, aviso, cor, cheio, marca, pe }: { rotulo: string;
 }
 
 // ───────────────────────────────────────────── Subir preço
-function SubirPreco({ linhas, onda, setOnda, typ, total, tarifa, precos, setPreco, sel, setSel, aberto, setAberto, alvo, alvoAds, teto }: {
+function SubirPreco({ linhas, onda, setOnda, typ, total, tarifa, precos, setPreco, sel, setSel, aberto, setAberto, onConferir, alvo, alvoAds, teto }: {
   linhas: Anuncio[]; onda: number; setOnda: (o: number) => void; typ: number; total: number; tarifa: ReturnType<typeof useTarifaShopee>["data"]; precos: Record<string, number>;
-  setPreco: (k: string, v: number | null) => void; sel: Set<string>; setSel: (f: (s: Set<string>) => Set<string>) => void; aberto: string | null; setAberto: (k: string | null) => void; alvo: number; alvoAds: number; teto: number;
+  setPreco: (k: string, v: number | null) => void; sel: Set<string>; setSel: (f: (s: Set<string>) => Set<string>) => void; aberto: string | null; setAberto: (k: string | null) => void; onConferir: (x: Anuncio) => void; alvo: number; alvoAds: number; teto: number;
 }) {
   const rec = (o: number) => linhas.filter((x) => x.onda === o).reduce((s, x) => s + Number(x.receita), 0);
   const ONDAS: { o: number; nome: string; tom: "g" | "n" | "am"; selo: string; txt: string }[] = [
@@ -246,6 +249,25 @@ function SubirPreco({ linhas, onda, setOnda, typ, total, tarifa, precos, setPrec
   const z = linhas.filter((x) => x.onda === onda);
   const todos = z.length > 0 && z.every((x) => sel.has(chaveDe(x)));
   const marcar = (k: string) => setSel((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  // composição dos kits do anúncio aberto, para mostrar o custo de cada unidade
+  const skusAbertos = useMemo(() => [...new Set((linhas.find((x) => chaveDe(x) === aberto)?.vars ?? []).map((v) => v.s).filter((s): s is string => !!s))].sort(), [linhas, aberto]);
+  const kitsQ = useQuery({
+    queryKey: ["metas-precos", "kits", skusAbertos], enabled: skusAbertos.length > 0, staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.from("produto_kits").select("sku_kit, sku_componente, quantidade").in("sku_kit", skusAbertos);
+      if (error) throw error;
+      const m = new Map<string, { sku: string; q: number }[]>();
+      for (const r of (data ?? []) as { sku_kit: string; sku_componente: string; quantidade: number }[]) m.set(r.sku_kit, [...(m.get(r.sku_kit) ?? []), { sku: r.sku_componente, q: Number(r.quantidade) }]);
+      return m;
+    },
+  });
+  const unidade = (sku: string | null, custo: number) => {
+    const comp = sku ? kitsQ.data?.get(sku) : undefined;
+    if (!comp?.length) return null;
+    const total = comp.reduce((s, c) => s + c.q, 0);
+    if (comp.length === 1) return total > 1 && custo > 0 ? `${reais(custo / total)} por un. · ${int(total)} × ${comp[0].sku}` : null;
+    return `kit: ${comp.map((c) => `${int(c.q)} × ${c.sku}`).join(" + ")}`;
+  };
   return (
     <>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginBottom: 14 }}>
@@ -303,7 +325,7 @@ function SubirPreco({ linhas, onda, setOnda, typ, total, tarifa, precos, setPrec
                               return (
                                 <tr key={v.v}>
                                   <td style={td}><b style={{ fontWeight: 600 }}>{v.n}</b> <span style={mini}>{v.s}</span>{v.e <= 0 && <> <Selo tom="r">sem estoque</Selo></>}</td>
-                                  <td style={{ ...td, ...dir }}>{int(v.u)}</td><td style={{ ...td, ...dir }}>{v.c > 0 ? reais(v.c) : "sem custo"}</td><td style={{ ...td, ...dir }}>{reais(v.p)}</td>
+                                  <td style={{ ...td, ...dir }}>{int(v.u)}</td><td style={{ ...td, ...dir }}>{v.c > 0 ? reais(v.c) : "sem custo"}{(() => { const u = unidade(v.s, v.c); return u ? <div style={{ ...mini, whiteSpace: "nowrap" }}>{u}</div> : null; })()}</td><td style={{ ...td, ...dir }}>{reais(v.p)}</td>
                                   <td style={{ ...td, ...dir, color: corM(a), fontWeight: 600 }}>{a == null ? "—" : `${pct1(a)}%`}</td>
                                   <td style={{ ...td, whiteSpace: "nowrap" }}><CampoPreco valor={v.novo} rotulo={`Preço novo de ${v.n}`} onMudar={(n) => setPreco(`${k}:${v.v}`, n)} />{Math.abs(d) >= 0.05 && <span style={{ ...mini, marginLeft: 6, color: d > teto + 0.05 ? "var(--pm-r)" : "var(--pm-t3)" }}>{d > 0 ? "+" : "−"}{pct1(Math.abs(d))}%</span>}</td>
                                   <td style={{ ...td, ...dir, color: corM(b), fontWeight: 600 }}>{b == null ? "—" : `${pct1(b)}%`}</td>
@@ -313,6 +335,7 @@ function SubirPreco({ linhas, onda, setOnda, typ, total, tarifa, precos, setPrec
                           </tbody>
                         </table>
                         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 10 }}>
+                          <button type="button" style={{ ...btnP, opacity: c.mudam.length ? 1 : 0.5 }} disabled={!c.mudam.length} title={c.mudam.length ? undefined : "Nenhum preço muda neste anúncio"} onClick={() => onConferir(x)}>Conferir e enviar este preço</button>
                           <button type="button" style={btnT} onClick={() => x.vars.forEach((v) => setPreco(`${k}:${v.v}`, null))}>Voltar à sugestão</button>
                           <button type="button" style={btnT} onClick={() => { x.vars.forEach((v) => setPreco(`${k}:${v.v}`, v.p)); if (s) marcar(k); }}>Não mexer neste</button>
                           <Link to="/ia/anuncios" search={{ q: x.item_id }} style={btnT}>Ver em Anúncios no ar</Link>
