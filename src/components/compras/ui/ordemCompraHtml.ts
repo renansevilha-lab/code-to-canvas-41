@@ -29,12 +29,23 @@ export interface OcPdf {
   itens: OcItem[];
   /** URL absoluta do logo oficial (public/logos/logotipo-bumi.png) */
   logoUrl: string;
+  /** Pedido de VENDA no mesmo layout (Pedidos B2B): "fornecedor" passa a ser o cliente e "comprador", quem vende. */
+  venda?: OcVenda;
+}
+export interface OcVenda {
+  /** texto ao lado de "Emitido em" (ex.: "Nº B2B-7K3F2A") */
+  referencia: string;
+  /** título da aba = nome sugerido do arquivo */
+  tituloAba: string;
+  /** linhas do quadro de totais, antes do total do pedido */
+  totais: [string, string][];
+  assinaturas: [string, string];
 }
 
 /** Dados fixos do comprador (os mesmos da skill agente-compras). */
 export const COMPRADOR_PADRAO: OcParte = {
   razao: "ACZ PET ARTIGOS PARA ANIMAIS DE ESTIMAÇÃO LTDA", cnpj: "37.393.638/0001-40", ie: "239.232.330.119",
-  endereco: "Rua São Cristóvão, 62 · Jardim São Francisco", cidade: "Caieiras/SP · CEP 03.545-050",
+  endereco: "Rua São Cristóvão, 62 · Jardim São Francisco", cidade: "Caieiras/SP · CEP 07.700-025",
   contato: "(11) 2791-8795 · www.ottzpet.com.br", responsavel: "Renan Sevilha",
 };
 
@@ -65,8 +76,9 @@ export function ordemCompraHtml(d: OcPdf): string {
   const total = Math.round(d.itens.reduce((s, i) => s + i.qtd * i.valor, 0) * 100) / 100;
   const unidades = d.itens.reduce((s, i) => s + i.qtd, 0);
   const fardos = d.itens.reduce((s, i) => s + (i.fardos ?? 0), 0);
-  const rotuloNum = d.numero ? `Nº OC-${esc(d.numero)}` : `Proposta${d.referencia ? ` ${esc(d.referencia)}` : ""}`;
-  const titulo = d.numero ? `Ordem de Compra OC-${d.numero}` : `Ordem de Compra — Proposta${d.referencia ? ` ${d.referencia}` : ""}`;
+  const v = d.venda;
+  const rotuloNum = v ? esc(v.referencia) : d.numero ? `Nº OC-${esc(d.numero)}` : `Proposta${d.referencia ? ` ${esc(d.referencia)}` : ""}`;
+  const titulo = v ? v.tituloAba : d.numero ? `Ordem de Compra OC-${d.numero}` : `Ordem de Compra — Proposta${d.referencia ? ` ${d.referencia}` : ""}`;
   const comp = d.comprador, forn = d.fornecedor;
 
   const bloco = (tit: string, linhas: Array<string | null | undefined>) => {
@@ -87,13 +99,13 @@ export function ordemCompraHtml(d: OcPdf): string {
       <td class="r">${brl(i.valor)}</td><td class="r t">${brl(i.qtd * i.valor)}</td></tr>`;
   }).join("");
 
-  const totais = [
+  const totais = (v ? v.totais : [
     ["Itens", String(d.itens.length)],
     ...(fardos ? [["Fardos", num(fardos, 0)]] : []),
     ["Unidades", num(unidades, 0)],
     ["Total de produtos", brl(total)],
     ["IPI", brl(0)],
-  ].map(([r, v]) => `<tr><td class="tr">${r}</td><td class="tv">${v}</td></tr>`).join("");
+  ]).map(([r, x]) => `<tr><td class="tr">${esc(r)}</td><td class="tv">${esc(x)}</td></tr>`).join("");
 
   const obs = d.observacoes?.length
     ? `<div class="obs"><div class="bt">OBSERVAÇÕES</div>${d.observacoes.map((o) => `<div class="ob">• ${esc(o)}</div>`).join("")}</div>` : "";
@@ -154,28 +166,28 @@ td.un{font-size:7.6pt;white-space:nowrap}
 .obs{background:#FAF5EA;border-radius:7pt;padding:3.2mm 4.2mm 3.5mm;margin-top:4.2mm}
 .ob{font-size:8.4pt;line-height:1.38}
 .ass{display:grid;grid-template-columns:1fr 1fr;margin-top:10mm;font-size:7.6pt;color:#6F6A63}
-</style></head><body><div class="folha">
+${v ? ".ondas{height:15mm}h1{margin-bottom:3mm}.fim{margin-top:2.5mm}.ass{margin-top:8mm}" : ""}</style></head><body><div class="folha">
 ${faixaOndas(511.28, 50)}
 <div class="topo"><img src="${esc(d.logoUrl)}" alt="BUMI pet care">
-  <div class="tdir"><div class="k">ORDEM DE COMPRA</div><div class="n"><b>${rotuloNum} ·</b> Emitido em ${esc(d.emissao)}</div></div></div>
+  <div class="tdir"><div class="k">${v ? "PEDIDO DE VENDA" : "ORDEM DE COMPRA"}</div><div class="n"><b>${rotuloNum} ·</b> Emitido em ${esc(d.emissao)}</div></div></div>
 <div class="regua"></div>
-<h1>Ordem de Compra</h1>
+<h1>${v ? "Pedido de Venda" : "Ordem de Compra"}</h1>
 <div class="blocos">
-  ${bloco("FORNECEDOR", [forn.razao, docF, forn.endereco, forn.cidade, forn.contato ? `Fone: ${forn.contato}` : null])}
-  ${bloco("FATURAMENTO E ENTREGA", [comp.razao, docC, comp.endereco, comp.cidade, comp.contato])}
+  ${bloco(v ? "CLIENTE" : "FORNECEDOR", [forn.razao, docF, forn.endereco, forn.cidade, forn.contato ? (v ? forn.contato : `Fone: ${forn.contato}`) : null])}
+  ${bloco(v ? "FORNECEDOR" : "FATURAMENTO E ENTREGA", [comp.razao, docC, comp.endereco, comp.cidade, comp.contato])}
 </div>
 <div class="cond">
   <div><div class="cr">PAGAMENTO</div><div class="cv">${esc(d.condicoes.pagamento)}</div></div>
   <div><div class="cr">FRETE</div><div class="cv">${esc(d.condicoes.frete)}</div></div>
   <div><div class="cr">PREVISÃO DE ENTREGA</div><div class="cv">${esc(d.condicoes.previsao)}</div></div>
-  <div><div class="cr">COMPRADOR</div><div class="cv">${esc(d.condicoes.comprador)}</div></div>
+  <div><div class="cr">${v ? "TABELA" : "COMPRADOR"}</div><div class="cv">${esc(d.condicoes.comprador)}</div></div>
 </div>
 <table class="itens"><thead><tr><th></th><th>SKU</th><th>Descrição</th><th class="r">Qtd.</th><th>Un.</th><th class="r">Valor unit.</th><th class="r">Total</th></tr></thead>
 <tbody>${linhasItens}</tbody></table>
 <div class="fim">
   <table class="totais">${totais}<tr class="tt"><td class="tr">Total do pedido</td><td class="tv">${brl(total)}</td></tr></table>
   ${obs}
-  <div class="ass"><div>______________________________<br>${esc(comp.responsavel ?? "Comprador")} · Comprador</div><div>______________________________<br>Fornecedor · de acordo</div></div>
+  <div class="ass"><div>______________________________<br>${v ? esc(v.assinaturas[0]) : `${esc(comp.responsavel ?? "Comprador")} · Comprador`}</div><div>______________________________<br>${v ? `${esc(v.assinaturas[1])} · de acordo` : "Fornecedor · de acordo"}</div></div>
 </div>
 </div></body></html>`;
 }

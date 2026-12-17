@@ -25,6 +25,7 @@ create table public.catalogo_pedidos (
   tabela text not null,
   frete text,
   validade text,
+  condicoes jsonb, -- condições da tabela de preço no dia do pedido (lista de textos)
   -- [{sku, nome, gtin, unidade 'fardo'|'un', por_fardo, qtd, unidades, preco_un, subtotal, peso_kg}]
   itens jsonb not null check (jsonb_typeof(itens) = 'array'),
   total numeric(12,2) not null,
@@ -93,10 +94,11 @@ begin
     raise exception 'limite de pedidos por dia';
   end if;
 
-  insert into public.catalogo_pedidos as t (codigo, cadastro_id, nome, email, whatsapp, cnpj, lojista, loja, cidade, uf, tabela_id, tabela, frete, validade, itens, total, peso_kg, fardos)
+  insert into public.catalogo_pedidos as t (codigo, cadastro_id, nome, email, whatsapp, cnpj, lojista, loja, cidade, uf, tabela_id, tabela, frete, validade, condicoes, itens, total, peso_kg, fardos)
   values (v_cod, c.id, c.nome, c.email, c.whatsapp, c.cnpj, c.lojista,
           nullif(left(trim(p->>'loja'), 120), ''), nullif(left(trim(p->>'cidade'), 80), ''), nullif(upper(trim(p->>'uf')), ''),
           left(coalesce(p->>'tabela_id', ''), 30), left(coalesce(p->>'tabela', ''), 60), left(p->>'frete', 30), left(p->>'validade', 60),
+          case when jsonb_typeof(p->'condicoes') = 'array' then p->'condicoes' end,
           v_itens, v_total, v_peso, v_fardos)
   -- o cliente tocou de novo em enviar com o mesmo pedido: conta o reenvio, sem duplicar nem desfazer o que a equipe mudou
   on conflict (codigo) do update set envios = t.envios + 1,

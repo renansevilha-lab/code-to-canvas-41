@@ -14,6 +14,7 @@ import {
   PackageCheck,
   Tv,
   ShoppingCart,
+  Store,
   Target,
   AlertTriangle,
   Truck,
@@ -83,6 +84,7 @@ export const NAV_GROUPS: NavGroup[] = [
     cor: "#FBBF24",
     items: [
       { title: "Pedidos Integrados", url: "/pedidos-integrados", icon: Boxes, modulo: "separacao" },
+      { title: "Pedidos B2B", url: "/pedidos-b2b", icon: Store, modulo: "financeiro" },
       { title: "Tarefas", url: "/tarefas", icon: ListChecks, modulo: "livre" },
       {
         title: "Separação", url: "/separacao", icon: PackageCheck, modulo: "galpao",

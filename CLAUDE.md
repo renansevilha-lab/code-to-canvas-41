@@ -1726,6 +1726,13 @@ sem NF = pedido (`ancora_tipo` diz qual). Só a base — tela e ciclo de caixa d
 - **Falta:** consumir a fila (pedidos → loja nova em `lojas`, margem com taxas do Nuvem Pago); não duplicar com o
   pedido que vem pelo Tiny/Olist (casar por `numero_ecommerce`).
 
+## 5.8.2 Pedidos B2B do catálogo de atacado (17/dez/2026, opção A do dono)
+
+O catálogo **catalogo.bumipet.com.br** (Cloudflare Pages, repositório local `C:\Users\Pichau\catalogo-bumi-b2b`, Astro) não passa pela Nuvemshop: até 17/12 ele só montava a mensagem do WhatsApp e o pedido não ficava em lugar nenhum (caso real: 1º pedido, R$ 1.113,55, 16/12). Agora "Enviar no WhatsApp" pede loja, cidade e UF, abre o WhatsApp com um código `B2B-XXXXXX` e chama `functions/api/pedido.ts`, que confere o cookie do cadastro, recalcula preço e peso pelo `produtos.json` (o navegador só manda SKU e quantidade), grava por **`registrar_pedido_catalogo(cadastro, p)`** e avisa por e-mail (o aviso sai mesmo se o banco falhar). Mesmo pedido reenviado em 24 h = mesmo código, só soma em `envios`.
+- **Banco:** `catalogo_pedidos` (cliente copiado de `catalogo_cadastros`, itens com preço do dia, condições da tabela; RLS módulo `financeiro`; o app só muda loja/cidade/UF/frete/pagamento/previsão/observações/situação). SQL + desfazer em `docs/catalogo-pedidos.sql`; criação agendada pelo cron `catalogo-pedidos-criar` (17/12 22h37 BRT, se desagenda). A função de registro é aberta à chave publicável, como `registrar_cadastro_catalogo` (exceção à regra do anon: o catálogo não tem login), mas só aceita id de cadastro existente e até 30 pedidos por dia.
+- **Tela `/pedidos-b2b`** (Operação › Pedidos B2B, módulo financeiro): situação Novo → Confirmado → Enviado / Cancelado, dados editáveis e botão **PDF** = `pedidoVendaHtml` (`src/components/pedidos-b2b/pedidoVenda.ts`), que usa o `ordemCompraHtml` com a opção `venda`. Nada vai ao Tiny nem baixa estoque.
+- CEP da ACZ na ordem de compra corrigido para 07.700-025 (estava o 03.545-050, da SVL). Não conferido com login.
+
 ## 5.9 Impressão própria (substituto do PrintNode) — fase 1, 24/set/2026
 
 **Por quê:** o PrintNode só entrega o arquivo na impressora; toda a regra

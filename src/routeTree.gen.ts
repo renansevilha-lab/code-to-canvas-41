@@ -43,6 +43,7 @@ import { Route as MonitorProblemasRouteImport } from './routes/monitor-problemas
 import { Route as MonitoramentoRouteImport } from './routes/monitoramento'
 import { Route as NotasFiscaisRouteImport } from './routes/notas-fiscais'
 import { Route as PedidosRouteImport } from './routes/pedidos'
+import { Route as PedidosB2bRouteImport } from './routes/pedidos-b2b'
 import { Route as PedidosIntegradosRouteImport } from './routes/pedidos-integrados'
 import { Route as PesquisaProdutosRouteImport } from './routes/pesquisa-produtos'
 import { Route as ProcessosRouteImport } from './routes/processos'
@@ -240,6 +241,11 @@ const PedidosRoute = PedidosRouteImport.update({
   path: '/pedidos',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PedidosB2bRoute = PedidosB2bRouteImport.update({
+  id: '/pedidos-b2b',
+  path: '/pedidos-b2b',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PedidosIntegradosRoute = PedidosIntegradosRouteImport.update({
   id: '/pedidos-integrados',
   path: '/pedidos-integrados',
@@ -406,6 +412,7 @@ export interface FileRoutesByFullPath {
   '/monitoramento': typeof MonitoramentoRoute
   '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
+  '/pedidos-b2b': typeof PedidosB2bRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
   '/processos': typeof ProcessosRoute
@@ -468,6 +475,7 @@ export interface FileRoutesByTo {
   '/monitoramento': typeof MonitoramentoRoute
   '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
+  '/pedidos-b2b': typeof PedidosB2bRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
   '/processos': typeof ProcessosRoute
@@ -531,6 +539,7 @@ export interface FileRoutesById {
   '/monitoramento': typeof MonitoramentoRoute
   '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
+  '/pedidos-b2b': typeof PedidosB2bRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
   '/processos': typeof ProcessosRoute
@@ -595,6 +604,7 @@ export interface FileRouteTypes {
     | '/monitoramento'
     | '/notas-fiscais'
     | '/pedidos'
+    | '/pedidos-b2b'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
     | '/processos'
@@ -657,6 +667,7 @@ export interface FileRouteTypes {
     | '/monitoramento'
     | '/notas-fiscais'
     | '/pedidos'
+    | '/pedidos-b2b'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
     | '/processos'
@@ -719,6 +730,7 @@ export interface FileRouteTypes {
     | '/monitoramento'
     | '/notas-fiscais'
     | '/pedidos'
+    | '/pedidos-b2b'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
     | '/processos'
@@ -782,6 +794,7 @@ export interface RootRouteChildren {
   MonitoramentoRoute: typeof MonitoramentoRoute
   NotasFiscaisRoute: typeof NotasFiscaisRoute
   PedidosRoute: typeof PedidosRoute
+  PedidosB2bRoute: typeof PedidosB2bRoute
   PedidosIntegradosRoute: typeof PedidosIntegradosRoute
   PesquisaProdutosRoute: typeof PesquisaProdutosRoute
   ProcessosRoute: typeof ProcessosRoute
@@ -1050,6 +1063,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PedidosRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pedidos-b2b': {
+      id: '/pedidos-b2b'
+      path: '/pedidos-b2b'
+      fullPath: '/pedidos-b2b'
+      preLoaderRoute: typeof PedidosB2bRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/pedidos-integrados': {
       id: '/pedidos-integrados'
       path: '/pedidos-integrados'
@@ -1270,6 +1290,7 @@ const rootRouteChildren: RootRouteChildren = {
   MonitoramentoRoute: MonitoramentoRoute,
   NotasFiscaisRoute: NotasFiscaisRoute,
   PedidosRoute: PedidosRoute,
+  PedidosB2bRoute: PedidosB2bRoute,
   PedidosIntegradosRoute: PedidosIntegradosRoute,
   PesquisaProdutosRoute: PesquisaProdutosRoute,
   ProcessosRoute: ProcessosRoute,
