@@ -124,10 +124,16 @@ export function QuadroNovo(p: QuadroNovoProps) {
   });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: modo === "colunas" ? 10 : 14 }}>
       {/* topo */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <Busca valor={busca} onValor={setBusca} placeholder="Fornecedor, nº da ordem ou nota" />
+        {!p.carregando && (
+          <Pilulas<"colunas" | "lista"> valor={modo} onValor={setModo} ops={[
+            { id: "colunas", nome: "Quadro" },
+            { id: "lista", nome: "Lista" },
+          ]} />
+        )}
         <div style={{ flex: 1 }} />
         <BotaoR onClick={p.onSincronizar} disabled={p.sincronizando} title="Relê as ordens de compra e as notas de entrada do Tiny">
           {p.sincronizando ? <Spinner size={13} /> : <RefreshCw size={13} />} Atualizar do Tiny
@@ -137,8 +143,23 @@ export function QuadroNovo(p: QuadroNovoProps) {
         </BotaoR>
       </div>
 
-      {/* pede ação */}
-      <div>
+      {/* pede ação: no quadro, uma linha de pílulas; na lista, os cartões */}
+      {modo === "colunas" && !p.carregando && cartoes.length > 0 && (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <span style={{ ...mini, fontWeight: 600, marginRight: 2 }}>Pede ação</span>
+          {cartoes.map((c) => (
+            <button key={c.k} type="button" onClick={c.on} className="pm-hv" title={c.c}
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 10px", borderRadius: 999, cursor: "pointer",
+                border: "1px solid var(--pm-bc)", background: "transparent", color: "var(--pm-t)", fontFamily: "inherit", fontSize: 12,
+              }}>
+              <span style={{ width: 6, height: 6, borderRadius: 6, background: c.tom === "r" ? "var(--pm-r)" : c.tom === "a" ? "var(--pm-am)" : "var(--pm-a)" }} />
+              <b style={tnum}>{c.n}</b> {c.l}
+            </button>
+          ))}
+        </div>
+      )}
+      {modo !== "colunas" && <div>
         <div style={{ ...kicker, marginBottom: 8 }}>Pede ação</div>
         {p.carregando ? (
           <div style={{ ...mini, display: "flex", alignItems: "center", gap: 8 }}><Spinner /> Lendo as ordens…</div>
@@ -162,19 +183,9 @@ export function QuadroNovo(p: QuadroNovoProps) {
             ))}
           </div>
         )}
-      </div>
+      </div>}
 
       {p.erro && <div style={{ ...cartaoR, padding: "12px 16px", color: "var(--pm-r)" }}>Não consegui ler as ordens: {p.erro}</div>}
-
-      {!p.carregando && (
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Pilulas<"colunas" | "lista"> valor={modo} onValor={setModo} ops={[
-            { id: "colunas", nome: "Quadro" },
-            { id: "lista", nome: "Lista" },
-          ]} />
-          <span style={mini}>{modo === "colunas" ? "Arraste os cartões entre as colunas; clique para abrir" : "Uma linha por ordem, com a linha do tempo"}</span>
-        </div>
-      )}
 
       {!p.carregando && modo === "colunas" && (
         <QuadroKanban ordens={p.ordens} busca={busca} ehAdm={p.ehAdm} autor={p.autor}

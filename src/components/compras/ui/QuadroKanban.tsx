@@ -12,7 +12,7 @@ import { formatBRL, formatNumber } from "@/lib/format";
 import { Spinner } from "@/components/separacao/ui/kit";
 import {
   type ColunaId, type OrdemQuadro, type PassoFechar, COLUNAS, ETIQUETAS_FILTRO, colunaDe, diaHora, diaMes,
-  etapaAtual, etiquetasDe, fornecedorDe, hojeBRT, num, passoConcluivel, passosDe, passosEmAberto, proximoPasso, rotuloOrdem,
+  etapaAtual, etiquetasDe, faltaTexto, fornecedorDe, nfCurta, hojeBRT, num, passoConcluivel, passosDe, passosEmAberto, proximoPasso, rotuloOrdem,
 } from "./defs";
 import { Apontamentos } from "./Apontamentos";
 import { BotaoR, EtiquetaR, ParKV, Progresso, Trilha, cartaoR, kicker, mini, tnum } from "./pecas";
@@ -64,17 +64,18 @@ export function QuadroKanban(p: QuadroKanbanProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {/* filtro por etiqueta */}
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-        <span style={{ ...kicker, marginRight: 4 }}>Etiquetas</span>
         {ETIQUETAS_FILTRO.map((f) => {
           const on = filtros.includes(f.id);
           return (
             <button key={f.id} type="button" className="pm-hv"
               onClick={() => setFiltros((x) => (on ? x.filter((y) => y !== f.id) : [...x, f.id]))}
               style={{
-                fontSize: 11.5, fontWeight: 600, padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontFamily: "inherit",
-                ...(on ? { background: f.cor, color: "#fff", border: `1px solid ${f.cor}` } : { background: "var(--pm-s)", color: f.cor, border: `1px solid ${f.cor}` }),
+                fontSize: 11.5, fontWeight: 500, padding: "3px 9px", borderRadius: 999, cursor: "pointer", fontFamily: "inherit",
+                display: "inline-flex", alignItems: "center", gap: 6,
+                ...(on ? { background: "var(--pm-t)", color: "var(--pm-s)", border: "1px solid var(--pm-t)" } : { background: "transparent", color: "var(--pm-t2)", border: "1px solid var(--pm-bc)" }),
               }}>
-              {f.nome} · {contagem[f.id] ?? 0}
+              <span style={{ width: 6, height: 6, borderRadius: 6, background: f.cor }} />
+              {f.nome} <span style={{ opacity: 0.7, ...tnum }}>{contagem[f.id] ?? 0}</span>
             </button>
           );
         })}
@@ -82,7 +83,7 @@ export function QuadroKanban(p: QuadroKanbanProps) {
       </div>
 
       {/* colunas */}
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${COLUNAS.length}, minmax(240px, 1fr))`, gap: 10, overflowX: "auto", paddingBottom: 6, alignItems: "start" }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${COLUNAS.length}, minmax(220px, 1fr))`, gap: 8, overflowX: "auto", paddingBottom: 6, alignItems: "start" }}>
         {COLUNAS.map((col) => {
           let lista = visiveis.filter((c) => c.coluna === col.id);
           const total = lista.length;
@@ -106,21 +107,21 @@ export function QuadroKanban(p: QuadroKanbanProps) {
                 if (c && c.coluna !== col.id) p.onMover(c.o, col.id);
               }}
               style={{
-                background: "var(--pm-s2)", borderRadius: 14, padding: 8, display: "flex", flexDirection: "column", gap: 8, minHeight: 180,
+                background: "var(--pm-s2)", borderRadius: 12, padding: 6, display: "flex", flexDirection: "column", gap: 6, minHeight: 160,
                 outline: over ? "2px dashed var(--pm-a)" : undefined,
               }}>
               <div title={col.dica} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 4px 2px" }}>
-                <span style={{ width: 9, height: 9, borderRadius: 3, background: col.cor, flexShrink: 0 }} />
-                <span style={{ fontWeight: 600, fontSize: 13 }}>{col.nome}</span>
+                <span style={{ width: 8, height: 8, borderRadius: 8, background: col.cor, flexShrink: 0 }} />
+                <span style={{ fontWeight: 600, fontSize: 12.5 }}>{col.nome}</span>
                 <span style={{ ...mini, fontWeight: 600, ...tnum }}>{total}</span>
               </div>
               {total === 0 && (
-                <div style={{ ...mini, textAlign: "center", padding: "14px 8px", border: "1px dashed var(--pm-bc)", borderRadius: 10 }}>
+                <div style={{ ...mini, textAlign: "center", padding: "12px 8px" }}>
                   {col.id === "fechada" ? "Arraste aqui o que já foi fechado" : "Nenhuma ordem"}
                 </div>
               )}
               {lista.map(({ o, etq }) => (
-                <CartaoMini key={o.tiny_id} o={o} etq={etq} cor={col.cor} ehAdm={p.ehAdm} hoje={hoje}
+                <CartaoMini key={o.tiny_id} o={o} etq={etq} coluna={col.id} ehAdm={p.ehAdm}
                   arrastando={dragId === o.tiny_id}
                   onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", String(o.tiny_id)); ev.dataTransfer.effectAllowed = "move"; setDragId(o.tiny_id); }}
                   onDragEnd={() => { setDragId(null); setSobre(null); }}
@@ -149,54 +150,59 @@ export function QuadroKanban(p: QuadroKanbanProps) {
   );
 }
 
-function CartaoMini({ o, etq, cor, ehAdm, hoje, arrastando, onDragStart, onDragEnd, onClick }: {
-  o: OrdemQuadro; etq: ReturnType<typeof etiquetasDe>; cor: string; ehAdm: boolean; hoje: string; arrastando: boolean;
+function CartaoMini({ o, etq, coluna, ehAdm, arrastando, onDragStart, onDragEnd, onClick }: {
+  o: OrdemQuadro; etq: ReturnType<typeof etiquetasDe>; coluna: ColunaId; ehAdm: boolean; arrastando: boolean;
   onDragStart: (e: React.DragEvent) => void; onDragEnd: () => void; onClick: () => void;
 }) {
   const ped = num(o.ped) || num(o.itens_qtd), rec = num(o.rec);
-  const atrasada = o.kanban_status === "aguardando" && !!o.data_prevista && o.data_prevista < hoje;
+  const alertas = etq.filter((e) => e.nivel === "alerta");
+  const falta = faltaTexto(etq);
+  const app = etq.find((e) => e.id === "app");
+  const nf = nfCurta(o.nf_numero);
+  const contando = o.kanban_status === "conferencia" || o.kanban_status === "divergente";
   return (
     <div draggable onDragStart={onDragStart} onDragEnd={onDragEnd} onClick={onClick}
       role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") onClick(); }}
       className="pm-linha-hv"
       style={{
-        background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 10, padding: "9px 11px",
-        boxShadow: "0 1px 1px rgba(9,30,66,.16)", cursor: "grab", display: "flex", flexDirection: "column", gap: 6,
+        background: "var(--pm-s)", borderRadius: 8, padding: "8px 10px",
+        boxShadow: "0 1px 1px rgba(9,30,66,.15)", cursor: "grab", display: "flex", flexDirection: "column", gap: 4,
         opacity: arrastando ? 0.4 : 1,
       }}>
-      {etq.length > 0 && (
+      {alertas.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-          {etq.map((e, i) => <EtiquetaR key={`${e.id}-${i}`} {...e} />)}
+          {alertas.map((e, i) => <EtiquetaR key={`${e.id}-${i}`} {...e} />)}
         </div>
       )}
-      <div style={{ fontWeight: 600, fontSize: 13, lineHeight: 1.3, overflowWrap: "anywhere" }}>{fornecedorDe(o)}</div>
-      <div style={{ ...mini, fontWeight: 600, ...tnum }}>{rotuloOrdem(o)}</div>
-      <div style={{ display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap", ...mini }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}><Truck size={11} />{diaMes(o.data_pedido)}</span>
-        {o.data_prevista && o.kanban_status !== "concluida" && (
-          <span style={{
-            display: "inline-flex", alignItems: "center", gap: 3, borderRadius: 4, padding: atrasada ? "0 4px" : 0,
-            ...(atrasada ? { background: "var(--pm-r)", color: "#fff", fontWeight: 600 } : {}),
-          }}>
-            <Clock size={11} />prev. {diaMes(o.data_prevista)}
-          </span>
-        )}
-        {o.recebido_em && o.kanban_status === "concluida" && (
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}><CheckCircle2 size={11} />{diaMes(o.recebido_em)}</span>
-        )}
+      <div style={{ fontWeight: 600, fontSize: 12.5, lineHeight: 1.3, overflowWrap: "anywhere" }}>{fornecedorDe(o)}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, ...mini, ...tnum }}>
+        <span title={app?.dica} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {rotuloOrdem(o)}{nf ? ` · NF ${nf}` : ""}{app ? ` · ${app.txt.toLowerCase()}` : ""}
+        </span>
+        <span style={{ flex: 1 }} />
         {num(o.apont_n) > 0 && (
-          <span title={o.apont_ultimo ?? undefined} style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+          <span title={o.apont_ultimo ?? undefined} style={{ display: "inline-flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
             <MessageSquare size={11} />{num(o.apont_n)}
           </span>
         )}
+        {o.kanban_status === "concluida" && o.recebido_em ? (
+          <span style={{ flexShrink: 0 }}>{diaMes(o.recebido_em)}</span>
+        ) : o.data_prevista ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 2, flexShrink: 0 }}><Clock size={11} />{diaMes(o.data_prevista)}</span>
+        ) : null}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, ...tnum }}>
-        <b>{formatNumber(rec)} / {formatNumber(ped)} un</b>
-        {ehAdm && num(o.total_pedido) > 0 && <span style={{ color: "var(--pm-t3)" }}>{formatBRL(num(o.total_pedido))}</span>}
-      </div>
-      <div style={{ height: 4, borderRadius: 4, background: "var(--pm-b)", overflow: "hidden" }}>
-        <div style={{ height: "100%", width: `${ped > 0 ? Math.min(100, (rec / ped) * 100) : 0}%`, background: cor }} />
-      </div>
+      {falta && coluna === "concluida" && <div style={{ fontSize: 11, color: "var(--pm-am)" }}>Falta: {falta}</div>}
+      {coluna !== "fechada" && coluna !== "concluida" && (
+        <div style={{ display: "flex", justifyContent: "space-between", ...mini, ...tnum }}>
+          <span>{contando ? `${formatNumber(rec)} / ${formatNumber(ped)} un` : `${formatNumber(ped)} un`}</span>
+          {ehAdm && num(o.total_pedido) > 0 && <span>{formatBRL(num(o.total_pedido))}</span>}
+        </div>
+      )}
+      {contando && ped > 0 && (
+        <div style={{ height: 3, borderRadius: 3, background: "var(--pm-b)", overflow: "hidden" }}>
+          <div style={{ height: "100%", width: `${Math.min(100, (rec / ped) * 100)}%`, background: "var(--pm-t3)" }} />
+        </div>
+      )}
     </div>
   );
 }

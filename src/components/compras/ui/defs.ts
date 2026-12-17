@@ -280,7 +280,16 @@ export function colunaDe(o: OrdemQuadro): ColunaId {
   return "aguardando";
 }
 
-export interface Etiqueta { id: string; txt: string; cor: string; vazada?: boolean; dica?: string }
+/** nivel: alerta = vira etiqueta no cartão; falta = linha "Falta: …" na Recebida; ok/info = só no cartão aberto. */
+export interface Etiqueta { id: string; txt: string; cor: string; vazada?: boolean; dica?: string; nivel: "alerta" | "falta" | "ok" | "info" }
+
+/** Número da nota para mostrar: a chave de 44 dígitos vira só o número (nNF). */
+export function nfCurta(nf: string | null | undefined): string | null {
+  if (!nf) return null;
+  const d = nf.replace(/\D/g, "");
+  if (d.length === 44) return String(Number(d.slice(25, 34)));
+  return nf.length > 14 ? nf.slice(0, 12) + "…" : nf;
+}
 export const ETIQUETAS_FILTRO: Array<{ id: string; nome: string; cor: string }> = [
   { id: "div", nome: "Divergência", cor: "#C9432F" },
   { id: "atrasada", nome: "Atrasada", cor: "#D9730D" },
@@ -300,31 +309,37 @@ export function passosEmAberto(o: OrdemQuadro): PassoFechar[] {
   return r;
 }
 
+/** "estoque · contas" a partir das etiquetas de nível falta. */
+export function faltaTexto(etq: Etiqueta[]): string | null {
+  const f = etq.filter((e) => e.nivel === "falta").map((e) => e.txt.replace(/^Falta /, ""));
+  return f.length ? f.join(" · ") : null;
+}
+
 export function etiquetasDe(o: OrdemQuadro, coluna: ColunaId, hoje: string): Etiqueta[] {
   const e: Etiqueta[] = [];
   const quem = (por: string | null, em: string | null) => `${por ? `${por} · ` : ""}${em ? diaHora(em) : ""}`;
-  if (o.kanban_status === "divergente") e.push({ id: "div", txt: "Divergência na carga", cor: "#C9432F" });
+  if (o.kanban_status === "divergente") e.push({ id: "div", txt: "Divergência", cor: "#C9432F", nivel: "alerta" });
   if (o.divergencia_oc_nf) {
-    e.push({ id: "div", txt: `OC ≠ NF · ${o.divergencia_oc_nf_detalhe?.length ?? 0}`, cor: "#C9432F", dica: `Quantidades da ordem diferem da nota ${o.divergencia_oc_nf_nfs ?? ""}` });
+    e.push({ id: "div", txt: `OC ≠ NF · ${o.divergencia_oc_nf_detalhe?.length ?? 0}`, cor: "#C9432F", nivel: "alerta", dica: `Quantidades da ordem diferem da nota ${o.divergencia_oc_nf_nfs ?? ""}` });
   }
   if (o.kanban_status === "aguardando" && o.data_prevista && o.data_prevista < hoje) {
-    e.push({ id: "atrasada", txt: `Atrasada ${diasEntre(o.data_prevista, hoje)} d`, cor: "#D9730D" });
+    e.push({ id: "atrasada", txt: `Atrasada ${diasEntre(o.data_prevista, hoje)} d`, cor: "#D9730D", nivel: "alerta" });
   }
   const chegou = o.kanban_status === "conferencia" || o.kanban_status === "divergente" || o.kanban_status === "concluida";
-  if (o.tem_nf) e.push({ id: "nf", txt: o.nf_numero ? `NF ${o.nf_numero}` : "Com nota", cor: "#6E56CF", dica: o.nf_em ? `Nota aplicada em ${diaHora(o.nf_em)}` : undefined });
-  else if (chegou && coluna !== "fechada") e.push({ id: "semnf", txt: "Sem nota", cor: "#B7791F", vazada: true });
+  if (o.tem_nf) e.push({ id: "nf", txt: o.nf_numero ? `NF ${nfCurta(o.nf_numero)}` : "Com nota", cor: "#6E56CF", nivel: "ok", dica: o.nf_em ? `Nota aplicada em ${diaHora(o.nf_em)}` : undefined });
+  else if (chegou && coluna !== "fechada") e.push({ id: "semnf", txt: "Sem nota", cor: "#B7791F", nivel: "alerta" });
   const passos: Array<[PassoFechar, string, string, string | null, string | null, string]> = [
     ["estoque", "Estoque lançado", "Falta estoque", o.estoque_lancado_em, o.estoque_lancado_por, "#0E8A5F"],
     ["contas", "Contas lançadas", "Falta contas", o.contas_lancadas_em, o.contas_lancadas_por, "#2F6FB0"],
     ["custo", "Custo formado", "Falta custo", o.custo_em, o.custo_por, "#0F766E"],
   ];
   for (const [id, feito, falta, em, por, cor] of passos) {
-    if (em) e.push({ id, txt: feito, cor, dica: quem(por, em) });
-    else if (coluna === "concluida") e.push({ id: `falta_${id}`, txt: falta, cor, vazada: true });
+    if (em) e.push({ id, txt: feito, cor, nivel: "ok", dica: quem(por, em) });
+    else if (coluna === "concluida") e.push({ id: `falta_${id}`, txt: falta, cor, nivel: "falta" });
   }
   if (o.tiny_id < 0) {
     const mp = (o.numero ?? "").startsWith("SUG-MP");
-    e.push({ id: "app", txt: ehSugestao(o) ? (mp ? "Matéria-prima · app" : "Sugestão · app") : "NF · app", cor: "#8B7BD8", vazada: true });
+    e.push({ id: "app", txt: ehSugestao(o) ? (mp ? "Matéria-prima" : "Sugestão") : "Entrada por NF", cor: "#8B7BD8", nivel: "info", dica: "Criada no app" });
   }
   return e;
 }

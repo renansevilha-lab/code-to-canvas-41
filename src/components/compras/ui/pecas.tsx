@@ -165,8 +165,9 @@ export function ParKV({ k, v, ultimo }: { k: string; v: ReactNode; ultimo?: bool
 export function EtiquetaR({ txt, cor, vazada, dica }: { txt: string; cor: string; vazada?: boolean; dica?: string }) {
   return (
     <span title={dica} style={{
-      fontSize: 10.5, fontWeight: 700, padding: "3px 7px", borderRadius: 5, whiteSpace: "nowrap", lineHeight: 1,
-      ...(vazada ? { color: cor, border: `1px solid ${cor}`, background: "var(--pm-s, #fff)" } : { color: "#fff", background: cor, border: `1px solid ${cor}` }),
+      fontSize: 10.5, fontWeight: 600, padding: "2px 6px", borderRadius: 4, whiteSpace: "nowrap", lineHeight: 1.2, color: cor,
+      background: vazada ? "transparent" : `color-mix(in srgb, ${cor} 13%, transparent)`,
+      border: vazada ? `1px solid color-mix(in srgb, ${cor} 45%, transparent)` : "1px solid transparent",
     }}>
       {txt}
     </span>

@@ -35,7 +35,7 @@ import { OrdemNova, type ItemTela } from "@/components/compras/ui/OrdemNova";
 import { RascunhoCompra, ehRascunhoSugestao } from "@/components/compras/ui/RascunhoCompra";
 import { EtiquetaR, Pilulas } from "@/components/compras/ui/pecas";
 import {
-  type ColunaId, type OrdemQuadro, ETIQUETAS_FILTRO, colunaDe, diaMes, ehSugestao, etiquetasDe, hojeBRT, passosEmAberto, rotuloOrdem,
+  type ColunaId, type OrdemQuadro, ETIQUETAS_FILTRO, colunaDe, diaMes, ehSugestao, etiquetasDe, faltaTexto, hojeBRT, nfCurta, passosEmAberto, rotuloOrdem,
 } from "@/components/compras/ui/defs";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -465,12 +465,14 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
 function ComprasPageAntiga({ onUsarNovo }: { onUsarNovo: () => void }) {
   const [confId, setConfId] = useState<number | null>(null);
   return (
-    <div className="flex flex-col gap-5 p-6 max-w-[1500px] mx-auto">
-      <button type="button" onClick={onUsarNovo} className="self-end text-xs text-muted-foreground underline">usar o visual novo</button>
+    <div className="flex flex-col gap-3 px-4 py-3 max-w-[1700px] mx-auto">
       {confId === null ? (
-        <QuadroCompras onAbrir={setConfId} />
+        <QuadroCompras onAbrir={setConfId} onUsarNovo={onUsarNovo} />
       ) : (
-        <ConferenciaOrdem tinyId={confId} onVoltar={() => setConfId(null)} />
+        <>
+          <button type="button" onClick={onUsarNovo} className="self-end text-xs text-muted-foreground underline">usar o visual novo</button>
+          <ConferenciaOrdem tinyId={confId} onVoltar={() => setConfId(null)} />
+        </>
       )}
     </div>
   );
@@ -482,7 +484,7 @@ function ComprasPageAntiga({ onUsarNovo }: { onUsarNovo: () => void }) {
 
 const PAGINA_FECHADAS = 30;
 
-function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
+function QuadroCompras({ onAbrir, onUsarNovo }: { onAbrir: (tinyId: number) => void; onUsarNovo: () => void }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
   // Valor da compra e informacao de gestao: so ADM (modulo "todos") ve R$.
@@ -608,66 +610,54 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
 
   return (
     <>
-      {/* Cabeçalho */}
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
-            <PackagePlus className="h-5 w-5 text-primary" /> Compras & Recebimento
-          </h1>
-          <span className="text-sm text-muted-foreground">
-            Ordens de compra do Tiny · conferência física na chegada
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" onClick={() => setNovaNf(true)} className="gap-2"
-            title="Mercadoria chegou com nota e sem ordem de compra: cria a entrada a partir do XML da NF-e">
-            <FileUp className="h-3.5 w-3.5" /> Nova entrada por NF
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => void sincronizar()} disabled={sincronizando} className="gap-2">
-            {sincronizando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            Atualizar do Tiny
-          </Button>
-        </div>
-      </div>
-      <NovaEntradaNf open={novaNf} onOpenChange={setNovaNf} onCriada={onAbrir} />
-
-      {/* Contadores */}
-      <div className="flex items-center gap-2.5 flex-wrap">
-        {[
-          { label: "Em orçamento", value: orcamentos.length },
-          { label: "Aguardando / conferindo", value: abertas.length },
-          { label: "Recebidas · falta fechar", value: aFechar },
-          { label: "Unidades a receber", value: formatNumber(totalUn) },
-        ].map((c) => (
-          <Card key={c.label} className="px-4 py-2.5 flex flex-col gap-0.5 min-w-[110px]">
-            <span className="text-xl font-extrabold tabular-nums leading-none">{c.value}</span>
-            <span className="text-[11px] text-muted-foreground font-semibold">{c.label}</span>
-          </Card>
-        ))}
-      </div>
-
-      {/* Busca e filtro por etiqueta */}
-      <div className="flex items-center gap-2 flex-wrap">
+      {/* Topo numa linha: título, números, busca e ações */}
+      <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
+        <h1 className="text-base font-bold tracking-tight flex items-center gap-1.5 whitespace-nowrap">
+          <PackagePlus className="h-4 w-4 text-primary" /> Compras & Recebimento
+        </h1>
+        <span className="text-[12px] text-muted-foreground whitespace-nowrap">
+          <b className="text-foreground tabular-nums">{orcamentos.length}</b> orçamento ·{" "}
+          <b className="text-foreground tabular-nums">{abertas.length}</b> a caminho/conferindo ·{" "}
+          <b className="text-foreground tabular-nums">{aFechar}</b> a fechar ·{" "}
+          <b className="text-foreground tabular-nums">{formatNumber(totalUn)}</b> un a receber
+        </span>
+        <div className="flex-1" />
         <div className="relative">
           <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Fornecedor, OC ou NF"
-            className="h-8 w-[220px] pl-8 text-[12.5px]" />
+            className="h-8 w-[200px] pl-8 text-[12.5px]" />
         </div>
-        <span className="text-[11.5px] font-semibold text-muted-foreground ml-1">Etiquetas:</span>
+        <Button size="sm" variant="outline" onClick={() => setNovaNf(true)} className="h-8 gap-1.5"
+          title="Mercadoria chegou com nota e sem ordem de compra: cria a entrada a partir do XML da NF-e">
+          <FileUp className="h-3.5 w-3.5" /> Entrada por NF
+        </Button>
+        <Button variant="outline" size="sm" onClick={() => void sincronizar()} disabled={sincronizando} className="h-8 gap-1.5">
+          {sincronizando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+          Atualizar
+        </Button>
+        <button type="button" onClick={onUsarNovo} className="text-[11px] text-muted-foreground underline whitespace-nowrap">visual novo</button>
+      </div>
+      <NovaEntradaNf open={novaNf} onOpenChange={setNovaNf} onCriada={onAbrir} />
+
+      {/* Filtro por etiqueta (neutro: a cor fica só no pontinho) */}
+      <div className="flex items-center gap-1.5 flex-wrap -mt-1">
         {ETIQUETAS_FILTRO.map((f) => {
           const on = filtros.includes(f.id);
           return (
             <button key={f.id} type="button"
               onClick={() => setFiltros((x) => (on ? x.filter((y) => y !== f.id) : [...x, f.id]))}
-              className="text-[11px] font-bold px-2.5 py-1 rounded-[4px] whitespace-nowrap"
-              style={on ? { background: f.cor, color: "#fff", border: `1px solid ${f.cor}` } : { color: f.cor, border: `1px solid ${f.cor}`, background: "transparent" }}>
-              {f.nome} · {contagemFiltro[f.id] ?? 0}
+              className={cn(
+                "text-[11px] font-medium px-2 py-[3px] rounded-full whitespace-nowrap flex items-center gap-1.5 border transition-colors",
+                on ? "bg-foreground text-background border-foreground" : "bg-transparent text-muted-foreground border-border hover:text-foreground",
+              )}>
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: f.cor }} />
+              {f.nome} <span className="tabular-nums opacity-70">{contagemFiltro[f.id] ?? 0}</span>
             </button>
           );
         })}
         {(filtros.length > 0 || termo) && (
           <button type="button" onClick={() => { setFiltros([]); setBusca(""); }}
-            className="text-[11px] text-muted-foreground underline flex items-center gap-1">
+            className="text-[11px] text-muted-foreground underline flex items-center gap-1 ml-1">
             <X className="h-3 w-3" /> limpar
           </button>
         )}
@@ -684,8 +674,8 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
 
       {!ordensQ.isLoading && (
         <div
-          className="grid gap-3 overflow-x-auto pb-1.5 items-start"
-          style={{ gridTemplateColumns: `repeat(${STAGES.length}, minmax(236px, 1fr))` }}
+          className="grid gap-2.5 overflow-x-auto pb-1.5 items-start"
+          style={{ gridTemplateColumns: `repeat(${STAGES.length}, minmax(220px, 1fr))` }}
         >
           {STAGES.map((stage) => {
             let doStage = visiveis.filter((c) => c.coluna === stage.id);
@@ -707,36 +697,28 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
                   setDragOver(null);
                   if (id) void moverPara(id, stage.id);
                 }}
-                className="flex flex-col gap-2 min-h-[200px] rounded-[12px] p-1.5 pb-2.5"
-                style={{
-                  background: over ? "#F7F6FD" : stage.tint,
-                  border: over ? "1.5px dashed var(--color-primary)" : `1.5px solid ${stage.tint}`,
-                }}
+                className="flex flex-col gap-1.5 min-h-[160px] rounded-[10px] p-1.5 bg-muted/60"
+                style={{ outline: over ? "1.5px dashed var(--color-primary)" : undefined }}
               >
-                <div className="flex items-center gap-2 px-2 py-2 -mx-1.5 -mt-1.5 rounded-t-[10px]" style={{ background: stage.col }}
-                  title={stage.label}>
-                  <span className="h-[7px] w-[7px] rounded-full bg-white shrink-0" />
-                  <span className="text-[11.5px] font-bold uppercase tracking-wide text-white">{stage.curto}</span>
-                  <div className="flex-1" />
-                  <span className="text-[11px] font-bold text-white font-mono px-2 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,.28)" }}>
-                    {total}
-                  </span>
+                <div className="flex items-center gap-1.5 px-1.5 pt-0.5 pb-1" title={stage.label}>
+                  <span className="h-2 w-2 rounded-full shrink-0" style={{ background: stage.col }} />
+                  <span className="text-[12px] font-semibold">{stage.curto}</span>
+                  <span className="text-[11px] text-muted-foreground tabular-nums">{total}</span>
                 </div>
 
                 {total === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[#C9CFD8] py-5 px-4 flex flex-col items-center gap-1.5 text-center" style={{ background: "rgba(255,255,255,.5)" }}>
-                    <span className="text-[#B8BEC8] text-base">◌</span>
-                    <span className="text-[12px] font-medium text-[#8B93A1]">
-                      {stage.id === "fechada" ? "Arraste aqui o que já foi fechado" : "Nenhuma ordem"}
-                    </span>
+                  <div className="text-[11.5px] text-muted-foreground text-center py-4">
+                    {stage.id === "fechada" ? "Arraste aqui o que já foi fechado" : "Nenhuma ordem"}
                   </div>
                 ) : (
                   doStage.map(({ o, etq }) => {
-                    const sit = SIT_TINY[o.situacao_tiny ?? ""] ?? null;
                     const ped = num(o.ped) || num(o.itens_qtd);
                     const rec = num(o.rec);
-                    const pct = ped > 0 ? Math.min(100, (rec / ped) * 100) : 0;
-                    const atrasada = !!o.data_prevista && o.kanban_status === "aguardando" && o.data_prevista < hoje;
+                    const alertas = etq.filter((e) => e.nivel === "alerta");
+                    const falta = faltaTexto(etq);
+                    const contando = o.kanban_status === "conferencia" || o.kanban_status === "divergente";
+                    const app = etq.find((e) => e.id === "app");
+                    const nf = nfCurta(o.nf_numero);
                     return (
                       <div
                         key={o.tiny_id}
@@ -744,47 +726,49 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
                         onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", String(o.tiny_id)); ev.dataTransfer.effectAllowed = "move"; setDragId(o.tiny_id); }}
                         onDragEnd={() => { setDragId(null); setDragOver(null); }}
                         onClick={() => { if (!dragId) onAbrir(o.tiny_id); }}
-                        className="bg-card rounded-[10px] px-3 py-2.5 flex flex-col gap-1.5 cursor-grab shadow-[0_1px_1px_rgba(9,30,66,.18)] hover:shadow-[0_2px_6px_rgba(9,30,66,.22)] transition-shadow"
-                        style={{ border: "1px solid #E6E8EC", opacity: dragId === o.tiny_id ? 0.4 : 1 }}
+                        className="group bg-card rounded-[8px] px-2.5 py-2 flex flex-col gap-1 cursor-grab shadow-[0_1px_1px_rgba(9,30,66,.15)] hover:shadow-[0_1px_4px_rgba(9,30,66,.2)] transition-shadow"
+                        style={{ opacity: dragId === o.tiny_id ? 0.4 : 1 }}
                       >
-                        {etq.length > 0 && (
+                        {alertas.length > 0 && (
                           <div className="flex flex-wrap gap-1">
-                            {etq.map((e, i) => <EtiquetaR key={`${e.id}-${i}`} {...e} />)}
+                            {alertas.map((e, i) => <EtiquetaR key={`${e.id}-${i}`} {...e} />)}
                           </div>
                         )}
-                        <span className="text-[13px] font-semibold leading-snug line-clamp-2">{fornecedorDe(o)}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11.5px] font-bold font-mono text-muted-foreground">{rotuloOrdem(o)}</span>
+                        <span className="text-[12.5px] font-semibold leading-snug line-clamp-2">{fornecedorDe(o)}</span>
+                        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                          <span className="font-mono truncate" title={app?.dica}>
+                            {rotuloOrdem(o)}{nf ? ` · NF ${nf}` : ""}{app ? ` · ${app.txt.toLowerCase()}` : ""}
+                          </span>
                           <div className="flex-1" />
-                          {sit && <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap", sit.cls)}>{sit.label}</span>}
-                        </div>
-                        <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground flex-wrap">
-                          <span className="flex items-center gap-1"><Truck className="h-3 w-3 shrink-0" />{dataBR(o.data_pedido)}</span>
-                          {o.data_prevista && o.kanban_status !== "concluida" && (
-                            <span className={cn("flex items-center gap-1 rounded px-1", atrasada && "bg-red-600 text-white font-bold")}>
-                              <Clock className="h-3 w-3 shrink-0" /> prev. {dataBR(o.data_prevista)}
-                            </span>
-                          )}
-                          {o.recebido_em && o.kanban_status === "concluida" && (
-                            <span className="flex items-center gap-1"><CheckCircle2 className="h-3 w-3 shrink-0" />{diaMes(o.recebido_em)}</span>
-                          )}
                           {num(o.apont_n) > 0 && (
-                            <span className="flex items-center gap-1" title={o.apont_ultimo ?? undefined}>
-                              <MessageSquare className="h-3 w-3 shrink-0" />{num(o.apont_n)}
+                            <span className="flex items-center gap-0.5 shrink-0" title={o.apont_ultimo ?? undefined}>
+                              <MessageSquare className="h-3 w-3" />{num(o.apont_n)}
                             </span>
                           )}
+                          {o.kanban_status === "concluida" && o.recebido_em ? (
+                            <span className="shrink-0">{diaMes(o.recebido_em)}</span>
+                          ) : o.data_prevista ? (
+                            <span className="shrink-0 flex items-center gap-0.5"><Clock className="h-3 w-3" />{diaMes(o.data_prevista)}</span>
+                          ) : null}
                         </div>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-mono font-bold">{formatNumber(rec)} / {formatNumber(ped)} un</span>
-                          {ehAdm && <span className="text-muted-foreground">{formatBRL(num(o.total_pedido))}</span>}
-                        </div>
-                        <div className="h-1.5 rounded bg-muted overflow-hidden">
-                          <div className="h-full rounded" style={{ width: `${pct}%`, background: stage.col }} />
-                        </div>
-                        {o.kanban_status === "concluida" && (
+                        {falta && stage.id === "concluida" && (
+                          <span className="text-[11px] text-amber-700 dark:text-amber-400">Falta: {falta}</span>
+                        )}
+                        {stage.id !== "fechada" && stage.id !== "concluida" && (
+                          <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+                            <span>{contando ? `${formatNumber(rec)} / ${formatNumber(ped)} un` : `${formatNumber(ped)} un`}</span>
+                            {ehAdm && num(o.total_pedido) > 0 && <span>{formatBRL(num(o.total_pedido))}</span>}
+                          </div>
+                        )}
+                        {contando && ped > 0 && (
+                          <div className="h-1 rounded bg-muted overflow-hidden">
+                            <div className="h-full rounded bg-foreground/40" style={{ width: `${Math.min(100, (rec / ped) * 100)}%` }} />
+                          </div>
+                        )}
+                        {stage.id === "fechada" && (
                           <button
                             onClick={(e) => { e.stopPropagation(); void arquivar(o); }}
-                            className="text-[11px] text-muted-foreground hover:text-foreground text-left underline-offset-2 hover:underline"
+                            className="hidden group-hover:block text-[11px] text-muted-foreground hover:text-foreground text-left hover:underline"
                           >
                             Arquivar
                           </button>
@@ -795,7 +779,7 @@ function QuadroCompras({ onAbrir }: { onAbrir: (tinyId: number) => void }) {
                 )}
                 {stage.id === "fechada" && total > doStage.length && (
                   <button type="button" onClick={() => setVerFechadas((n) => n + PAGINA_FECHADAS)}
-                    className="text-[12px] font-semibold text-muted-foreground hover:text-foreground py-1.5 rounded-lg hover:bg-white/60">
+                    className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground py-1 rounded-md hover:bg-background/60">
                     Mostrar mais ({total - doStage.length})
                   </button>
                 )}
