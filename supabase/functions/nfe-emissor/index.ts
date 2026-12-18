@@ -1078,7 +1078,20 @@ async function tiktokBumiPedido(pedido: string, executar: boolean, notaTinyDevol
   if (p.notaFiscal?.id && String(p.notaFiscal?.situacao ?? "") !== "3" && Number(p.notaFiscal.id) !== Number(notaTinyDevolvida ?? -1)) return { pedido, resultado: "pulado", detalhe: "o pedido já tem nota no Tiny", nota_tiny_id: p.notaFiscal.id };
   if (!/tiktok/i.test(String(p.ecommerce?.nome ?? "")) || !/bumi/i.test(String(p.ecommerce?.nome ?? "")) || String(p.ecommerce?.numeroPedidoEcommerce ?? "") !== pedido)
     return { pedido, resultado: "pulado", detalhe: "canal ou número do TikTok não conferem no Tiny" };
-  const r = await emitirPedido("ottz", String(pt.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: executar ? "tiktok-bumi" : "previa", canal: "tiktok_bumi", notaTinyDevolvida });
+  // numeração: a mesma trava da rotina da Shopee Bumi (cron 204), senão as duas pegariam o mesmo número
+  let token: string | null = null;
+  if (executar) {
+    token = crypto.randomUUID(); let travou = false;
+    for (let t = 0; t < 8 && !travou; t++) {
+      const { data: trava } = await db.from("atendimento_config").update({ valor: token, atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe")
+        .or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 180_000).toISOString()}`).select("chave");
+      travou = !!trava?.length; if (!travou) await new Promise((ok) => setTimeout(ok, 4000));
+    }
+    if (!travou) return { pedido, resultado: "ocupado", detalhe: "outra emissão em andamento: tente de novo" };
+  }
+  let r: Awaited<ReturnType<typeof emitirPedido>>;
+  try { r = await emitirPedido("ottz", String(pt.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: executar ? "tiktok-bumi" : "previa", canal: "tiktok_bumi", notaTinyDevolvida }); }
+  finally { if (token) await db.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe").eq("valor", token); }
   const b = r.body as any;
   if (!executar) return { pedido, resultado: "emitiria", numero: b.numero, v_nf: b.v_nf, itens: b.itens, avisos: b.avisos, erro: b.erro };
   if (!b.autorizada) return { pedido, resultado: b.incerto ? "incerta" : "recusada", detalhe: `${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim(), numero: b.numero };
