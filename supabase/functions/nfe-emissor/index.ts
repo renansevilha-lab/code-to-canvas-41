@@ -1543,7 +1543,8 @@ Deno.serve(async (req) => {
   }
   if (modulo === "consultar") {
     // situação da nota na SEFAZ pela chave (resolve envio sem resposta antes de qualquer reenvio)
-    if (!(await ensaioOk(req))) return json({ erro: "sem permissão" }, 401);
+    const servicoC = (req.headers.get("Authorization") ?? "") === `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`;
+    if (!servicoC && !(await ensaioOk(req)) && !(await tiktokBumiOk(req))) return json({ erro: "sem permissão" }, 401);
     try {
       const chave = (u.searchParams.get("chave") ?? "").replace(/\D/g, ""); if (chave.length !== 44) return json({ erro: "informe a chave" }, 400);
       const amb = u.searchParams.get("ambiente") === "2" ? "2" : "1";
