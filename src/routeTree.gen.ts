@@ -22,6 +22,7 @@ import { Route as AtendimentoRouteImport } from './routes/atendimento'
 import { Route as AtendimentoShopeeRouteImport } from './routes/atendimento-shopee'
 import { Route as CarteiraRouteImport } from './routes/carteira'
 import { Route as CarteiraSaldosRouteImport } from './routes/carteira-saldos'
+import { Route as ClientesB2bRouteImport } from './routes/clientes-b2b'
 import { Route as ComprasRouteImport } from './routes/compras'
 import { Route as ContasPagarRouteImport } from './routes/contas-pagar'
 import { Route as DecisoesRouteImport } from './routes/decisoes'
@@ -134,6 +135,11 @@ const CarteiraRoute = CarteiraRouteImport.update({
 const CarteiraSaldosRoute = CarteiraSaldosRouteImport.update({
   id: '/carteira-saldos',
   path: '/carteira-saldos',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ClientesB2bRoute = ClientesB2bRouteImport.update({
+  id: '/clientes-b2b',
+  path: '/clientes-b2b',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ComprasRoute = ComprasRouteImport.update({
@@ -391,6 +397,7 @@ export interface FileRoutesByFullPath {
   '/atendimento-shopee': typeof AtendimentoShopeeRoute
   '/carteira': typeof CarteiraRoute
   '/carteira-saldos': typeof CarteiraSaldosRoute
+  '/clientes-b2b': typeof ClientesB2bRoute
   '/compras': typeof ComprasRoute
   '/contas-pagar': typeof ContasPagarRoute
   '/decisoes': typeof DecisoesRoute
@@ -454,6 +461,7 @@ export interface FileRoutesByTo {
   '/atendimento-shopee': typeof AtendimentoShopeeRoute
   '/carteira': typeof CarteiraRoute
   '/carteira-saldos': typeof CarteiraSaldosRoute
+  '/clientes-b2b': typeof ClientesB2bRoute
   '/compras': typeof ComprasRoute
   '/contas-pagar': typeof ContasPagarRoute
   '/decisoes': typeof DecisoesRoute
@@ -518,6 +526,7 @@ export interface FileRoutesById {
   '/atendimento-shopee': typeof AtendimentoShopeeRoute
   '/carteira': typeof CarteiraRoute
   '/carteira-saldos': typeof CarteiraSaldosRoute
+  '/clientes-b2b': typeof ClientesB2bRoute
   '/compras': typeof ComprasRoute
   '/contas-pagar': typeof ContasPagarRoute
   '/decisoes': typeof DecisoesRoute
@@ -583,6 +592,7 @@ export interface FileRouteTypes {
     | '/atendimento-shopee'
     | '/carteira'
     | '/carteira-saldos'
+    | '/clientes-b2b'
     | '/compras'
     | '/contas-pagar'
     | '/decisoes'
@@ -646,6 +656,7 @@ export interface FileRouteTypes {
     | '/atendimento-shopee'
     | '/carteira'
     | '/carteira-saldos'
+    | '/clientes-b2b'
     | '/compras'
     | '/contas-pagar'
     | '/decisoes'
@@ -709,6 +720,7 @@ export interface FileRouteTypes {
     | '/atendimento-shopee'
     | '/carteira'
     | '/carteira-saldos'
+    | '/clientes-b2b'
     | '/compras'
     | '/contas-pagar'
     | '/decisoes'
@@ -773,6 +785,7 @@ export interface RootRouteChildren {
   AtendimentoShopeeRoute: typeof AtendimentoShopeeRoute
   CarteiraRoute: typeof CarteiraRoute
   CarteiraSaldosRoute: typeof CarteiraSaldosRoute
+  ClientesB2bRoute: typeof ClientesB2bRoute
   ComprasRoute: typeof ComprasRoute
   ContasPagarRoute: typeof ContasPagarRoute
   DecisoesRoute: typeof DecisoesRoute
@@ -914,6 +927,13 @@ declare module '@tanstack/react-router' {
       path: '/carteira-saldos'
       fullPath: '/carteira-saldos'
       preLoaderRoute: typeof CarteiraSaldosRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/clientes-b2b': {
+      id: '/clientes-b2b'
+      path: '/clientes-b2b'
+      fullPath: '/clientes-b2b'
+      preLoaderRoute: typeof ClientesB2bRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/compras': {
@@ -1269,6 +1289,7 @@ const rootRouteChildren: RootRouteChildren = {
   AtendimentoShopeeRoute: AtendimentoShopeeRoute,
   CarteiraRoute: CarteiraRoute,
   CarteiraSaldosRoute: CarteiraSaldosRoute,
+  ClientesB2bRoute: ClientesB2bRoute,
   ComprasRoute: ComprasRoute,
   ContasPagarRoute: ContasPagarRoute,
   DecisoesRoute: DecisoesRoute,
