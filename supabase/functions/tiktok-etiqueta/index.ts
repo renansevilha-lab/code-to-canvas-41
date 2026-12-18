@@ -1,7 +1,8 @@
 // ============================================================================
 // Edge Function: tiktok-etiqueta v1 (09/dez/2026, pedido do dono: imprimir a etiqueta do TikTok na Separação)
 // ----------------------------------------------------------------------------
-// Só a loja TikTok da ACZ (shop 7496181924415506972) está conectada; a "TikTok Shop l Bumi Pet" segue pelo painel.
+// v2 (18/dez/2026): as duas lojas (ACZ 7496181924415506972 e Bumi 7494791062004466812), cada uma com o seu app;
+// o pedido é procurado nas duas.
 //   ?modulo=pdf&order_id=X  → etiqueta do pedido em PDF (base64) + rastreio. Pedido → package_id
 //                              (GET /order/202309/orders) → GET /fulfillment/202309/packages/{id}/shipping_documents
 //                              (SHIPPING_LABEL, A6 = 10×15). Pedido sem envio arranjado = liberado:false (não é erro).
@@ -13,11 +14,10 @@
 // ============================================================================
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { appDoToken, type AppTikTok } from "../_shared/tiktok-apps.ts";
 
-const APP_KEY = (Deno.env.get("TIKTOK_APP_KEY") || "").trim();
-const APP_SECRET = (Deno.env.get("TIKTOK_APP_SECRET") || "").trim();
 const TT_HOST = "https://open-api.tiktokglobalshop.com";
-const SHOP_ID = "7496181924415506972";
+const LOJAS = ["7496181924415506972", "7494791062004466812"]; // ACZ, Bumi
 const db = createClient(Deno.env.get("SUPABASE_URL") || "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "");
 
 const CORS = {
@@ -33,22 +33,23 @@ async function hmacHex(key: string, msg: string): Promise<string> {
   const sig = await crypto.subtle.sign("HMAC", k, enc.encode(msg));
   return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function assinar(path: string, params: Record<string, string>, body = ""): Promise<string> {
+type Ctx = { token: string; cipher: string; app: AppTikTok; shop: string };
+async function assinar(app: AppTikTok, path: string, params: Record<string, string>, body = ""): Promise<string> {
   const chaves = Object.keys(params).filter((k) => k !== "sign" && k !== "access_token").sort();
-  return await hmacHex(APP_SECRET, APP_SECRET + path + chaves.map((k) => k + params[k]).join("") + body + APP_SECRET);
+  return await hmacHex(app.secret, app.secret + path + chaves.map((k) => k + params[k]).join("") + body + app.secret);
 }
-async function contexto() {
-  if (!APP_KEY || !APP_SECRET) throw new Error("faltam os secrets TIKTOK_APP_KEY / TIKTOK_APP_SECRET");
-  const { data: l } = await db.from("tiktok_lojas").select("shop_cipher, open_id").eq("shop_id", SHOP_ID).maybeSingle();
-  if (!l?.shop_cipher) throw new Error("loja do TikTok não encontrada em tiktok_lojas");
-  const { data: t } = await db.from("oauth_tokens_tiktok").select("access_token, access_expires_at").eq("open_id", l.open_id).maybeSingle();
+async function contexto(shop: string): Promise<Ctx> {
+  const { data: l } = await db.from("tiktok_lojas").select("shop_cipher, open_id").eq("shop_id", shop).maybeSingle();
+  if (!l?.shop_cipher) throw new Error(`loja do TikTok ${shop} não encontrada em tiktok_lojas`);
+  const { data: t } = await db.from("oauth_tokens_tiktok").select("access_token, access_expires_at, app_ref").eq("open_id", l.open_id).maybeSingle();
   if (!t?.access_token) throw new Error("token do TikTok não encontrado");
   if (t.access_expires_at && Date.parse(String(t.access_expires_at)) < Date.now()) throw new Error("o token do TikTok venceu: rode o tiktok-refresh-token");
-  return { token: String(t.access_token), cipher: String(l.shop_cipher) };
+  const app = appDoToken(t.app_ref); if (!app) throw new Error("faltam as chaves do app do TikTok desta loja");
+  return { token: String(t.access_token), cipher: String(l.shop_cipher), app, shop };
 }
-async function ttGet(c: { token: string; cipher: string }, path: string, query: Record<string, string>) {
-  const params: Record<string, string> = { app_key: APP_KEY, timestamp: String(Math.floor(Date.now() / 1000)), shop_cipher: c.cipher, ...query };
-  params.sign = await assinar(path, params);
+async function ttGet(c: Ctx, path: string, query: Record<string, string>) {
+  const params: Record<string, string> = { app_key: c.app.key, timestamp: String(Math.floor(Date.now() / 1000)), shop_cipher: c.cipher, ...query };
+  params.sign = await assinar(c.app, path, params);
   const url = new URL(TT_HOST + path);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const r = await fetch(url.toString(), { headers: { "x-tts-access-token": c.token, "Content-Type": "application/json" } });
@@ -70,11 +71,16 @@ Deno.serve(async (req) => {
     if (modulo === "pdf") {
       const orderId = String(url.searchParams.get("order_id") || "").trim();
       if (!/^\d{10,25}$/.test(orderId)) return json({ erro: "informe order_id (número do pedido do TikTok)" }, 400);
-      const c = await contexto();
-      const o = await ttGet(c, "/order/202309/orders", { ids: orderId });
-      if (o.code !== 0) return json({ erro: `TikTok recusou a leitura do pedido: ${o.message ?? o.http}`, order_id: orderId }, 502);
-      const ord = o.data?.orders?.[0];
-      if (!ord) return json({ erro: "pedido não encontrado na loja TikTok da ACZ (a da Bumi não está conectada)", order_id: orderId }, 404);
+      let c: Ctx | null = null; let ord: any = null; const falhasLoja: string[] = [];
+      for (const shop of LOJAS) {
+        try {
+          const cx = await contexto(shop);
+          const o = await ttGet(cx, "/order/202309/orders", { ids: orderId });
+          if (o.code !== 0) { falhasLoja.push(`${shop}: ${o.message ?? o.http}`); continue; }
+          if (o.data?.orders?.[0]) { c = cx; ord = o.data.orders[0]; break; }
+        } catch (e) { falhasLoja.push(`${shop}: ${(e as Error).message}`); }
+      }
+      if (!c || !ord) return json({ erro: "pedido não encontrado nas lojas TikTok conectadas", detalhe: falhasLoja, order_id: orderId }, 404);
       const status = String(ord.status ?? "");
       if (["UNPAID", "ON_HOLD", "CANCELLED"].includes(status)) {
         return json({ liberado: false, order_id: orderId, status, motivo: status === "CANCELLED" ? "pedido cancelado no TikTok" : "pedido ainda não liberado para envio no TikTok" });
@@ -114,7 +120,9 @@ Deno.serve(async (req) => {
       if (!zpl || zpl.length > 3_000_000) return json({ erro: "etiqueta vazia ou grande demais" }, 400);
       try { if (!atob(zpl.slice(0, 400)).includes("^XA")) return json({ erro: "o arquivo enviado não é ZPL" }, 400); } catch { return json({ erro: "ZPL inválido" }, 400); }
       const { data: ped } = await db.from("tiktok_pedidos").select("id").eq("id", orderId).maybeSingle();
-      if (!ped) return json({ erro: "pedido não está no espelho do TikTok" }, 404);
+      // a loja da Bumi ainda não tem espelho de pedidos: vale o pedido estar na separação ou no Tiny
+      const { data: sepOk } = ped ? { data: true } : await db.from("pedidos_tiny").select("numero_ecommerce").eq("numero_ecommerce", orderId).maybeSingle();
+      if (!ped && !sepOk) return json({ erro: "pedido não está no espelho do TikTok nem no Tiny" }, 404);
       const { data: jobId, error: eJob } = await db.rpc("print_enfileirar_se_proprio", {
         p_printnode_id: printerId, p_b64: zpl, p_titulo: `TikTok ${orderId}`, p_origem: "tiktok-etiqueta",
       });

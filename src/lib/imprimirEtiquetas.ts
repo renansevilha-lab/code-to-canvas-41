@@ -159,12 +159,12 @@ export async function imprimirPedidoMlApi(
 }
 
 /**
- * TikTok: só a loja da ACZ ("TikTok Shop ACZ") está conectada ao app. A "TikTok
- * Shop l Bumi Pet" não autorizou o app — essa segue pelo painel do TikTok.
+ * TikTok: as duas lojas estão conectadas ao app (ACZ desde set; Bumi desde 18/dez/2026,
+ * com app próprio). A etiqueta sai pela função tiktok-etiqueta, que procura o pedido nas duas.
  */
 export function tiktokIntegrado(m: string | null): boolean {
   const s = (m ?? "").toLowerCase();
-  return s.includes("tiktok") && s.includes("acz");
+  return s.includes("tiktok") && (s.includes("acz") || s.includes("bumi"));
 }
 
 /**
