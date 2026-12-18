@@ -5,6 +5,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { lerXml, lista } from "../_shared/nfe.ts";
 import { gerarDanfe } from "../_shared/danfe.ts";
 import { type DadosNfe, type ItemNfe, dhBrasilia, eventoAssinado, lote, loteEventos, nfeAssinada } from "../_shared/nfe-xml.ts";
+import { appDoToken } from "../_shared/tiktok-apps.ts";
 import { DIST_URL, EVENTO_AN_URL, type DocDist, type EventoRecebido, type NotaRecebida, envelopeDist, interpretarDoc, lerRetDist, lerRetEventos } from "../_shared/nfe-dist.ts";
 
 const CORS = {
@@ -988,6 +989,101 @@ async function notaParaShopee(pedido: string, shopId: number, nf: { id: number; 
   await db.from("debug_fulfillment").insert({ modulo: "nfe-shopee-nota", etapa: pedido, status_http: ok ? 200 : 409, resultado: r });
   return { ok, ...r } as Record<string, any> & { ok: boolean };
 }
+
+// ---------- TikTok Shop da Bumi (18/dez/2026, pedido do dono) ----------
+// O Tiny da SVL emitia e mandava a nota ao TikTok; desativado em 03/12, os pedidos ficaram em AWAITING_SHIPMENT com
+// need_upload_invoice = NEED_INVOICE (sem nota o TikTok não libera o envio nem a etiqueta). Aqui: nota pela SVL a partir
+// do pedido do Tiny da Ottz (como a Shopee Bumi) e o XML vai ao TikTok (POST /fulfillment/202502/invoice/upload).
+// Um pedido por chamada; o envio físico (ship package) NÃO é feito aqui.
+const TT_HOST = "https://open-api.tiktokglobalshop.com";
+const TT_BUMI_SHOP = "7494791062004466812";
+async function ttCtxBumi() {
+  const db = admin();
+  const { data: l } = await db.from("tiktok_lojas").select("shop_cipher, open_id").eq("shop_id", TT_BUMI_SHOP).maybeSingle();
+  if (!l?.shop_cipher) throw new Error("loja TikTok da Bumi não está em tiktok_lojas");
+  const { data: t } = await db.from("oauth_tokens_tiktok").select("access_token, app_ref").eq("open_id", l.open_id).maybeSingle();
+  const app = appDoToken(t?.app_ref);
+  if (!t?.access_token || !app) throw new Error("sem token/app do TikTok da Bumi");
+  return { token: String(t.access_token), cipher: String(l.shop_cipher), app };
+}
+async function ttChamada(c: Awaited<ReturnType<typeof ttCtxBumi>>, metodo: "GET" | "POST", path: string, query: Record<string, string> = {}, corpo?: unknown) {
+  const params: Record<string, string> = { app_key: c.app.key, timestamp: String(Math.floor(Date.now() / 1000)), shop_cipher: c.cipher, ...query };
+  const body = corpo === undefined ? "" : JSON.stringify(corpo);
+  const chaves = Object.keys(params).sort();
+  const base = c.app.secret + path + chaves.map((k) => k + params[k]).join("") + body + c.app.secret;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(c.app.secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  params.sign = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(base)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const url = new URL(TT_HOST + path); for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const r = await fetch(url.toString(), { method: metodo, headers: { "x-tts-access-token": c.token, "Content-Type": "application/json" }, body: metodo === "POST" ? body : undefined });
+  const t = await r.text(); let j: any = null; try { j = JSON.parse(t); } catch { j = { code: r.status, message: t.slice(0, 300) }; }
+  return j;
+}
+async function ttPedidoBumi(c: Awaited<ReturnType<typeof ttCtxBumi>>, pedido: string) {
+  const o = await ttChamada(c, "GET", "/order/202309/orders", { ids: pedido });
+  if (o?.code !== 0) throw new Error(`o TikTok não devolveu o pedido: ${o?.code} ${o?.message ?? ""}`);
+  const ord = o.data?.orders?.[0]; if (!ord) throw new Error("pedido não encontrado na loja TikTok da Bumi");
+  const pacotes = [...new Set<string>([...((ord.packages ?? []) as any[]).map((p) => String(p.id)), ...((ord.line_items ?? []) as any[]).map((l) => String(l.package_id ?? "")).filter(Boolean)])];
+  return { status: String(ord.status ?? ""), precisaNota: String(ord.need_upload_invoice ?? ""), cancelamento: !!ord.is_buyer_request_cancel || String(ord.cancel_reason ?? "") !== "", pacotes };
+}
+async function notaParaTiktok(pedido: string, nf: { id: number; xml_path: string; dados: any }) {
+  const db = admin(); const c = await ttCtxBumi();
+  const tt = await ttPedidoBumi(c, pedido);
+  if (!tt.pacotes.length) throw new Error("o TikTok ainda não criou o pacote do pedido");
+  const { data: arq, error } = await db.storage.from("fiscal-xml").download(nf.xml_path);
+  if (error || !arq) throw new Error("não li o XML da nota: " + (error?.message ?? ""));
+  const b64 = btoa(String.fromCharCode(...new Uint8Array(await arq.arrayBuffer())));
+  const up = await ttChamada(c, "POST", "/fulfillment/202502/invoice/upload", {}, { invoices: [{ package_id: tt.pacotes[0], order_ids: [pedido], file_type: "XML", file: b64 }] });
+  const depois = await ttPedidoBumi(c, pedido).catch(() => null);
+  const erros = (up?.data?.errors ?? []) as any[];
+  const ok = up?.code === 0 && !erros.length;
+  const r: Record<string, unknown> = { em: new Date().toISOString(), upload: ok ? "ok" : `${up?.code ?? "?"} ${up?.message ?? ""} ${erros.map((e) => `${e.code ?? ""} ${e.message ?? ""}`).join("; ")}`.trim(),
+    pacote: tt.pacotes[0], precisa_nota_depois: depois?.precisaNota ?? null, status_depois: depois?.status ?? null };
+  // 10007014 = a nota já foi enviada antes: conta como aceita
+  const jaTinha = erros.some((e) => String(e.code) === "10007014" || /already/i.test(String(e.message ?? "")));
+  const aceita = ok || jaTinha;
+  const tentativas = Number(nf.dados?.tiktok?.tentativas ?? 0) + 1;
+  await db.from("nfe_emissao").update({ dados: { ...(nf.dados ?? {}), tiktok: { ...r, ok: aceita, tentativas } }, atualizado_em: new Date().toISOString() }).eq("id", nf.id);
+  await db.from("debug_fulfillment").insert({ modulo: "nfe-tiktok-nota", etapa: pedido, status_http: aceita ? 200 : 409, resultado: { ...r, resposta: up } });
+  return { ok: aceita, ...r };
+}
+/** Um pedido do TikTok da Bumi: confere ao vivo (TikTok + Tiny da Ottz), emite a nota pela SVL e manda ao TikTok. */
+async function tiktokBumiPedido(pedido: string, executar: boolean) {
+  const db = admin(); const c = await ttCtxBumi();
+  const { data: eSvl } = await db.from("nfe_emitente").select("id").eq("apelido", "svl").single();
+  const { data: ja } = await db.from("nfe_emissao").select("id, estado, xml_path, dados, numero, serie").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", pedido).maybeSingle();
+  if (ja?.estado === "autorizada") {
+    if (ja.dados?.tiktok?.ok) return { pedido, resultado: "ja_feito", nota: `${ja.numero}/${ja.serie}`, tiktok: ja.dados.tiktok };
+    if (!executar) return { pedido, resultado: "mandaria_tiktok", nota: `${ja.numero}/${ja.serie}` };
+    return { pedido, resultado: "nota_ja_existia", nota: `${ja.numero}/${ja.serie}`, tiktok: await notaParaTiktok(pedido, ja as any) };
+  }
+  if (ja && ["enviando", "incerto"].includes(ja.estado)) return { pedido, resultado: "nota_incerta", detalhe: "consultar a chave antes" };
+  const tt = await ttPedidoBumi(c, pedido);
+  if (tt.status !== "AWAITING_SHIPMENT") return { pedido, resultado: "pulado", detalhe: `status ${tt.status} no TikTok` };
+  if (tt.cancelamento) return { pedido, resultado: "pulado", detalhe: "o comprador pediu cancelamento" };
+  if (tt.precisaNota && tt.precisaNota !== "NEED_INVOICE") return { pedido, resultado: "pulado", detalhe: `o TikTok não pede nota (${tt.precisaNota})` };
+  const { data: pt } = await db.from("pedidos_tiny").select("tiny_pedido_id").eq("numero_ecommerce", pedido).maybeSingle();
+  if (!pt?.tiny_pedido_id) return { pedido, resultado: "pulado", detalhe: "pedido não está no Tiny da Ottz" };
+  const g = await tinyGet("ottz", `/pedidos/${pt.tiny_pedido_id}`); const p = g.corpo;
+  if (g.http !== 200 || !p) return { pedido, resultado: "erro_tiny", detalhe: `HTTP ${g.http}` };
+  const sit = String(p.situacao ?? "");
+  if (sit === "2") return { pedido, resultado: "pulado", detalhe: "cancelado no Tiny" };
+  if (p.notaFiscal?.id && String(p.notaFiscal?.situacao ?? "") !== "3") return { pedido, resultado: "pulado", detalhe: "o pedido já tem nota no Tiny" };
+  if (!/tiktok/i.test(String(p.ecommerce?.nome ?? "")) || !/bumi/i.test(String(p.ecommerce?.nome ?? "")) || String(p.ecommerce?.numeroPedidoEcommerce ?? "") !== pedido)
+    return { pedido, resultado: "pulado", detalhe: "canal ou número do TikTok não conferem no Tiny" };
+  const r = await emitirPedido("ottz", String(pt.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: executar ? "tiktok-bumi" : "previa", canal: "tiktok_bumi" });
+  const b = r.body as any;
+  if (!executar) return { pedido, resultado: "emitiria", numero: b.numero, v_nf: b.v_nf, itens: b.itens, avisos: b.avisos, erro: b.erro };
+  if (!b.autorizada) return { pedido, resultado: b.incerto ? "incerta" : "recusada", detalhe: `${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim(), numero: b.numero };
+  const { data: nf } = await db.from("nfe_emissao").select("id, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("pedido_ref", pedido).single();
+  return { pedido, resultado: "emitida", numero: b.numero, serie: b.serie, v_nf: b.v_nf, tiktok: await notaParaTiktok(pedido, nf as any) };
+}
+/** Uso único para o 1º lote do TikTok Bumi: senha em agente_segredos "nfe_tiktok_bumi" (cabeçalho x-agente-token). Apagar a linha revoga. */
+async function tiktokBumiOk(req: Request) {
+  const k = req.headers.get("x-agente-token") ?? "";
+  if (k.length < 32) return false;
+  const { data } = await admin().from("agente_segredos").select("valor").eq("nome", "nfe_tiktok_bumi").maybeSingle();
+  return !!data?.valor && data.valor === k;
+}
 const BUMI_SHOP = 759046323;
 async function avisarDiscordNfe(titulo: string, linhas: string[], nivel: "ok" | "aviso" | "erro") {
   try {
@@ -1518,6 +1614,16 @@ Deno.serve(async (req) => {
       if (m.startsWith("REVISAR_ITENS:")) return json({ ok: false, codigo: "revisar_itens", erro: m.slice(15).trim().slice(0, 400) }, 409);
       return json({ ok: false, codigo: "erro", erro: m.slice(0, 500) }, 500);
     }
+  }
+  if (modulo === "tiktok-bumi") {
+    // ?pedido=<id do TikTok>[&confirmar=1]: nota pela SVL + XML ao TikTok. Sem confirmar = prévia (não emite nem grava).
+    const confirmar = u.searchParams.get("confirmar") === "1";
+    const servico = (req.headers.get("Authorization") ?? "") === `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` || await tiktokBumiOk(req);
+    if (confirmar && !servico) return json({ erro: "sem permissão para emitir" }, 401);
+    const pedido = (u.searchParams.get("pedido") ?? "").replace(/\D/g, "");
+    if (!/^\d{15,22}$/.test(pedido)) return json({ erro: "informe pedido (número do TikTok)" }, 400);
+    try { return json(await tiktokBumiPedido(pedido, confirmar)); }
+    catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
   }
   if (modulo === "auto") {
     // Rotina automática (cron): nota pelo app para pedido APROVADO da Shopee Bumi. Só executa a regra fixa;
