@@ -1055,7 +1055,7 @@ async function notaParaTiktok(pedido: string, nf: { id: number; xml_path: string
   return { ok: aceita, ...r };
 }
 /** Um pedido do TikTok da Bumi: confere ao vivo (TikTok + Tiny da Ottz), emite a nota pela SVL e manda ao TikTok. */
-async function tiktokBumiPedido(pedido: string, executar: boolean, notaTinyDevolvida?: number) {
+async function tiktokBumiPedido(pedido: string, executar: boolean, notaTinyDevolvida?: number, jaTravado = false) {
   const db = admin(); const c = await ttCtxBumi();
   const { data: eSvl } = await db.from("nfe_emitente").select("id").eq("apelido", "svl").single();
   const { data: ja } = await db.from("nfe_emissao").select("id, estado, xml_path, dados, numero, serie").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", pedido).maybeSingle();
@@ -1080,7 +1080,7 @@ async function tiktokBumiPedido(pedido: string, executar: boolean, notaTinyDevol
     return { pedido, resultado: "pulado", detalhe: "canal ou número do TikTok não conferem no Tiny" };
   // numeração: a mesma trava da rotina da Shopee Bumi (cron 204), senão as duas pegariam o mesmo número
   let token: string | null = null;
-  if (executar) {
+  if (executar && !jaTravado) {
     token = crypto.randomUUID(); let travou = false;
     for (let t = 0; t < 8 && !travou; t++) {
       const { data: trava } = await db.from("atendimento_config").update({ valor: token, atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_nfe")
@@ -1130,6 +1130,75 @@ async function tiktokBumiCorrigir(pedido: string, chaveErrada: string, executar:
   // nota certa pela SVL: a única nota "no Tiny" aceita é a que acabou de ser devolvida
   const venda = await tiktokBumiPedido(pedido, executar, Number(f.tiny_id));
   return { pedido, nota_errada: `${f.numero}/${f.serie}`, devolucao, venda };
+}
+
+/** Organiza o envio do pacote no TikTok (só entrega no ponto, DROP_OFF: é o único modo oferecido às lojas). UMA vez por pacote. */
+async function enviarPacoteTiktok(nf: { id: number; dados: any }, pacote: string) {
+  const db = admin(); const c = await ttCtxBumi();
+  const r = await ttChamada(c, "POST", `/fulfillment/202309/packages/${pacote}/ship`, {}, { handover_method: "DROP_OFF" });
+  const ok = r?.code === 0;
+  const tt = nf.dados?.tiktok ?? {};
+  const envio = ok ? "envio organizado (entrega no ponto)" : `recusado: ${r?.code ?? "?"} ${r?.message ?? ""}`.trim();
+  await db.from("nfe_emissao").update({ dados: { ...(nf.dados ?? {}), tiktok: { ...tt, envio, envio_em: new Date().toISOString(), envio_tentativas: Number(tt.envio_tentativas ?? 0) + 1 } }, atualizado_em: new Date().toISOString() }).eq("id", nf.id);
+  await db.from("debug_fulfillment").insert({ modulo: "nfe-tiktok-envio", etapa: pacote, status_http: ok ? 200 : 409, resultado: { envio, resposta: r } });
+  return { ok, envio };
+}
+/** Parte TikTok da rotina automática (cron 204, a cada 3 min, dentro da mesma trava da Shopee Bumi):
+ *  1) pedido aguardando envio que pede nota e não tem nota nossa → nota pela SVL + XML ao TikTok (10 min depois de pago);
+ *  2) nota nossa que o TikTok ainda não aceitou → manda de novo (a cada 15 min, até 8 vezes);
+ *  3) nota aceita e envio não organizado → organiza (entrega no ponto), no máximo 3 tentativas por pedido. */
+async function rotinaTiktokBumi(executar: boolean, tempo: () => boolean, eSvlId: number, res: Record<string, unknown>[], problemas: string[]) {
+  const db = admin(); const c = await ttCtxBumi();
+  const busca = await ttChamada(c, "POST", "/order/202309/orders/search", { page_size: "50" }, { order_status: "AWAITING_SHIPMENT" });
+  if (busca?.code !== 0) { res.push({ canal: "tiktok_bumi", resultado: "erro_busca", detalhe: `${busca?.code} ${busca?.message ?? ""}` }); return; }
+  const ords = (busca.data?.orders ?? []) as any[];
+  const ids = ords.map((o) => String(o.id));
+  const { data: notas } = ids.length ? await db.from("nfe_emissao").select("id, pedido_ref, estado, xml_path, dados, tentativas").eq("emitente_id", eSvlId).eq("ambiente", 1).eq("operacao", "venda").in("pedido_ref", ids) : { data: [] };
+  const notaDe = new Map(((notas ?? []) as any[]).map((n) => [String(n.pedido_ref), n]));
+  const { data: pulados } = ids.length ? await db.from("debug_fulfillment").select("etapa").eq("modulo", "nfe-auto-pulo").in("etapa", ids).gte("criado_em", new Date(Date.now() - 6 * 3600_000).toISOString()) : { data: [] };
+  const pulou = new Set(((pulados ?? []) as any[]).map((x) => String(x.etapa)));
+  let emitidas = 0;
+  for (const o of ords) {
+    if (!tempo()) break;
+    const pedido = String(o.id); const nf = notaDe.get(pedido);
+    const pacote = String((o.packages ?? [])[0]?.id ?? (o.line_items ?? [])[0]?.package_id ?? "");
+    const precisa = String(o.need_upload_invoice ?? "");
+    try {
+      if (!nf) {
+        if (precisa !== "NEED_INVOICE" || pulou.has(pedido) || emitidas >= 3) continue;
+        if (Number(o.paid_time ?? 0) * 1000 > Date.now() - 10 * 60_000) { res.push({ pedido, canal: "tiktok_bumi", resultado: "aguardando_10min" }); continue; }
+        if (o.is_buyer_request_cancel) continue;
+        const r = await tiktokBumiPedido(pedido, executar, undefined, true) as any;
+        res.push({ canal: "tiktok_bumi", ...r });
+        if (r.resultado === "emitida") emitidas++;
+        if (executar && r.resultado === "pulado") {
+          await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 204, resultado: { motivo: r.detalhe, canal: "tiktok_bumi" } });
+          if (/já tem nota no Tiny/.test(String(r.detalhe))) problemas.push(`TikTok Bumi ${pedido}: o Tiny já emitiu nota para o pedido (pela ACZ?) — corrigir com tiktok-bumi&corrigir=<chave>`);
+        }
+        if (["recusada", "erro_tiny"].includes(r.resultado)) problemas.push(`TikTok Bumi ${pedido}: ${r.detalhe ?? r.resultado}`);
+        continue;
+      }
+      if (nf.estado !== "autorizada") continue; // incerta/enviando: a parte 1 da rotina consulta a chave
+      const tt = nf.dados?.tiktok ?? {};
+      if (!tt.ok) {
+        const t = Number(tt.tentativas ?? 0);
+        if (t >= 8 || (tt.em && Date.now() - Date.parse(String(tt.em)) < 15 * 60_000)) continue;
+        if (!executar) { res.push({ pedido, canal: "tiktok_bumi", resultado: "mandaria_tiktok" }); continue; }
+        const s2 = await notaParaTiktok(pedido, nf) as Record<string, any> & { ok: boolean };
+        res.push({ pedido, canal: "tiktok_bumi", resultado: s2.ok ? "tiktok_ok" : "tiktok_recusou", detalhe: s2 });
+        if (!s2.ok && t + 1 >= 8) problemas.push(`TikTok Bumi ${pedido}: o TikTok não aceitou a nota (${s2.upload})`);
+        continue;
+      }
+      // nota aceita: organiza o envio
+      if (precisa === "NEED_INVOICE" || precisa === "INVOICE_PROCESSING") continue;
+      if (!pacote || /organizado/.test(String(tt.envio ?? "")) || Number(tt.envio_tentativas ?? 0) >= 3) continue;
+      if (tt.envio_em && Date.now() - Date.parse(String(tt.envio_em)) < 15 * 60_000) continue;
+      if (!executar) { res.push({ pedido, canal: "tiktok_bumi", resultado: "organizaria_envio" }); continue; }
+      const e = await enviarPacoteTiktok(nf, pacote);
+      res.push({ pedido, canal: "tiktok_bumi", resultado: e.ok ? "envio_organizado" : "envio_recusado", detalhe: e.envio });
+      if (!e.ok && Number(tt.envio_tentativas ?? 0) + 1 >= 3) problemas.push(`TikTok Bumi ${pedido}: o TikTok recusou organizar o envio (${e.envio}) — organizar no painel`);
+    } catch (err) { res.push({ pedido, canal: "tiktok_bumi", resultado: "erro", detalhe: String((err as Error).message ?? err).slice(0, 200) }); }
+  }
 }
 /** Uso único para o 1º lote do TikTok Bumi: senha em agente_segredos "nfe_tiktok_bumi" (cabeçalho x-agente-token). Apagar a linha revoga. */
 async function tiktokBumiOk(req: Request) {
@@ -1334,6 +1403,11 @@ async function corpoAutoBumi(executar: boolean, inicio: number, eSvl: { id: numb
       res.push({ pedido, resultado: "erro", detalhe: msg }); problemas.push(`${pedido}: ${msg}`);
       if (executar) await db.from("debug_fulfillment").insert({ modulo: "nfe-auto-pulo", etapa: pedido, status_http: 500, resultado: { erro: msg } });
     }
+  }
+  // TikTok Shop da Bumi (18/dez/2026): mesma trava, depois da Shopee; erro aqui não derruba a parte da Shopee
+  if (tempo()) {
+    try { await rotinaTiktokBumi(executar, tempo, eSvl!.id, res, problemas); }
+    catch (e) { res.push({ canal: "tiktok_bumi", resultado: "erro", detalhe: String((e as Error).message ?? e).slice(0, 200) }); }
   }
   if (executar && problemas.length) await avisarDiscordNfe("NF automática da Bumi: precisa de gente", problemas.map((x) => "• " + x), "aviso");
   return { ok: true, ligada, candidatos: cands.length, emitidas: emitidas.length, resultados: res };
