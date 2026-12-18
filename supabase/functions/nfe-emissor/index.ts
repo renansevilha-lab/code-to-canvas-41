@@ -260,7 +260,7 @@ async function calcularItem(emitenteId: number, crt: number, cfg: any, x: { uf: 
     ipi: cfg.ipi ? { cst: cfg.ipi.cst, cenq: cfg.ipi.cenq, v_bc: cfg.ipi.cst === "99" ? x.base : 0 } : null, ibs: null, c_benef: null,
   };
 }
-async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number, opts: { emitente?: string; ambiente?: 1 | 2 } = {}) {
+async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number, opts: { emitente?: string; ambiente?: 1 | 2; notaTinyDevolvida?: number } = {}) {
   const avisos: string[] = [];
   const pr = await tinyGet(conta, `/pedidos/${tinyPedidoId}`);
   if (pr.http !== 200 || !pr.corpo) throw new Error(`o Tiny não devolveu o pedido (${pr.http})`);
@@ -282,7 +282,8 @@ async function dadosDePedido(conta: string, tinyPedidoId: string, numero: number
   const itensP = (p.itens ?? []) as any[]; if (!itensP.length) throw new Error("o pedido está sem itens");
   // Full do Mercado Livre e FBA da Amazon: quem emite a nota é o próprio marketplace (série própria). Nunca emitir por aqui.
   // nota do Tiny já CANCELADA (situação 3) não conta
-  const serieTiny = String(p.notaFiscal?.situacao ?? "") === "3" ? "" : String(p.notaFiscal?.serie ?? ""); const serieDoTiny = String(cfg.serie_tiny ?? "20");
+  // nota do Tiny já DEVOLVIDA pelo sistema (emitida pela empresa errada) também não conta
+  const serieTiny = String(p.notaFiscal?.situacao ?? "") === "3" || (opts.notaTinyDevolvida && Number(p.notaFiscal?.id) === opts.notaTinyDevolvida) ? "" : String(p.notaFiscal?.serie ?? ""); const serieDoTiny = String(cfg.serie_tiny ?? "20");
   if (/amazon/i.test(String(p.ecommerce?.nome ?? "")) || /fulfillment|full/i.test(String(p.transportador?.formaEnvio?.nome ?? "")) || (serieTiny && serieTiny !== serieDoTiny && serieTiny !== String(em.serie)))
     throw new Error(`pedido do Full/FBA ou de outra série (${serieTiny || "sem nota"}): a nota é emitida pelo marketplace, não por nós`);
   // dados fiscais do produto: o CADASTRO FISCAL do app (produtos_fiscal) quando está completo; senão o Tiny (e guarda no cadastro)
@@ -455,11 +456,11 @@ async function xmlDoBucket(path: string) {
 
 // ---------- emissão real (ambiente 1) a partir do pedido do Tiny — usada pelo módulo "emitir" e pela rotina automática ----------
 // Uma nota por pedido (nfe_emissao único por emitente+ambiente+operação+pedido); resposta vazia = "incerto", nunca reenvia sozinho.
-async function emitirPedido(conta: string, id: string, apelido: string, o: { confirmar: boolean; criadoPor: string; canal?: string }): Promise<{ status: number; body: Record<string, unknown> }> {
+async function emitirPedido(conta: string, id: string, apelido: string, o: { confirmar: boolean; criadoPor: string; canal?: string; notaTinyDevolvida?: number }): Promise<{ status: number; body: Record<string, unknown> }> {
   const db = admin();
   const em = await emitenteDe({ apelido });
   const { data: eFull } = await db.from("nfe_emitente").select("*").eq("id", em.id).single();
-  const previa = await dadosDePedido(conta, id, 1, { emitente: apelido, ambiente: 1 });
+  const previa = await dadosDePedido(conta, id, 1, { emitente: apelido, ambiente: 1, notaTinyDevolvida: o.notaTinyDevolvida });
   const ref = String(previa.dados.xPed ?? "") || `tiny:${conta}:${id}`;
   const { data: ja } = await db.from("nfe_emissao").select("*").eq("emitente_id", em.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", ref).maybeSingle();
   if (ja && ["autorizada", "enviando", "incerto"].includes(ja.estado))
@@ -516,7 +517,7 @@ async function emitirPedido(conta: string, id: string, apelido: string, o: { con
 // (nfe_regra_operacao) e a referência à venda POR ITEM (DFeReferenciado), igual à devolução que o Tiny emite.
 // Só Simples Nacional por enquanto (SVL). Uma devolução por pedido (único emitente+ambiente+operação+pedido).
 const LOJA_DO_CANAL: Record<string, number> = { shopee_bumi: 759046323 };
-const MOTIVOS_DEV = ["cancelado", "falha_entrega", "extravio", "reembolso_produto", "reembolso_dinheiro"];
+const MOTIVOS_DEV = ["cancelado", "falha_entrega", "extravio", "reembolso_produto", "reembolso_dinheiro", "emitente_errado"];
 type RespDev = { status: number; body: Record<string, unknown> };
 type Recorte = { sku: string; qtd: number }[];
 async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 | 2; serie: number; numero: number; recorte?: Recorte | null }): Promise<DadosNfe> {
@@ -582,6 +583,9 @@ async function dadosDevolucao(venda: any, eFull: any, op: any, o: { ambiente: 1 
 }
 /** confere AO VIVO se a devolução cabe: pedido cancelado na Shopee, ou reembolso aceito que cobre o pedido inteiro */
 async function guardaDevolucao(venda: any, motivo: string): Promise<{ ok: boolean; codigo?: string; erro?: string; guard?: string; recorte?: Recorte }> {
+  // nota emitida pela empresa errada (18/dez/2026: Tiny da Ottz faturou pela ACZ pedidos do TikTok da Bumi): a conferência
+  // (pedido no XML, pedido ativo no TikTok) é feita antes, em tiktokBumiCorrigir; aqui só deixa passar.
+  if (motivo === "emitente_errado") return venda.dados?.conferido_emitente_errado ? { ok: true, guard: String(venda.dados.conferido_emitente_errado) } : { ok: false, codigo: "erro", erro: "emitente errado sem conferência" };
   const shop = LOJA_DO_CANAL[String(venda.canal)];
   if (!shop) return { ok: false, codigo: "canal_nao_suportado", erro: `a devolução pelo sistema ainda não confere o canal ${venda.canal}` };
   const db = admin();
@@ -667,14 +671,14 @@ async function vendaTinyDoPedido(pedido: string): Promise<{ venda?: any; codigo?
   }
   return { codigo: "sem_nota_do_sistema", erro: `venda de ${d0}, anterior ao espelho fiscal da SVL: a nota de venda não está guardada` };
 }
-async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; recorte?: Recorte | null } | null }): Promise<RespDev> {
+async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; vendaPronta?: any; motivo: string; confirmar: boolean; criadoPor: string; teste?: { numero: number; enviar: boolean; recorte?: Recorte | null } | null }): Promise<RespDev> {
   const db = admin();
   if (!MOTIVOS_DEV.includes(o.motivo)) return { status: 400, body: { ok: false, codigo: "erro", erro: "motivo inválido" } };
   let qv = db.from("nfe_emissao").select("*").eq("ambiente", 1).eq("operacao", "venda");
   qv = o.chaveVenda ? qv.eq("chave", o.chaveVenda) : qv.eq("pedido_ref", String(o.pedido ?? ""));
   const { data: vendas, error: eV } = await qv.limit(2);
   if (eV) return { status: 500, body: { ok: false, codigo: "erro", erro: "não li a nota de venda: " + eV.message } };
-  let venda = (vendas ?? []).find((n: any) => n.estado === "autorizada") as any;
+  let venda = (o.vendaPronta ?? (vendas ?? []).find((n: any) => n.estado === "autorizada")) as any;
   if (!venda && o.teste && o.chaveVenda) {
     // ENSAIO: devolução de uma nota de venda do TINY guardada no espelho (para comparar com a devolução que o Tiny emitiu)
     const { data: fn } = await db.from("fiscal_nfe").select("chave, numero, serie, emit_doc, xml_path").eq("chave", o.chaveVenda).maybeSingle();
@@ -718,6 +722,10 @@ async function emitirDevolucao(o: { pedido?: string; chaveVenda?: string; motivo
   const { data: jaChave } = await db.from("nfe_emissao").select("numero, serie, chave, estado").eq("ambiente", 1).eq("operacao", "devolucao").eq("ref_chave", venda.chave)
     .in("estado", ["autorizada", "enviando", "incerto"]).limit(1);
   if ((jaChave ?? []).length) { const n = (jaChave as any[])[0]; return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `esta nota de venda já tem devolução pelo sistema (${n.numero}/${n.serie}, ${n.estado})`, nota: n } }; }
+  {
+    const { data: noEspAll } = await db.from("fiscal_nfe").select("numero, serie").eq("fin_nfe", 4).eq("ref_nfe", venda.chave).or("cancelada.is.null,cancelada.eq.false").limit(1);
+    if ((noEspAll ?? []).length) return { status: 409, body: { ok: false, codigo: "ja_existe", erro: `já existe devolução desta nota (nº ${(noEspAll as any[])[0].numero}/${(noEspAll as any[])[0].serie}, espelho fiscal)` } };
+  }
   if (eFull.apelido === "svl") {
     // só conta devolução VIVA no Tiny (4 aguardando recibo, 6 autorizada, 7 emitida, 8 registrada, 9 aguardando protocolo):
     // rascunho pendente (1), rejeitada (5), cancelada (3) ou denegada (10) não devolve nada — e o Tiny da SVL foi desativado
@@ -1047,7 +1055,7 @@ async function notaParaTiktok(pedido: string, nf: { id: number; xml_path: string
   return { ok: aceita, ...r };
 }
 /** Um pedido do TikTok da Bumi: confere ao vivo (TikTok + Tiny da Ottz), emite a nota pela SVL e manda ao TikTok. */
-async function tiktokBumiPedido(pedido: string, executar: boolean) {
+async function tiktokBumiPedido(pedido: string, executar: boolean, notaTinyDevolvida?: number) {
   const db = admin(); const c = await ttCtxBumi();
   const { data: eSvl } = await db.from("nfe_emitente").select("id").eq("apelido", "svl").single();
   const { data: ja } = await db.from("nfe_emissao").select("id, estado, xml_path, dados, numero, serie").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("operacao", "venda").eq("pedido_ref", pedido).maybeSingle();
@@ -1067,15 +1075,48 @@ async function tiktokBumiPedido(pedido: string, executar: boolean) {
   if (g.http !== 200 || !p) return { pedido, resultado: "erro_tiny", detalhe: `HTTP ${g.http}` };
   const sit = String(p.situacao ?? "");
   if (sit === "2") return { pedido, resultado: "pulado", detalhe: "cancelado no Tiny" };
-  if (p.notaFiscal?.id && String(p.notaFiscal?.situacao ?? "") !== "3") return { pedido, resultado: "pulado", detalhe: "o pedido já tem nota no Tiny" };
+  if (p.notaFiscal?.id && String(p.notaFiscal?.situacao ?? "") !== "3" && Number(p.notaFiscal.id) !== Number(notaTinyDevolvida ?? -1)) return { pedido, resultado: "pulado", detalhe: "o pedido já tem nota no Tiny", nota_tiny_id: p.notaFiscal.id };
   if (!/tiktok/i.test(String(p.ecommerce?.nome ?? "")) || !/bumi/i.test(String(p.ecommerce?.nome ?? "")) || String(p.ecommerce?.numeroPedidoEcommerce ?? "") !== pedido)
     return { pedido, resultado: "pulado", detalhe: "canal ou número do TikTok não conferem no Tiny" };
-  const r = await emitirPedido("ottz", String(pt.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: executar ? "tiktok-bumi" : "previa", canal: "tiktok_bumi" });
+  const r = await emitirPedido("ottz", String(pt.tiny_pedido_id), "svl", { confirmar: executar, criadoPor: executar ? "tiktok-bumi" : "previa", canal: "tiktok_bumi", notaTinyDevolvida });
   const b = r.body as any;
   if (!executar) return { pedido, resultado: "emitiria", numero: b.numero, v_nf: b.v_nf, itens: b.itens, avisos: b.avisos, erro: b.erro };
   if (!b.autorizada) return { pedido, resultado: b.incerto ? "incerta" : "recusada", detalhe: `${b.cStat ?? ""} ${b.xMotivo ?? b.erro ?? ""}`.trim(), numero: b.numero };
   const { data: nf } = await db.from("nfe_emissao").select("id, xml_path, dados").eq("emitente_id", eSvl!.id).eq("ambiente", 1).eq("pedido_ref", pedido).single();
   return { pedido, resultado: "emitida", numero: b.numero, serie: b.serie, v_nf: b.v_nf, tiktok: await notaParaTiktok(pedido, nf as any) };
+}
+
+/** Pedido do TikTok da Bumi faturado pelo Tiny da Ottz em nome da ACZ (empresa errada): devolução dessa nota pela ACZ
+ *  (série do sistema, espelhando a nota, motivo emitente_errado) e, com a devolução autorizada, a nota certa pela SVL + XML ao TikTok.
+ *  Só segue se o número do pedido estiver DENTRO do XML da nota errada e o pedido estiver ativo no TikTok pedindo nota. */
+async function tiktokBumiCorrigir(pedido: string, chaveErrada: string, executar: boolean) {
+  const db = admin(); const c = await ttCtxBumi();
+  const { data: eAcz } = await db.from("nfe_emitente").select("id, cnpj").eq("apelido", "acz").single();
+  const { data: f } = await db.from("fiscal_nfe").select("chave, numero, serie, emit_doc, xml_path, cancelada, tiny_id, fin_nfe, tp_nf").eq("chave", chaveErrada).maybeSingle();
+  if (!f) return { pedido, resultado: "erro", detalhe: "a nota errada não está no espelho fiscal" };
+  if (f.emit_doc !== eAcz!.cnpj || String(f.fin_nfe) !== "1" || String(f.tp_nf) !== "1") return { pedido, resultado: "erro", detalhe: "a nota não é uma venda da ACZ" };
+  if (f.cancelada) return { pedido, resultado: "erro", detalhe: "a nota errada já foi cancelada: não precisa de devolução" };
+  if (!f.xml_path) return { pedido, resultado: "erro", detalhe: "o XML da nota errada ainda não foi importado" };
+  if (!(await xmlDoBucket(f.xml_path)).includes(pedido)) return { pedido, resultado: "erro", detalhe: `o pedido ${pedido} não aparece no XML da nota ${f.numero}/${f.serie}: não é a nota deste pedido` };
+  const { data: jaDev } = await db.from("nfe_emissao").select("estado, numero, serie, chave").eq("emitente_id", eAcz!.id).eq("ambiente", 1).eq("operacao", "devolucao").eq("ref_chave", chaveErrada).maybeSingle();
+  let devolucao: Record<string, unknown> | null = jaDev ? { ja_existia: true, ...jaDev } : null;
+  if (!jaDev || jaDev.estado !== "autorizada") {
+    if (jaDev && ["enviando", "incerto"].includes(jaDev.estado)) return { pedido, resultado: "devolucao_incerta", detalhe: "consultar a chave da devolução antes", devolucao: jaDev };
+    const tt = await ttPedidoBumi(c, pedido);
+    if (tt.status !== "AWAITING_SHIPMENT" || tt.cancelamento) return { pedido, resultado: "pulado", detalhe: `pedido ${tt.status}${tt.cancelamento ? " com pedido de cancelamento" : ""} no TikTok` };
+    const venda = { id: null, emitente_id: eAcz!.id, chave: f.chave, numero: Number(f.numero), serie: Number(f.serie), pedido_ref: pedido, canal: "tiktok_bumi", xml_path: f.xml_path,
+      dados: { origem_venda: "tiny_ottz", conferido_emitente_errado: `emitente_errado(nota ${f.numero}/${f.serie} da ACZ cita o pedido; TikTok ${tt.status})` } };
+    const r = await emitirDevolucao({ vendaPronta: venda, motivo: "emitente_errado", confirmar: executar, criadoPor: executar ? "tiktok-bumi" : "previa" });
+    const b = r.body as any;
+    if (!executar) devolucao = { previa: true, numero: b.numero, serie: b.serie, v_nf: b.v_nf, natureza: b.natureza, itens: b.itens, erro: b.erro };
+    else {
+      devolucao = { numero: b.numero, serie: b.serie, chave: b.chave, codigo: b.codigo, cStat: b.cStat, xMotivo: b.xMotivo, erro: b.erro };
+      if (b.codigo !== "autorizada") return { pedido, resultado: "devolucao_nao_autorizada", devolucao };
+    }
+  }
+  // nota certa pela SVL: a única nota "no Tiny" aceita é a que acabou de ser devolvida
+  const venda = await tiktokBumiPedido(pedido, executar, Number(f.tiny_id));
+  return { pedido, nota_errada: `${f.numero}/${f.serie}`, devolucao, venda };
 }
 /** Uso único para o 1º lote do TikTok Bumi: senha em agente_segredos "nfe_tiktok_bumi" (cabeçalho x-agente-token). Apagar a linha revoga. */
 async function tiktokBumiOk(req: Request) {
@@ -1622,7 +1663,8 @@ Deno.serve(async (req) => {
     if (confirmar && !servico) return json({ erro: "sem permissão para emitir" }, 401);
     const pedido = (u.searchParams.get("pedido") ?? "").replace(/\D/g, "");
     if (!/^\d{15,22}$/.test(pedido)) return json({ erro: "informe pedido (número do TikTok)" }, 400);
-    try { return json(await tiktokBumiPedido(pedido, confirmar)); }
+    const corrigir = (u.searchParams.get("corrigir") ?? "").replace(/\D/g, "");
+    try { return json(corrigir ? await tiktokBumiCorrigir(pedido, corrigir, confirmar) : await tiktokBumiPedido(pedido, confirmar)); }
     catch (e) { return json({ ok: false, erro: String((e as Error).message ?? e).slice(0, 500) }, 500); }
   }
   if (modulo === "auto") {
