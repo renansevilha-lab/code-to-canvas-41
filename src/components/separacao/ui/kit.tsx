@@ -645,3 +645,117 @@ export function ImpressoesHoje({ itens, carregando }: { itens: ImpressaoHoje[]; 
     </Popover>
   );
 }
+
+// ============================================================================
+// "Mix" (17/dez/2026, protótipo aprovado pelo dono): cartões de coleta do dia
+// (expedicao_tv().cortes, a mesma conta do /monitor) e a coluna de filtros
+// ao lado da fila, que recolhe.
+// ============================================================================
+
+export interface CorteDia {
+  grupo: string; nome: string; hora: string; passou: boolean; minutos: number;
+  dia: number; dia_vencidos: number; depois: number; sem_prazo: number; embalados_ate_corte: number;
+}
+
+const tempoTxt = (min: number) => (min >= 60 ? `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}` : `${min} min`);
+
+/** Um cartão por horário de coleta: quantos pedidos do dia faltam e quanto tempo resta. Clicar filtra a fila. */
+export function CortesDoDia({ cortes, ativo, onClick }: { cortes: CorteDia[]; ativo: string | null; onClick: (grupo: string) => void }) {
+  if (cortes.length === 0) return null;
+  return (
+    <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+        <b style={{ fontSize: 14, fontWeight: 600 }}>Despachar hoje, por horário de coleta</b>
+        <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>pedidos com prazo até hoje e ainda não embalados · clique para filtrar a fila</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 8 }}>
+        {cortes.map((c) => {
+          const on = ativo === c.grupo;
+          const feito = c.dia === 0;
+          const urgente = !c.passou && c.dia > 0 && c.minutos <= 30;
+          const cor = feito ? "var(--pm-g)" : c.passou ? "var(--pm-r)" : urgente ? "var(--pm-am)" : "var(--pm-t)";
+          const total = c.embalados_ate_corte + c.dia;
+          const pct = total > 0 ? (100 * c.embalados_ate_corte) / total : 100;
+          return (
+            <button
+              key={c.grupo}
+              type="button"
+              aria-pressed={on}
+              onClick={() => onClick(c.grupo)}
+              style={{
+                textAlign: "left", cursor: "pointer", color: "var(--pm-t)", display: "flex", flexDirection: "column", gap: 4, padding: "10px 12px", borderRadius: 12,
+                border: on ? "1.5px solid var(--pm-a)" : urgente ? "1.5px solid var(--pm-am)" : "1px solid var(--pm-b)", background: on ? "var(--pm-as)" : "var(--pm-s)",
+              }}
+            >
+              <span style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 6 }}>
+                <b style={{ fontSize: 13, fontWeight: 600 }}>{c.nome}</b>
+                <span style={{ fontSize: 12, color: "var(--pm-t3)", fontVariantNumeric: "tabular-nums" }}>coleta {c.hora}</span>
+              </span>
+              <span style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                <b style={{ fontSize: 24, lineHeight: "28px", fontWeight: 700, color: cor, fontVariantNumeric: "tabular-nums" }}>{feito ? "✓" : int(c.dia)}</b>
+                <span style={{ fontSize: 12, color: cor, fontWeight: 600 }}>
+                  {feito ? "nada pendente hoje" : c.passou ? "passou do corte" : `faltam · ${tempoTxt(c.minutos)} para o corte`}
+                </span>
+              </span>
+              <span style={{ height: 5, borderRadius: 3, background: "var(--pm-s2)", overflow: "hidden" }}>
+                <i style={{ display: "block", height: "100%", width: `${Math.max(0, Math.min(100, pct))}%`, background: feito ? "var(--pm-g)" : "var(--pm-a)" }} />
+              </span>
+              <span style={{ fontSize: 11.5, color: "var(--pm-t3)", lineHeight: "15px" }}>
+                {int(c.embalados_ate_corte)} embalados
+                {c.dia_vencidos > 0 ? ` · ${int(c.dia_vencidos)} vencidos` : ""}
+                {c.depois > 0 ? ` · +${int(c.depois)} de amanhã em diante` : ""}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** Coluna de filtros ao lado da fila (recolhível). */
+export function ColunaFiltros({ children, onRecolher, onLimpar, nAtivos }: { children: ReactNode; onRecolher: () => void; onLimpar: () => void; nAtivos: number }) {
+  return (
+    <aside style={{ flex: "0 0 236px", minWidth: 0, display: "flex", flexDirection: "column", gap: 14, padding: "12px 12px 14px", borderRadius: 14, border: "1px solid var(--pm-b)", background: "var(--pm-s)", alignSelf: "flex-start", position: "sticky", top: "calc(var(--topo, 69px) + 8px)" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <b style={{ fontSize: 14, fontWeight: 600 }}>Filtros</b>
+        <button type="button" onClick={onRecolher} aria-label="Recolher os filtros" style={{ border: 0, background: "transparent", color: "var(--pm-at)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>« Recolher</button>
+      </div>
+      {children}
+      {nAtivos > 0 && (
+        <button type="button" onClick={onLimpar} style={{ height: 32, borderRadius: 9, border: "1px solid var(--pm-bc)", background: "var(--pm-s)", color: "var(--pm-t)", cursor: "pointer", fontSize: 12.5 }}>Limpar filtros ({nAtivos})</button>
+      )}
+      <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>Aberta ou recolhida fica guardado neste computador.</span>
+    </aside>
+  );
+}
+
+export function SecaoFiltro({ titulo, children }: { titulo: string; children: ReactNode }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase", color: "var(--pm-t3)", marginBottom: 2 }}>{titulo}</span>
+      {children}
+    </div>
+  );
+}
+
+/** Uma opção da coluna: nome, contagem e marcação (rádio ou caixa). */
+export function OpcaoFiltro({ nome, sub, n, on, cor, onClick, radio }: { nome: string; sub?: string; n?: number | null; on: boolean; cor?: string; onClick: () => void; radio?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 32, padding: "4px 8px", borderRadius: 8, border: 0, background: on ? "var(--pm-as)" : "transparent", color: on ? "var(--pm-at)" : "var(--pm-t)", cursor: "pointer", textAlign: "left", fontSize: 13, fontWeight: on ? 600 : 500 }}
+      className={on ? undefined : "pm-hv"}
+    >
+      <span style={{ flex: "none", width: 14, height: 14, borderRadius: radio ? 7 : 4, border: `1.5px solid ${on ? "var(--pm-a)" : "var(--pm-bc)"}`, background: on ? "var(--pm-a)" : "transparent", boxShadow: on && radio ? "inset 0 0 0 2.5px var(--pm-s)" : undefined }} />
+      {cor && <span style={{ flex: "none", width: 8, height: 8, borderRadius: 4, background: cor }} />}
+      <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <span>{nome}</span>
+        {sub && <span style={{ fontSize: 11, color: "var(--pm-t3)", fontWeight: 400 }}>{sub}</span>}
+      </span>
+      {n != null && <span style={{ fontSize: 12, color: on ? "var(--pm-at)" : "var(--pm-t3)", fontVariantNumeric: "tabular-nums" }}>{int(n)}</span>}
+    </button>
+  );
+}

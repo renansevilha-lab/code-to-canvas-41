@@ -84,8 +84,9 @@ import { type ImprimirResponse, marcaToLoja, marcaToCanal, mlContaIntegrada, tik
 import { useIsMobile } from "@/hooks/use-mobile";
 import { idade, int as intBR, LOGO } from "@/components/dashboard/formato";
 import {
-  MONO, envioSep, MenuItens, ImpressoesHoje, type ImpressaoHoje, EscolhaImpressora, BotaoAtualizar, FaixaPedeAcao, BarraAbas, Segmento, ChipEnvioSep,
-  BotaoFiltros, FiltrosAtivos, CabecalhoGrupo, LinhaFila, PainelImpressao, BarraSelecao,
+  MONO, envioSep, MenuItens, ImpressoesHoje, type ImpressaoHoje, EscolhaImpressora, BotaoAtualizar, FaixaPedeAcao, BarraAbas, Segmento,
+  FiltrosAtivos, CabecalhoGrupo, LinhaFila, PainelImpressao, BarraSelecao,
+  CortesDoDia, ColunaFiltros, SecaoFiltro, OpcaoFiltro, type CorteDia,
   type CartaoAcao, type Alerta, type AcaoLinha, type ItemMenu, type Tom, type PainelImpressaoProps,
 } from "@/components/separacao/ui/kit";
 import { VisualNovoSep, HostDialogosSep, confirmarSep, ForcarEmbalarPm, DialogoPm, BotaoPm, CaixaPm } from "@/components/separacao/ui/dialogos";
@@ -2883,6 +2884,17 @@ function LotesDoDia({
 type VisualSep = "novo" | "antigo";
 type TurnoSep = "leves" | "pesados" | "todos";
 const STORAGE_TURNO = "separacao.turno";
+const STORAGE_FILTROS = "separacao.filtrosAbertos";
+// Presets do filtro "Despacho" (Mix, 17/dez): faixas de prazo da linha (faixaPrazo).
+const DESPACHO_HOJE = ["vencidos", "0", "sem"];
+const DESPACHOS: Array<{ id: string; nome: string; sub?: string; faixas: string[] }> = [
+  { id: "hoje", nome: "Despachar hoje", sub: "vencidos, vence hoje e sem prazo", faixas: DESPACHO_HOJE },
+  { id: "vencido", nome: "Só vencidos", faixas: ["vencidos"] },
+  { id: "amanha", nome: "Amanhã", faixas: ["1"] },
+  { id: "depois", nome: "Depois de amanhã em diante", faixas: ["2", "3", "5", "mais"] },
+  { id: "tudo", nome: "Tudo", faixas: [] },
+];
+const mesmasFaixas = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; onVisual?: (v: VisualSep) => void } = {}) {
   const qc = useQueryClient();
@@ -2972,7 +2984,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
   // filtro por prazo máximo de despacho: "todos" | "vencidos" | "0"(hoje) | "1" | "2" | "3" | "5" (dias)
   // Prazo: multi-seleção de FAIXAS exclusivas (vazio = todos). Ex.: marcar
   // "Vencidos" + "Vence hoje" mostra só o que precisa sair hoje.
-  const [prazoFiltro, setPrazoFiltro] = useState<string[]>([]);
+  // Visual novo (Mix, 17/dez): abre em "Despachar hoje" = vencidos + vence hoje + sem prazo.
+  const [prazoFiltro, setPrazoFiltro] = useState<string[]>(() => (visual === "novo" ? [...DESPACHO_HOJE] : []));
   // Filtro "sem estoque": mostra so linhas com falta reportada (badge ambar).
   const [soSemEstoque, setSoSemEstoque] = useState(false);
   // Filtro "risco de cancelamento": "hoje" = só linhas com pedido que a Shopee
@@ -3029,6 +3042,20 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     } catch { return "todos"; }
   });
   useEffect(() => { try { localStorage.setItem(STORAGE_TURNO, turno); } catch { /* noop */ } }, [turno]);
+  // Coluna de filtros ao lado da fila (Mix): aberta ou recolhida, guardado neste computador.
+  const [filtrosAbertos, setFiltrosAbertos] = useState<boolean>(() => {
+    try { return localStorage.getItem(STORAGE_FILTROS) !== "0"; } catch { return true; }
+  });
+  useEffect(() => { try { localStorage.setItem(STORAGE_FILTROS, filtrosAbertos ? "1" : "0"); } catch { /* noop */ } }, [filtrosAbertos]);
+  // Cartões de coleta do dia: a mesma conta do /monitor (expedicao_tv), relida a cada minuto.
+  const cortesQ = useQuery({
+    queryKey: ["separacao", "cortes-dia"], enabled: novo, refetchInterval: 60_000, staleTime: 30_000, retry: 1,
+    queryFn: async () => {
+      const { data, error } = await supabaseExternal.rpc("expedicao_tv" as never);
+      if (error) throw error;
+      return ((data as unknown as { cortes?: CorteDia[] } | null)?.cortes ?? []) as CorteDia[];
+    },
+  });
   const [soPresa, setSoPresa] = useState(false);
   const [atualizandoFila, setAtualizandoFila] = useState(false);
   const saudeQ = useSaudeEtiquetas();
@@ -4108,29 +4135,38 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       .sort((a, b) => (todosUnit.find((r) => (r.tipo_envio ?? "—") === a)?.ordem_envio ?? 99) - (todosUnit.find((r) => (r.tipo_envio ?? "—") === b)?.ordem_envio ?? 99));
     const envioUnico = selectedEnvios && selectedEnvios.length === 1 ? selectedEnvios[0] : null;
     const togPrazo = (id: string) => setPrazoFiltro((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    const grupoFiltros = [
-      { nome: "Prazo", ops: [["vencidos", "Vencidos"], ["0", "Vence hoje"], ["1", "Amanhã"]].map(([id, nome]) => ({ id, nome, on: prazoFiltro.includes(id), onClick: () => togPrazo(id) })) },
-      {
-        nome: "Risco", ops: [
-          { id: "hoje", nome: "Cancela hoje", on: riscoFiltro === "hoje", onClick: () => setRiscoFiltro((v) => (v === "hoje" ? null : "hoje")) },
-          { id: "amanha", nome: "Cancela amanhã", on: riscoFiltro === "amanha", onClick: () => setRiscoFiltro((v) => (v === "amanha" ? null : "amanha")) },
-          { id: "semEst", nome: "Sem estoque", on: soSemEstoque, onClick: () => setSoSemEstoque((v) => !v) },
-          { id: "presa", nome: "Aguardando a impressora", on: soPresa, onClick: () => setSoPresa((v) => !v) },
-        ],
-      },
-      { nome: "Envio", ops: [{ id: "flex", nome: "ML Flex", on: soFlex, onClick: () => setSoFlex((v) => !v) }] },
-    ];
-    const nAtivos = prazoFiltro.length + (riscoFiltro ? 1 : 0) + (soSemEstoque ? 1 : 0) + (soPresa ? 1 : 0) + (soFlex ? 1 : 0);
     const nomePrazo: Record<string, string> = Object.fromEntries(FAIXAS_PRAZO.map((f) => [f.id, f.id === "vencidos" ? "Prazo vencido" : f.id === "0" ? "Vence hoje" : f.label]));
     const ativos: Array<{ nome: string; onClick: () => void }> = [
-      ...prazoFiltro.map((id) => ({ nome: nomePrazo[id] ?? id, onClick: () => togPrazo(id) })),
+      ...(() => {
+        const d = DESPACHOS.find((x) => mesmasFaixas(x.faixas, prazoFiltro));
+        if (d) return d.id === "tudo" ? [] : [{ nome: d.nome, onClick: () => setPrazoFiltro([]) }];
+        return prazoFiltro.map((id) => ({ nome: nomePrazo[id] ?? id, onClick: () => togPrazo(id) }));
+      })(),
+      ...(envioUnico ? [{ nome: `Envio: ${envioSep(envioUnico).curto}`, onClick: () => setSelectedEnvios(null) }] : []),
+      ...(empresaFiltro ? [{ nome: empresaFiltro === "ottz" ? "Só Ottz" : "Só Bumi", onClick: () => setEmpresaFiltro(null) }] : []),
+      ...(turno !== "todos" ? [{ nome: turno === "leves" ? "Turno: leves" : "Turno: pesados", onClick: () => setTurno("todos") }] : []),
       ...(riscoFiltro ? [{ nome: riscoFiltro === "hoje" ? "Cancela hoje" : "Cancela amanhã", onClick: () => setRiscoFiltro(null) }] : []),
       ...(soSemEstoque ? [{ nome: "Sem estoque", onClick: () => setSoSemEstoque(false) }] : []),
       ...(soPresa ? [{ nome: "Aguardando a impressora", onClick: () => setSoPresa(false) }] : []),
       ...(soFlex ? [{ nome: "ML Flex", onClick: () => setSoFlex(false) }] : []),
       ...(buscaSku.trim() ? [{ nome: `“${buscaSku.trim()}”`, onClick: () => setBuscaSku("") }] : []),
     ];
-    const limparFiltros = () => { setPrazoFiltro([]); setRiscoFiltro(null); setSoSemEstoque(false); setSoPresa(false); setSoFlex(false); setBuscaSku(""); };
+    const limparFiltros = () => { setPrazoFiltro([]); setRiscoFiltro(null); setSoSemEstoque(false); setSoPresa(false); setSoFlex(false); setBuscaSku(""); setSelectedEnvios(null); setEmpresaFiltro(null); };
+
+    // ---------------- Mix (17/dez): despacho, cartões de coleta e coluna de filtros ----------------
+    const despachoAtual = DESPACHOS.find((d) => mesmasFaixas(d.faixas, prazoFiltro))?.id ?? null;
+    const pedFaixas = (faixas: string[]) => todosUnit
+      .filter((r) => faixas.length === 0 || faixas.includes(faixaPrazo(diasAtePrazo(prazoIso(r)))))
+      .reduce((a, r) => a + Number(r.qtd_pedidos ?? 0), 0);
+    const corteAtivo = envioUnico === "ML" && soFlex ? "ML_FLEX" : envioUnico && !soFlex ? envioUnico : null;
+    const clicarCorte = (grupo: string) => {
+      setAba("fila");
+      if (corteAtivo === grupo) { setSelectedEnvios(null); setSoFlex(false); return; }
+      setSelectedEnvios([grupo === "ML_FLEX" ? "ML" : grupo]);
+      setSoFlex(grupo === "ML_FLEX");
+    };
+    const nFiltrosColuna = (despachoAtual === "tudo" ? 0 : 1) + (envioUnico ? 1 : 0) + (empresaFiltro ? 1 : 0) + (turno !== "todos" ? 1 : 0)
+      + (riscoFiltro ? 1 : 0) + (soSemEstoque ? 1 : 0) + (soPresa ? 1 : 0) + (soFlex ? 1 : 0);
 
     // ---------------- uma linha da fila ----------------
     const linhaFila = (item: PriorizadaRow) => {
@@ -4413,6 +4449,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           </div>
         )}
 
+        <CortesDoDia cortes={cortesQ.data ?? []} ativo={aba === "fila" ? corteAtivo : null} onClick={clicarCorte} />
+
         <FaixaPedeAcao cartoes={cartoes} emDia={emDia} carregando={isLoading} />
 
         <BarraAbas
@@ -4425,21 +4463,6 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
             { id: "monitor", nome: "Monitoramento", onClick: () => void navigate({ to: "/monitoramento" }) },
             { id: "hist", nome: "Histórico", onClick: () => void navigate({ to: "/historico-separacao", search: { modo: "tag" } }) },
           ]}
-          direita={aba === "fila" ? (
-            <>
-              <span style={{ fontSize: 12, fontWeight: 600 }}>Meu turno</span>
-              <Segmento<TurnoSep>
-                altura={32}
-                valor={turno}
-                onValor={setTurno}
-                ops={[
-                  { id: "leves", nome: "Leves", sub: `até 4 kg · ${intBR(pedPorBanda(["ate_limite", "sem_peso"]))}` },
-                  { id: "pesados", nome: "Pesados", sub: `acima de 4 kg · ${intBR(pedPorBanda(["entre", "acima", "sem_peso"]))}` },
-                  { id: "todos", nome: "Todos", sub: intBR(pedFila) },
-                ]}
-              />
-            </>
-          ) : null}
         />
 
         {aba === "multi" && <MultiSkuPanel />}
@@ -4456,30 +4479,59 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
         )}
 
         {aba === "fila" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                <ChipEnvioSep nome="Todos" n={pedFila} on={!envioUnico} onClick={() => setSelectedEnvios(null)} />
-                {envios.map((e) => (
-                  <ChipEnvioSep
-                    key={e}
-                    nome={envioSep(e).curto}
-                    cor={envioSep(e).cor}
-                    n={soma(todosUnit.filter((r) => (r.tipo_envio ?? "—") === e), "qtd_pedidos")}
-                    on={envioUnico === e}
-                    onClick={() => setSelectedEnvios(envioUnico === e ? null : [e])}
-                  />
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: 14 }}>
+          {filtrosAbertos && (
+            <ColunaFiltros onRecolher={() => setFiltrosAbertos(false)} onLimpar={limparFiltros} nAtivos={nFiltrosColuna}>
+              <SecaoFiltro titulo="Despacho">
+                {DESPACHOS.map((d) => (
+                  <OpcaoFiltro key={d.id} radio nome={d.nome} sub={d.sub} n={pedFaixas(d.faixas)} on={despachoAtual === d.id} onClick={() => setPrazoFiltro([...d.faixas])} />
                 ))}
-              </div>
-              <Segmento<"todas" | "ottz" | "bumi">
-                valor={lojaSel}
-                onValor={(v) => setEmpresaFiltro(v === "todas" ? null : v)}
-                ops={[{ id: "todas", nome: "Ottz e Bumi" }, { id: "ottz", nome: "Ottz" }, { id: "bumi", nome: "Bumi" }]}
-              />
-              <span style={{ display: "flex", alignItems: "center", gap: 6, height: 34, padding: "0 10px", borderRadius: 9, background: "var(--pm-as)", color: "var(--pm-at)", fontSize: 12, fontWeight: 600 }}>
-                {turno === "pesados" ? "Peso: acima de 4 kg · meu turno" : turno === "leves" ? "Peso: até 4 kg · meu turno" : "Peso: todos"}
-              </span>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, height: 34, padding: "0 10px", borderRadius: 9, border: "1px solid var(--pm-b)", background: "var(--pm-s)", flex: "1 1 200px", maxWidth: 320 }}>
+              </SecaoFiltro>
+              <SecaoFiltro titulo="Envio · horário de coleta">
+                <OpcaoFiltro radio nome="Todos" n={pedFila} on={!envioUnico} onClick={() => { setSelectedEnvios(null); setSoFlex(false); }} />
+                {envios.map((e) => {
+                  const corte = (cortesQ.data ?? []).find((c) => c.grupo === e);
+                  return (
+                    <OpcaoFiltro
+                      key={e}
+                      radio
+                      nome={envioSep(e).curto}
+                      sub={corte ? `coleta ${corte.hora}` : undefined}
+                      cor={envioSep(e).cor}
+                      n={soma(todosUnit.filter((r) => (r.tipo_envio ?? "—") === e), "qtd_pedidos")}
+                      on={envioUnico === e}
+                      onClick={() => setSelectedEnvios(envioUnico === e ? null : [e])}
+                    />
+                  );
+                })}
+              </SecaoFiltro>
+              <SecaoFiltro titulo="Loja">
+                {([["todas", "Ottz e Bumi"], ["ottz", "Ottz"], ["bumi", "Bumi"]] as const).map(([id, nome]) => (
+                  <OpcaoFiltro key={id} radio nome={nome} on={lojaSel === id} onClick={() => setEmpresaFiltro(id === "todas" ? null : id)} />
+                ))}
+              </SecaoFiltro>
+              <SecaoFiltro titulo="Meu turno">
+                <OpcaoFiltro radio nome="Leves" sub="até 4 kg" n={pedPorBanda(["ate_limite", "sem_peso"])} on={turno === "leves"} onClick={() => setTurno("leves")} />
+                <OpcaoFiltro radio nome="Pesados" sub="acima de 4 kg" n={pedPorBanda(["entre", "acima", "sem_peso"])} on={turno === "pesados"} onClick={() => setTurno("pesados")} />
+                <OpcaoFiltro radio nome="Todos" n={pedFila} on={turno === "todos"} onClick={() => setTurno("todos")} />
+              </SecaoFiltro>
+              <SecaoFiltro titulo="Situação">
+                <OpcaoFiltro nome="Cancela hoje" on={riscoFiltro === "hoje"} onClick={() => setRiscoFiltro((v) => (v === "hoje" ? null : "hoje"))} />
+                <OpcaoFiltro nome="Cancela amanhã" on={riscoFiltro === "amanha"} onClick={() => setRiscoFiltro((v) => (v === "amanha" ? null : "amanha"))} />
+                <OpcaoFiltro nome="Sem estoque" on={soSemEstoque} onClick={() => setSoSemEstoque((v) => !v)} />
+                <OpcaoFiltro nome="Aguardando a impressora" on={soPresa} onClick={() => setSoPresa((v) => !v)} />
+                <OpcaoFiltro nome="Só ML Flex" on={soFlex} onClick={() => setSoFlex((v) => !v)} />
+              </SecaoFiltro>
+            </ColunaFiltros>
+          )}
+          <div style={{ flex: "1 1 600px", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              {!filtrosAbertos && (
+                <button type="button" onClick={() => setFiltrosAbertos(true)} style={{ height: 34, padding: "0 12px", borderRadius: 9, border: "1px solid var(--pm-a)", background: "var(--pm-as)", color: "var(--pm-at)", cursor: "pointer", fontSize: 12.5, fontWeight: 600 }}>
+                  » Mostrar filtros{nFiltrosColuna > 0 ? ` · ${nFiltrosColuna} ligado${nFiltrosColuna === 1 ? "" : "s"}` : ""}
+                </button>
+              )}
+              <div style={{ display: "flex", alignItems: "center", gap: 6, height: 34, padding: "0 10px", borderRadius: 9, border: "1px solid var(--pm-b)", background: "var(--pm-s)", flex: "1 1 200px", maxWidth: 360 }}>
                 <Search className="h-3.5 w-3.5" style={{ color: "var(--pm-t3)" }} />
                 <input
                   value={buscaSku}
@@ -4488,9 +4540,10 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
                   style={{ border: 0, outline: "none", background: "transparent", flex: 1, minWidth: 0, fontSize: 12.5, color: "var(--pm-t)" }}
                 />
               </div>
-              <BotaoFiltros grupos={grupoFiltros} nAtivos={nAtivos} nVis={filteredRows.length} onLimpar={limparFiltros} />
+              <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>{filteredRows.length} linha{filteredRows.length === 1 ? "" : "s"} · {intBR(unitarios.reduce((s2, r) => s2 + Number(r.qtd_pedidos ?? 0), 0))} pedidos</span>
+              <div style={{ flex: 1 }} />
               <BotaoPm style={{ height: 34, fontSize: 12 }} disabled={unitarios.length === 0 || gerandoPdf} onClick={() => void imprimirPickingPdfUnico()}>
-                <Printer className="h-3.5 w-3.5" /> {gerandoPdf ? "Montando…" : `Picking list (PDF) · ${intBR(unitarios.reduce((s, r) => s + Number(r.qtd_pedidos ?? 0), 0))} pedidos`}
+                <Printer className="h-3.5 w-3.5" /> {gerandoPdf ? "Montando…" : `Picking list (PDF) · ${intBR(unitarios.reduce((s2, r) => s2 + Number(r.qtd_pedidos ?? 0), 0))} pedidos`}
               </BotaoPm>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--pm-t2)", cursor: "pointer" }}>
                 <input type="checkbox" checked={pdfMontagemUnico} onChange={(e) => setPdfMontagemUnico(e.target.checked)} /> incluir montagem dos pedidos
@@ -4605,6 +4658,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
                 ]}
               />
             )}
+          </div>
           </div>
         )}
 

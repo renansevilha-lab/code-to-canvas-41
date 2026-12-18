@@ -1454,6 +1454,8 @@ destino** (regra `CAPA_DO_DESTINO` da anuncio-publicar) e **onde está anunciado
 último envio pelo app). Telas antigas de reserva (`ProtecaoPacking`). **Fase 3 pendente:** conferência do envio como painel lateral
 em seções, aba Fotos como galeria única com "Adicionar fotos" e revisão foto a foto. **Não conferido na tela** (pede login).
 
+**Mix (17/dez/2026, protótipo aprovado pelo dono, https://claude.ai/artifact/JjLUD9TUCyr1n9WLJPcvTp#play-Mix):** no visual novo, acima do "Pede ação", os cartões **"Despachar hoje, por horário de coleta"** (`CortesDoDia` em `ui/kit.tsx`, lendo `expedicao_tv().cortes`, a mesma conta do /monitor, relida a cada minuto: pedidos do dia ainda não embalados, tempo até o corte, embalados, vencidos e de amanhã em diante; clicar filtra o envio, ML Flex = ML + só Flex). Na aba Fila, os filtros saíram do popover e foram para uma **coluna ao lado** (`ColunaFiltros`/`SecaoFiltro`/`OpcaoFiltro`): Despacho (Despachar hoje = vencidos + vence hoje + sem prazo · Só vencidos · Amanhã · Depois de amanhã · Tudo, sobre o `prazoFiltro`), Envio com o horário de coleta, Loja, Meu turno (saiu da barra de abas) e Situação. A coluna recolhe ("« Recolher" / "» Mostrar filtros · N ligados", `localStorage separacao.filtrosAbertos`). O visual novo **abre em "Despachar hoje"**; os cartões do "Pede ação" continuam levando à fila com "Tudo". Imprimir/TAG/embalar não mudaram. Não conferido com login.
+
 ## 5.5.1.1 Excesso de peso: reporte na Separação e peso certo no anúncio (30/nov/2026, pedido do dono)
 
 - **Causa (107 pedidos acima do limite, 60 dias até 30/11, comparados com o peso do anúncio lido ao vivo em 30/11):** a Shopee soma o peso DECLARADO no anúncio (o da variação, quando há) e só
