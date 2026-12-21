@@ -545,7 +545,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
     const { error } = l.tipo === "tiny"
       ? await supabaseExternal.from("compras_nf_entrada").update(
         ordemId == null
-          ? { ordem_tiny_id: null, match_metodo: null, match_score: null, conciliado_por: autor, conciliado_em: agora }
+          ? { ordem_tiny_id: null, match_metodo: null, match_score: null, conciliado_por: autor ?? "app", conciliado_em: agora }
           : { ordem_tiny_id: ordemId, match_metodo: "manual", match_score: null, conciliado_por: autor, conciliado_em: agora },
       ).eq("tiny_id", l.n.tiny_id)
       : await supabaseExternal.from("nfe_recebidas").update({ ordem_tiny_id: ordemId, ligada_por: autor, ligada_em: agora }).eq("chave", l.rec.chave);

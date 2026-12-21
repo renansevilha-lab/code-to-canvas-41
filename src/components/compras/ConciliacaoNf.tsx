@@ -151,7 +151,7 @@ export function ConciliacaoNf({ ordemTinyId, onAplicar }: { ordemTinyId: number;
         ordem_tiny_id: desvincular ? null : ordemTinyId,
         match_metodo: desvincular ? null : "manual",
         match_score: null,
-        conciliado_por: perfil?.nome ?? null,
+        conciliado_por: perfil?.nome ?? "app",
         conciliado_em: new Date().toISOString(),
       }).eq("tiny_id", nfTinyId);
       if (error) throw error;

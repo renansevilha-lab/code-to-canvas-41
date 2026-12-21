@@ -1,8 +1,20 @@
 // ============================================================================
-// Edge Function: compras-sync v3.4
+// Edge Function: compras-sync v3.5
 // Espelha as ORDENS DE COMPRA do Tiny (GET /ordem-compra) para o modulo de
 // Compras/Recebimento (kanban + conferencia fisica).
 //
+// v3.5 (21/dez/2026, pedido do dono): conciliacao automatica da NF com a compra.
+//   Caso NF 11145 da Pet Factory: caiu sozinha na ordem 746, de outubro, ja
+//   recebida com a NF 10821, e a compra de verdade (rascunho SUG-7) ficou sem
+//   nota. Agora: (1) NAO e candidata a ordem excluida, arquivada, que ja tem
+//   OUTRA nota (nf_numero) ou que foi recebida / teve estoque lancado antes da
+//   emissao da nota; (2) rascunho de sugestao do app (orcamento com tiny_id
+//   negativo) E candidato, mas so casa por SKU; casar so pelo fornecedor (uma
+//   candidata, sem SKU em comum) vale apenas para ordem em aberto;
+//   orcamento do Tiny segue de fora; (3) nota que alguem DESLIGOU a mao
+//   (conciliado_por de gente, sem ordem) nao e casada de novo; (4) a gravacao
+//   so vale se a nota continua sem ordem (nao passa por cima de quem ligou a
+//   mao no meio da rodada); notas mais novas primeiro.
 // v3.4 (25/set/2026): (1) a OC e RE-DETALHADA tambem quando o total muda no
 //   Tiny. Antes so re-detalhava quando a situacao mudava, entao uma OC editada
 //   em aberto (itens/quantidades alterados) ficava com itens velhos no
@@ -186,13 +198,17 @@ async function syncNf(sb: ReturnType<typeof createClient>, tk: string, dias: num
     await sleep(200);
   }
 
-  // 4) conciliacao automatica (so NF sem OC, nao ignorada, com itens)
+  // 4) conciliacao automatica (so NF sem OC, nao ignorada, com itens, que ninguem desligou a mao)
   let pendQ = sb.from("compras_nf_entrada")
-    .select("tiny_id, fornecedor_id, data_emissao, valor")
+    .select("tiny_id, numero, fornecedor_id, data_emissao, valor")
     .is("ordem_tiny_id", null).eq("ignorar", false).not("itens_qtd", "is", null).gt("itens_qtd", 0)
+    .or("conciliado_por.is.null,conciliado_por.eq.sistema")
     .gte("data_emissao", d0);
   if (ate) pendQ = pendQ.lte("data_emissao", ate);
-  const { data: pend } = await pendQ.limit(60);
+  const { data: pend } = await pendQ.order("data_emissao", { ascending: false }).limit(60);
+  // numeros de nota citados em compras_ordens.nf_numero ("17238", "008579, <chave de 44 digitos>"), sem zeros a esquerda
+  const numerosDaOrdem = (nf: unknown): string[] => String(nf ?? "").split(/[,;\s]+/).map((s) => s.replace(/\D/g, "")).filter(Boolean)
+    .map((d) => (d.length === 44 ? d.slice(25, 34) : d).replace(/^0+/, "")).filter(Boolean);
   let conciliadas = 0, semCandidata = 0;
   const detalhesMatch: any[] = [];
   for (const nf of (pend || []) as any[]) {
@@ -204,10 +220,22 @@ async function syncNf(sb: ReturnType<typeof createClient>, tk: string, dias: num
     const dMin = new Date(new Date(dEm).getTime() - 90 * 86400000).toISOString().split("T")[0];
     const dMax = new Date(new Date(dEm).getTime() + 7 * 86400000).toISOString().split("T")[0];
     const { data: ocs } = await sb.from("compras_ordens")
-      .select("tiny_id, numero, kanban_status, total_pedido, data_pedido")
-      .eq("fornecedor_id", nf.fornecedor_id).gte("data_pedido", dMin).lte("data_pedido", dMax)
-      .neq("kanban_status", "orcamento");
-    const cands = (ocs || []) as any[];
+      .select("tiny_id, numero, kanban_status, total_pedido, data_pedido, nf_numero, arquivada_em, recebido_em, estoque_lancado_em")
+      .eq("fornecedor_id", nf.fornecedor_id).gte("data_pedido", dMin).lte("data_pedido", dMax);
+    const numNf = String(nf.numero ?? "").replace(/\D/g, "").replace(/^0+/, "");
+    const diaNf = String(dEm).slice(0, 10);
+    const cands = ((ocs || []) as any[]).filter((oc) => {
+      if (oc.kanban_status === "excluida" || oc.arquivada_em) return false;
+      // orcamento do Tiny segue de fora; rascunho de sugestao do app (id negativo) e a compra esperando a nota
+      if (oc.kanban_status === "orcamento" && Number(oc.tiny_id) > 0) return false;
+      // ordem que ja tem nota so serve se a nota for esta mesma
+      const nums = numerosDaOrdem(oc.nf_numero);
+      if (nums.length > 0) return nums.includes(numNf);
+      // recebida ou com estoque lancado ANTES da emissao desta nota: a nota e de outra compra
+      const fechou = [oc.recebido_em, oc.estoque_lancado_em].filter(Boolean).map((d: unknown) => String(d).slice(0, 10)).sort()[0];
+      if (fechou && fechou < diaNf) return false;
+      return true;
+    });
     if (cands.length === 0) { semCandidata++; continue; }
     let melhor: any = null;
     for (const oc of cands) {
@@ -222,12 +250,14 @@ async function syncNf(sb: ReturnType<typeof createClient>, tk: string, dias: num
     }
     let metodo: string | null = null;
     if (melhor && melhor.score >= 0.5) metodo = "auto_sku";
-    else if (cands.length === 1) { metodo = "auto_fornecedor"; melhor = melhor || { oc: cands[0], score: 0, total: 0 }; }
+    // so pelo fornecedor (sem SKU em comum): apenas ordem em aberto, nunca rascunho de sugestao nem ordem ja concluida
+    else if (cands.length === 1 && !["orcamento", "concluida"].includes(cands[0].kanban_status)) { metodo = "auto_fornecedor"; melhor = melhor || { oc: cands[0], score: 0, total: 0 }; }
     if (!metodo) { semCandidata++; continue; }
-    await sb.from("compras_nf_entrada").update({
+    const { data: gravou } = await sb.from("compras_nf_entrada").update({
       ordem_tiny_id: melhor.oc.tiny_id, match_metodo: metodo, match_score: Math.round(melhor.score * 100) / 100,
       conciliado_por: "sistema", conciliado_em: new Date().toISOString(),
-    }).eq("tiny_id", nf.tiny_id);
+    }).eq("tiny_id", nf.tiny_id).is("ordem_tiny_id", null).select("tiny_id");
+    if (!gravou || gravou.length === 0) continue; // alguem ligou a nota a mao no meio da rodada
     const { data: ocRow } = await sb.from("compras_ordens").select("nf_numero").eq("tiny_id", melhor.oc.tiny_id).maybeSingle();
     if (ocRow && !ocRow.nf_numero) {
       const { data: nfRow } = await sb.from("compras_nf_entrada").select("numero").eq("tiny_id", nf.tiny_id).maybeSingle();
