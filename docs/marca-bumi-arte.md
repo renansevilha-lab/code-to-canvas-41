@@ -19,3 +19,15 @@ marca Bumi (`ia_produto.marca` com "bumi"), a IA de imagem faz SÓ a fotografia 
 - **Fotos reais do conteúdo:** são as fotos extras do produto (`ia_produto_extra.fotos_ref`, "+ Fotos" no topo do
   anúncio). Vão como referência para a IA e entram na arte (círculo do CTA, quadro 2 do passo a passo).
 - Refazer a foto apaga a arte, a cena e o JSON anteriores.
+
+## Peças da marca: posts de Instagram e banners do site (21/dez/2026)
+
+Tela **IA · Anúncios › Peças da marca** (`/ia/pecas`, módulo `ia`): produto Bumi + formatos + tema (produto em destaque,
+em uso, momento em casa, promoção, lançamento) + mensagem opcional (preço/desconto/prazo só entram se estiverem nela).
+Edge fn **`marca-pecas`** (sessão com módulo `ia`): gera a cena sem texto no tamanho do formato (vertical 1024×1536 ou
+horizontal 1536×1024) com a embalagem e as fotos reais do conteúdo, e os textos da arte (título, frase de apoio,
+pílulas, botão, frase solta). Cena em `ia-anuncios/pecas/<sku>/<ts>-<formato>-<tema>.png`, textos em
+`ia-contexto/marca/bumi/camadas/pecas/…json`, arte final `…-marca-<versão>.png` montada pelo app. Formatos: post 4:5
+(1080×1350), story 9:16 (1080×1920), banner do computador (1920×640: painel da marca à esquerda, cena inteira à
+direita) e banner do celular (1080×1350). Cada peça: baixar o PNG, corrigir os textos e montar de novo sem gastar IA.
+Sem tabela nova: a lista vem do próprio armazenamento. Nada é publicado no Instagram nem no site pelo sistema.

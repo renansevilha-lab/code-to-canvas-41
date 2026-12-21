@@ -32,6 +32,7 @@ import {
   ChevronDown,
   Sparkles,
   Wand2,
+  ImageIcon,
   Star,
   Search,
   Menu as MenuIcon,
@@ -165,6 +166,7 @@ export const NAV_GROUPS: NavGroup[] = [
     cor: "oklch(0.8 0.12 300)",
     items: [
       { title: "Anúncios", url: "/ia/anuncios", icon: Wand2, modulo: "ia" },
+      { title: "Peças da marca", url: "/ia/pecas", icon: ImageIcon, modulo: "ia" },
       {
         title: "Configuração da IA", url: "/ia/prompts", icon: Sparkles, modulo: "ia",
         abas: [

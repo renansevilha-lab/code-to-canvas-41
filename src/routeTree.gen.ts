@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AEnviarRouteImport } from './routes/a-enviar'
+import { Route as AbastecimentoRouteImport } from './routes/abastecimento'
 import { Route as AdsRouteImport } from './routes/ads'
 import { Route as AdsAmazonRouteImport } from './routes/ads-amazon'
 import { Route as AdsMlRouteImport } from './routes/ads-ml'
@@ -45,7 +46,6 @@ import { Route as MonitoramentoRouteImport } from './routes/monitoramento'
 import { Route as NotasFiscaisRouteImport } from './routes/notas-fiscais'
 import { Route as PedidosRouteImport } from './routes/pedidos'
 import { Route as PedidosB2bRouteImport } from './routes/pedidos-b2b'
-import { Route as AbastecimentoRouteImport } from './routes/abastecimento'
 import { Route as PedidosIntegradosRouteImport } from './routes/pedidos-integrados'
 import { Route as PesquisaProdutosRouteImport } from './routes/pesquisa-produtos'
 import { Route as ProcessosRouteImport } from './routes/processos'
@@ -71,6 +71,7 @@ import { Route as VendasRouteImport } from './routes/vendas'
 import { Route as IaAnunciosRouteImport } from './routes/ia.anuncios'
 import { Route as IaContextosRouteImport } from './routes/ia.contextos'
 import { Route as IaGerarRouteImport } from './routes/ia.gerar'
+import { Route as IaPecasRouteImport } from './routes/ia.pecas'
 import { Route as IaPromptsRouteImport } from './routes/ia.prompts'
 
 const IndexRoute = IndexRouteImport.update({
@@ -81,6 +82,11 @@ const IndexRoute = IndexRouteImport.update({
 const AEnviarRoute = AEnviarRouteImport.update({
   id: '/a-enviar',
   path: '/a-enviar',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AbastecimentoRoute = AbastecimentoRouteImport.update({
+  id: '/abastecimento',
+  path: '/abastecimento',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdsRoute = AdsRouteImport.update({
@@ -253,11 +259,6 @@ const PedidosB2bRoute = PedidosB2bRouteImport.update({
   path: '/pedidos-b2b',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AbastecimentoRoute = AbastecimentoRouteImport.update({
-  id: '/abastecimento',
-  path: '/abastecimento',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const PedidosIntegradosRoute = PedidosIntegradosRouteImport.update({
   id: '/pedidos-integrados',
   path: '/pedidos-integrados',
@@ -383,6 +384,11 @@ const IaGerarRoute = IaGerarRouteImport.update({
   path: '/ia/gerar',
   getParentRoute: () => rootRouteImport,
 } as any)
+const IaPecasRoute = IaPecasRouteImport.update({
+  id: '/ia/pecas',
+  path: '/ia/pecas',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const IaPromptsRoute = IaPromptsRouteImport.update({
   id: '/ia/prompts',
   path: '/ia/prompts',
@@ -392,6 +398,7 @@ const IaPromptsRoute = IaPromptsRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/a-enviar': typeof AEnviarRoute
+  '/abastecimento': typeof AbastecimentoRoute
   '/ads': typeof AdsRoute
   '/ads-amazon': typeof AdsAmazonRoute
   '/ads-ml': typeof AdsMlRoute
@@ -426,7 +433,6 @@ export interface FileRoutesByFullPath {
   '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
   '/pedidos-b2b': typeof PedidosB2bRoute
-  '/abastecimento': typeof AbastecimentoRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
   '/processos': typeof ProcessosRoute
@@ -452,11 +458,13 @@ export interface FileRoutesByFullPath {
   '/ia/anuncios': typeof IaAnunciosRoute
   '/ia/contextos': typeof IaContextosRoute
   '/ia/gerar': typeof IaGerarRoute
+  '/ia/pecas': typeof IaPecasRoute
   '/ia/prompts': typeof IaPromptsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/a-enviar': typeof AEnviarRoute
+  '/abastecimento': typeof AbastecimentoRoute
   '/ads': typeof AdsRoute
   '/ads-amazon': typeof AdsAmazonRoute
   '/ads-ml': typeof AdsMlRoute
@@ -491,7 +499,6 @@ export interface FileRoutesByTo {
   '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
   '/pedidos-b2b': typeof PedidosB2bRoute
-  '/abastecimento': typeof AbastecimentoRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
   '/processos': typeof ProcessosRoute
@@ -517,12 +524,14 @@ export interface FileRoutesByTo {
   '/ia/anuncios': typeof IaAnunciosRoute
   '/ia/contextos': typeof IaContextosRoute
   '/ia/gerar': typeof IaGerarRoute
+  '/ia/pecas': typeof IaPecasRoute
   '/ia/prompts': typeof IaPromptsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/a-enviar': typeof AEnviarRoute
+  '/abastecimento': typeof AbastecimentoRoute
   '/ads': typeof AdsRoute
   '/ads-amazon': typeof AdsAmazonRoute
   '/ads-ml': typeof AdsMlRoute
@@ -557,7 +566,6 @@ export interface FileRoutesById {
   '/notas-fiscais': typeof NotasFiscaisRoute
   '/pedidos': typeof PedidosRoute
   '/pedidos-b2b': typeof PedidosB2bRoute
-  '/abastecimento': typeof AbastecimentoRoute
   '/pedidos-integrados': typeof PedidosIntegradosRoute
   '/pesquisa-produtos': typeof PesquisaProdutosRoute
   '/processos': typeof ProcessosRoute
@@ -583,6 +591,7 @@ export interface FileRoutesById {
   '/ia/anuncios': typeof IaAnunciosRoute
   '/ia/contextos': typeof IaContextosRoute
   '/ia/gerar': typeof IaGerarRoute
+  '/ia/pecas': typeof IaPecasRoute
   '/ia/prompts': typeof IaPromptsRoute
 }
 export interface FileRouteTypes {
@@ -590,6 +599,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/a-enviar'
+    | '/abastecimento'
     | '/ads'
     | '/ads-amazon'
     | '/ads-ml'
@@ -624,7 +634,6 @@ export interface FileRouteTypes {
     | '/notas-fiscais'
     | '/pedidos'
     | '/pedidos-b2b'
-    | '/abastecimento'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
     | '/processos'
@@ -650,11 +659,13 @@ export interface FileRouteTypes {
     | '/ia/anuncios'
     | '/ia/contextos'
     | '/ia/gerar'
+    | '/ia/pecas'
     | '/ia/prompts'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/a-enviar'
+    | '/abastecimento'
     | '/ads'
     | '/ads-amazon'
     | '/ads-ml'
@@ -689,7 +700,6 @@ export interface FileRouteTypes {
     | '/notas-fiscais'
     | '/pedidos'
     | '/pedidos-b2b'
-    | '/abastecimento'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
     | '/processos'
@@ -715,11 +725,13 @@ export interface FileRouteTypes {
     | '/ia/anuncios'
     | '/ia/contextos'
     | '/ia/gerar'
+    | '/ia/pecas'
     | '/ia/prompts'
   id:
     | '__root__'
     | '/'
     | '/a-enviar'
+    | '/abastecimento'
     | '/ads'
     | '/ads-amazon'
     | '/ads-ml'
@@ -754,7 +766,6 @@ export interface FileRouteTypes {
     | '/notas-fiscais'
     | '/pedidos'
     | '/pedidos-b2b'
-    | '/abastecimento'
     | '/pedidos-integrados'
     | '/pesquisa-produtos'
     | '/processos'
@@ -780,12 +791,14 @@ export interface FileRouteTypes {
     | '/ia/anuncios'
     | '/ia/contextos'
     | '/ia/gerar'
+    | '/ia/pecas'
     | '/ia/prompts'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AEnviarRoute: typeof AEnviarRoute
+  AbastecimentoRoute: typeof AbastecimentoRoute
   AdsRoute: typeof AdsRoute
   AdsAmazonRoute: typeof AdsAmazonRoute
   AdsMlRoute: typeof AdsMlRoute
@@ -820,7 +833,6 @@ export interface RootRouteChildren {
   NotasFiscaisRoute: typeof NotasFiscaisRoute
   PedidosRoute: typeof PedidosRoute
   PedidosB2bRoute: typeof PedidosB2bRoute
-  AbastecimentoRoute: typeof AbastecimentoRoute
   PedidosIntegradosRoute: typeof PedidosIntegradosRoute
   PesquisaProdutosRoute: typeof PesquisaProdutosRoute
   ProcessosRoute: typeof ProcessosRoute
@@ -846,6 +858,7 @@ export interface RootRouteChildren {
   IaAnunciosRoute: typeof IaAnunciosRoute
   IaContextosRoute: typeof IaContextosRoute
   IaGerarRoute: typeof IaGerarRoute
+  IaPecasRoute: typeof IaPecasRoute
   IaPromptsRoute: typeof IaPromptsRoute
 }
 
@@ -863,6 +876,13 @@ declare module '@tanstack/react-router' {
       path: '/a-enviar'
       fullPath: '/a-enviar'
       preLoaderRoute: typeof AEnviarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/abastecimento': {
+      id: '/abastecimento'
+      path: '/abastecimento'
+      fullPath: '/abastecimento'
+      preLoaderRoute: typeof AbastecimentoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ads': {
@@ -1103,13 +1123,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PedidosB2bRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/abastecimento': {
-      id: '/abastecimento'
-      path: '/abastecimento'
-      fullPath: '/abastecimento'
-      preLoaderRoute: typeof AbastecimentoRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/pedidos-integrados': {
       id: '/pedidos-integrados'
       path: '/pedidos-integrados'
@@ -1285,6 +1298,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IaGerarRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/ia/pecas': {
+      id: '/ia/pecas'
+      path: '/ia/pecas'
+      fullPath: '/ia/pecas'
+      preLoaderRoute: typeof IaPecasRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/ia/prompts': {
       id: '/ia/prompts'
       path: '/ia/prompts'
@@ -1298,6 +1318,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AEnviarRoute: AEnviarRoute,
+  AbastecimentoRoute: AbastecimentoRoute,
   AdsRoute: AdsRoute,
   AdsAmazonRoute: AdsAmazonRoute,
   AdsMlRoute: AdsMlRoute,
@@ -1332,7 +1353,6 @@ const rootRouteChildren: RootRouteChildren = {
   NotasFiscaisRoute: NotasFiscaisRoute,
   PedidosRoute: PedidosRoute,
   PedidosB2bRoute: PedidosB2bRoute,
-  AbastecimentoRoute: AbastecimentoRoute,
   PedidosIntegradosRoute: PedidosIntegradosRoute,
   PesquisaProdutosRoute: PesquisaProdutosRoute,
   ProcessosRoute: ProcessosRoute,
@@ -1358,6 +1378,7 @@ const rootRouteChildren: RootRouteChildren = {
   IaAnunciosRoute: IaAnunciosRoute,
   IaContextosRoute: IaContextosRoute,
   IaGerarRoute: IaGerarRoute,
+  IaPecasRoute: IaPecasRoute,
   IaPromptsRoute: IaPromptsRoute,
 }
 export const routeTree = rootRouteImport

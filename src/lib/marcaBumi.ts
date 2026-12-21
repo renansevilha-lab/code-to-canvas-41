@@ -14,13 +14,22 @@ const KIT = "marca/bumi/kit/";
 const LAV = "#B875E3", CREAM = "#F1E5CA";
 
 export type Camada = {
-  versao: 1; layout: "atacado" | "titulo" | "beneficios" | "cta" | "passos" | "manchete" | "nenhuma"; tipo: string; cena: string;
+  versao: 1; layout: "atacado" | "titulo" | "beneficios" | "cta" | "passos" | "manchete" | "nenhuma" | FormatoPeca; tipo: string; cena: string;
+  subtitulo?: string; botao?: string;
   titulo?: string[]; itens?: { icone: string; titulo: string; sub: string }[];
   pilulas?: string[]; rodape?: string; passos?: string[]; nota?: string;
 };
 
 /** Textos da arte (o bucket das fotos só aceita imagem). */
 export const caminhoCamada = (cena: string) => `marca/bumi/camadas/${cena}.json`;
+/** Peças da marca (posts e banners): tamanho final de cada formato. */
+export type FormatoPeca = "post" | "story" | "banner" | "banner_mobile";
+export const FORMATOS_PECA: Record<FormatoPeca, { nome: string; w: number; h: number }> = {
+  post: { nome: "Post do feed (4:5)", w: 1080, h: 1350 },
+  story: { nome: "Story (9:16)", w: 1080, h: 1920 },
+  banner: { nome: "Banner do site (computador)", w: 1920, h: 640 },
+  banner_mobile: { nome: "Banner do site (celular)", w: 1080, h: 1350 },
+};
 export const ehBumi = (marca: string | null | undefined) => /bumi/i.test(marca ?? "");
 export const ehArteMarca = (path: string | null | undefined) => !!path && /-marca(-[0-9a-z]+)?\.png$/.test(path);
 /** Nome da arte com a "versão" dos textos: refazer a arte gera arquivo novo (a tela guarda o link pelo caminho). */
@@ -124,10 +133,39 @@ function camadaHtml(c: Camada, real: string | null): string {
     }
     case "manchete":
       return manchete(t, tamanho(t, 88, 700)) + barra(c.pilulas ?? [], false);
+    case "post":
+      return manchete(t, tamanho(t, 104, 900), "left:48px;top:44px") +
+        (c.subtitulo ? sub(c.subtitulo, "left:52px;top:330px;max-width:640px") : "") +
+        (c.nota ? tag(c.nota, "right:48px;top:420px") : "") +
+        (c.pilulas?.length ? `<div style="position:absolute;left:48px;right:48px;bottom:150px;display:flex;gap:12px;flex-wrap:wrap">${c.pilulas.map((p) => pill(p)).join("")}</div>` : "") +
+        rodapeLogo(56);
+    case "story":
+      return logoImg("left:60px;top:70px", 220) + manchete(t, tamanho(t, 110, 940), "left:60px;top:200px") +
+        (c.subtitulo ? sub(c.subtitulo, "left:64px;top:500px;max-width:860px") : "") +
+        (c.pilulas?.length ? `<div style="position:absolute;left:60px;right:60px;bottom:330px;display:flex;gap:12px;flex-wrap:wrap;justify-content:center">${c.pilulas.map((p) => pill(p)).join("")}</div>` : "") +
+        (c.botao ? botao(c.botao, "left:0;right:0;bottom:190px", true) : "");
+    case "banner":
+      // painel da marca à esquerda; a cena (3:2) fica inteira à direita, sem corte
+      return `<div style="position:absolute;left:0;top:0;bottom:0;width:980px;background:${CREAM}"></div>` +
+        (kitAtual["adesivo-8.png"] ? `<img src="${kitAtual["adesivo-8.png"]}" style="position:absolute;left:870px;bottom:28px;width:170px;transform:rotate(8deg)"/>` : "") +
+        logoImg("left:80px;top:56px", 210) + manchete(t, tamanho(t, 104, 900), "left:80px;top:170px") +
+        (c.subtitulo ? sub(c.subtitulo, "left:84px;top:440px;max-width:760px") : "") +
+        (c.botao ? botao(c.botao, "left:84px;top:520px") : "");
+    case "banner_mobile":
+      return logoImg("left:48px;top:44px", 200) + manchete(t, tamanho(t, 100, 900), "left:48px;top:150px") +
+        (c.subtitulo ? sub(c.subtitulo, "left:52px;top:420px;max-width:700px") : "") +
+        (c.botao ? botao(c.botao, "left:0;right:0;bottom:60px", true) : "");
     default:
       return "";
   }
 }
+
+let kitAtual: Record<string, string> = {};
+const logoImg = (pos: string, w: number) => kitAtual["logotipo-4.1.svg"] ? `<img src="${kitAtual["logotipo-4.1.svg"]}" style="position:absolute;${pos};width:${w}px"/>` : "";
+const sub = (t: string, pos: string) => `<div style="position:absolute;${pos};font-family:'Racleys';font-weight:700;font-size:34px;line-height:1.2;background:${CREAM};border:3px solid #000;border-radius:18px;padding:12px 20px">${esc(t)}</div>`;
+const botao = (t: string, pos: string, centro = false) => `<div style="position:absolute;${pos};display:flex;${centro ? "justify-content:center" : ""}"><div style="background:#000;color:${CREAM};border-radius:999px;padding:20px 48px;font-family:'Toony Magic';font-size:44px;line-height:1;box-shadow:6px 6px 0 ${LAV}">${esc(t)}</div></div>`;
+const rodapeLogo = (b: number) => logoImg(`left:48px;bottom:${b}px`, 210) +
+  `<div style="position:absolute;right:48px;bottom:${b + 20}px;font-family:'Toony Magic';font-size:32px;background:${CREAM};border:3px solid #000;border-radius:999px;padding:8px 18px">@bumi_pet</div>`;
 
 function fontes(kit: Record<string, string>): string {
   const f = (familia: string, arq: string, peso = 400) => kit[arq] ? `@font-face{font-family:'${familia}';src:url(${kit[arq]}) format('opentype');font-weight:${peso}}` : "";
@@ -138,19 +176,23 @@ function fontes(kit: Record<string, string>): string {
 /** Monta a arte (1080×1080) e devolve o PNG. `real` = foto real do conteúdo (data URL), quando o produto tem. */
 export async function montarArte(cena: Blob, c: Camada, real: string | null, kitPronto?: Record<string, string>): Promise<Blob> {
   const kit = kitPronto ?? await carregarKit();
+  kitAtual = kit;
+  const { w: W, h: H } = (FORMATOS_PECA as Record<string, { w: number; h: number }>)[c.layout] ?? { w: 1080, h: 1080 };
   const fundo = await paraDataUrl(cena);
-  const corpo = `<div xmlns="http://www.w3.org/1999/xhtml" style="width:1080px;height:1080px;position:relative;overflow:hidden;font-family:'Racleys';color:#000">
+  const corpo = `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${W}px;height:${H}px;position:relative;overflow:hidden;font-family:'Racleys';color:#000">
     <style>${fontes(kit)}</style>
-    <img src="${fundo}" style="position:absolute;left:0;top:0;width:1080px;height:1080px"/>${camadaHtml(c, real)}</div>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080"><foreignObject width="1080" height="1080">${corpo}</foreignObject></svg>`;
+    ${c.layout === "banner"
+      ? `<img src="${fundo}" style="position:absolute;left:${W - 960}px;top:0;width:960px;height:${H}px;object-fit:cover"/>`
+      : `<img src="${fundo}" style="position:absolute;left:0;top:0;width:${W}px;height:${H}px;object-fit:cover"/>`}${camadaHtml(c, real)}</div>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><foreignObject width="${W}" height="${H}">${corpo}</foreignObject></svg>`;
   const img = new Image();
   img.decoding = "sync";
   await new Promise<void>((ok, erro) => { img.onload = () => ok(); img.onerror = () => erro(new Error("o navegador não montou a arte")); img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); });
   // o navegador às vezes pinta antes de as fontes do SVG carregarem: uma espera curta evita texto na fonte padrão
   await new Promise((ok) => setTimeout(ok, 250));
   const cv = document.createElement("canvas");
-  cv.width = 1080; cv.height = 1080;
-  cv.getContext("2d")!.drawImage(img, 0, 0, 1080, 1080);
+  cv.width = W; cv.height = H;
+  cv.getContext("2d")!.drawImage(img, 0, 0, W, H);
   return await new Promise<Blob>((ok, erro) => cv.toBlob((b) => (b ? ok(b) : erro(new Error("falha ao gerar o PNG"))), "image/png"));
 }
 
@@ -189,4 +231,36 @@ export async function salvarCamada(cena: string, c: Camada) {
   const up = await supabaseExternal.storage.from("ia-contexto").upload(caminhoCamada(cena),
     new Blob([JSON.stringify(c)], { type: "application/json" }), { contentType: "application/json", upsert: true });
   if (up.error) throw up.error;
+}
+
+// ---------------------------------------------------------------- peças da marca (posts e banners)
+export type Peca = { cena: string; arte: string | null; formato: FormatoPeca; tema: string; criada: string };
+
+/** Peças de um produto: cenas em ia-anuncios/pecas/<sku>/ e as artes montadas ao lado. */
+export async function listarPecas(sku: string): Promise<Peca[]> {
+  const { data, error } = await supabaseExternal.storage.from(BUCKET).list(`pecas/${sku}`, { limit: 200, sortBy: { column: "name", order: "desc" } });
+  if (error) throw error;
+  const nomes = (data ?? []).map((o) => o.name);
+  const artes = nomes.filter((n) => ehArteMarca(n));
+  return nomes.filter((n) => !ehArteMarca(n) && n.endsWith(".png")).map((n) => {
+    const [ts, formato, ...tema] = n.replace(/\.png$/, "").split("-");
+    const base = n.replace(/\.png$/, "");
+    const arte = artes.filter((a) => a.startsWith(base + "-marca")).sort().pop() ?? null;
+    return { cena: `pecas/${sku}/${n}`, arte: arte ? `pecas/${sku}/${arte}` : null, formato: formato as FormatoPeca,
+      tema: tema.join("-"), criada: new Date(Number(ts)).toISOString() };
+  });
+}
+
+/** Monta (ou remonta com textos novos) a arte de uma peça e devolve o caminho do PNG. */
+export async function montarPeca(p: Peca, sku: string, camada?: Camada | null): Promise<string> {
+  const c = camada ?? await lerCamada(p.cena);
+  if (!c) throw new Error("textos da peça não encontrados");
+  const blob = await baixar(BUCKET, p.cena);
+  if (!blob) throw new Error("cena não encontrada");
+  const png = await montarArte(blob, c, await fotoRealExtra(sku));
+  const destino = caminhoArte(p.cena, c);
+  const up = await supabaseExternal.storage.from(BUCKET).upload(destino, png, { contentType: "image/png", upsert: true });
+  if (up.error) throw up.error;
+  if (p.arte && p.arte !== destino) await supabaseExternal.storage.from(BUCKET).remove([p.arte]).catch(() => null);
+  return destino;
 }
