@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, FileUp, Loader2, Receipt } from "lucide-react";
 import { toast } from "sonner";
@@ -15,7 +15,8 @@ import {
   supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY,
 } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
-import { parseNfe } from "@/lib/nfe";
+import { type NfXml, parseNfe } from "@/lib/nfe";
+import { chamarEmissor } from "@/lib/fiscal";
 
 // ============================================================================
 // Contas a pagar da NF do fornecedor (01/out/2026): os boletos já vêm na nota —
@@ -30,9 +31,13 @@ import { parseNfe } from "@/lib/nfe";
 interface Parcela { numero: string; vencimento: string; valor: number; incluir: boolean; existe: boolean }
 interface Fonte {
   numero: string; emissao: string | null; valor: number; fornecedor: string; cnpj: string | null;
-  contatoId: number | null; origem: "tiny" | "xml";
+  contatoId: number | null; origem: "tiny" | "xml" | "sistema";
+  /** a nota não trouxe parcelas: a linha única foi montada com o valor da nota */
+  semParcelas?: boolean;
 }
-interface NfLinkada { tiny_id: number; numero: string | null; data_emissao: string | null; valor: number | null; fornecedor_nome: string | null; fornecedor_cnpj: string | null }
+/** Nota desta compra cujo XML completo o sistema já tem (lida da Receita). */
+interface NotaSistema { numero: string; chave: string; valor: number; dia: string | null; fornecedor: string | null }
+interface NfLinkada { tiny_id: number; numero: string | null; data_emissao: string | null; valor: number | null; fornecedor_nome: string | null; fornecedor_cnpj: string | null; chave_acesso?: string | null }
 
 const semZeros = (s: string | null | undefined) => String(s ?? "").trim().replace(/^0+/, "") || String(s ?? "").trim();
 const dig = (s: string | null | undefined) => String(s ?? "").replace(/\D/g, "");
@@ -65,14 +70,78 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
     enabled: aberto,
     queryFn: async (): Promise<NfLinkada[]> => {
       const { data, error } = await supabaseExternal.from("compras_nf_entrada")
-        .select("tiny_id, numero, data_emissao, valor, fornecedor_nome, fornecedor_cnpj")
+        .select("tiny_id, numero, data_emissao, valor, fornecedor_nome, fornecedor_cnpj, chave_acesso")
         .eq("ordem_tiny_id", ordemTinyId).order("data_emissao", { ascending: false });
       if (error) throw error;
       return (data ?? []) as NfLinkada[];
     },
   });
 
+  // Notas desta compra que o SISTEMA já tem com o XML completo (lidas da Receita): as parcelas saem daqui, sem o Tiny.
+  const notasSisQ = useQuery({
+    queryKey: ["compras", "notas-sistema-da-oc", ordemTinyId, (nfsQ.data ?? []).map((n) => n.tiny_id).join(",")],
+    enabled: aberto && !nfsQ.isLoading,
+    queryFn: async (): Promise<NotaSistema[]> => {
+      type R = { chave: string; valor: number | null; dh_emi: string | null; emit_nome: string | null; completo: boolean | null };
+      const cols = "chave, valor, dh_emi, emit_nome, completo";
+      const out = new Map<string, NotaSistema>();
+      const por = (r: R) => {
+        if (!r.completo) return;
+        out.set(r.chave, { numero: String(Number(r.chave.slice(25, 34))), chave: r.chave, valor: Number(r.valor ?? 0), dia: r.dh_emi ? r.dh_emi.slice(0, 10) : null, fornecedor: r.emit_nome });
+      };
+      const a = await supabaseExternal.from("nfe_recebidas" as never).select(cols).eq("ordem_tiny_id", ordemTinyId);
+      for (const r of ((a.error ? [] : a.data ?? []) as unknown as R[])) por(r);
+      const chaves = (nfsQ.data ?? []).map((n) => n.chave_acesso).filter(Boolean) as string[];
+      if (chaves.length) {
+        const b = await supabaseExternal.from("nfe_recebidas" as never).select(cols).in("chave", chaves);
+        for (const r of ((b.error ? [] : b.data ?? []) as unknown as R[])) por(r);
+      }
+      return [...out.values()];
+    },
+  });
+
   function limpar() { setFonte(null); setParcelas([]); setContatos([]); setBuscaContato(""); }
+
+  // Parcelas a partir do XML de uma nota (arquivo enviado ou XML que o sistema já guardou).
+  async function carregarNota(nf: NfXml, origem: "xml" | "sistema") {
+    const f: Fonte = {
+      numero: nf.numero, emissao: nf.emissao, valor: nf.valor, fornecedor: nf.razaoSocial, cnpj: nf.cnpj,
+      contatoId: fornecedorId, origem,
+    };
+    let ps = (nf.duplicatas ?? []).filter((d) => d.vencimento).map((d) => ({ numero: d.numero, vencimento: d.vencimento as string, valor: d.valor }));
+    if (ps.length === 0) {
+      // nota sem duplicatas (à vista ou combinado fora da nota): uma parcela com o valor da nota, para ajustar
+      f.semParcelas = true;
+      ps = [{ numero: "1", vencimento: nf.emissao ?? new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }), valor: nf.valor }];
+    }
+    setFonte(f);
+    setParcelas(await marcarExistentes(f, ps));
+  }
+
+  async function usarNotaSistema(n: NotaSistema) {
+    setCarregando(true);
+    try {
+      const r = await chamarEmissor({ modulo: "arquivo", tipo: "xml", chave: n.chave });
+      if (!r) return;
+      if (!r.ok) throw new Error(`erro ${r.status} ao ler o XML guardado`);
+      await carregarNota(parseNfe(await r.text()), "sistema");
+    } catch (e) {
+      toast.error(`Não consegui ler a nota ${n.numero}`, { description: (e as Error).message });
+    } finally { setCarregando(false); }
+  }
+
+  // Ao abrir: a nota desta compra já vem carregada (a do sistema primeiro; senão, a única do Tiny).
+  const autoFeito = useRef(false);
+  useEffect(() => {
+    if (!aberto) { autoFeito.current = false; return; }
+    if (autoFeito.current || fonte || nfsQ.isLoading || notasSisQ.isLoading || !notasSisQ.data) return;
+    autoFeito.current = true;
+    const sis = notasSisQ.data;
+    const tiny = nfsQ.data ?? [];
+    if (sis.length === 1) void usarNotaSistema(sis[0]);
+    else if (sis.length === 0 && tiny.length === 1) void usarNfTiny(tiny[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aberto, fonte, nfsQ.isLoading, notasSisQ.isLoading, notasSisQ.data]);
 
   // Selo "C" no kanban: contas da NF lançadas (pelo app, com o nome de quem lançou)
   // ou já existentes no Tiny (só marca se ainda não estava marcada).
@@ -126,15 +195,7 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
     if (!file) return;
     setCarregando(true);
     try {
-      const nf = parseNfe(await file.text());
-      const f: Fonte = {
-        numero: nf.numero, emissao: nf.emissao, valor: nf.valor, fornecedor: nf.razaoSocial, cnpj: nf.cnpj,
-        contatoId: fornecedorId, origem: "xml",
-      };
-      const ps = (nf.duplicatas ?? []).filter((d) => d.vencimento).map((d) => ({ numero: d.numero, vencimento: d.vencimento as string, valor: d.valor }));
-      setFonte(f);
-      setParcelas(await marcarExistentes(f, ps));
-      if (ps.length === 0) toast.warning("O XML não traz duplicatas (cobr/dup)", { description: "Nota à vista ou sem boleto na NF — lance pela tela de Contas a pagar." });
+      await carregarNota(parseNfe(await file.text()), "xml");
     } catch (e) {
       toast.error("Não consegui ler o XML", { description: (e as Error).message });
     } finally { setCarregando(false); }
@@ -194,21 +255,28 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
           <DialogHeader>
             <DialogTitle>Contas a pagar da NF</DialogTitle>
             <DialogDescription>
-              Os boletos (vencimentos e valores) vêm da própria nota. O app lança cada parcela no Tiny com o mesmo
-              histórico que o Tiny usa — e bloqueia o que já foi lançado, por aqui ou pelo Tiny.
+              Os vencimentos e valores vêm da própria nota desta compra, lida pelo sistema. Cada parcela vira uma conta
+              no contas a pagar; o que já foi lançado fica bloqueado para não duplicar.
             </DialogDescription>
           </DialogHeader>
 
           {!fonte && (
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">NFs do Tiny vinculadas a esta OC</span>
-                {nfsQ.isLoading ? <span className="text-xs text-muted-foreground">Carregando…</span>
-                  : (nfsQ.data ?? []).length === 0 ? <span className="text-xs text-muted-foreground">Nenhuma NF do Tiny vinculada — use o XML abaixo.</span>
-                  : (nfsQ.data ?? []).map((nf) => (
+                <span className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Notas desta compra</span>
+                {(notasSisQ.data ?? []).map((n) => (
+                  <button key={n.chave} type="button" disabled={carregando} onClick={() => void usarNotaSistema(n)}
+                    className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm hover:bg-muted/40 text-left">
+                    <span><b>NF {n.numero}</b> · {dataBR(n.dia)} · {n.fornecedor} <span className="text-xs text-muted-foreground">· XML no sistema</span></span>
+                    <span className="font-mono tabular-nums">{formatBRL(n.valor)}</span>
+                  </button>
+                ))}
+                {nfsQ.isLoading || notasSisQ.isLoading || carregando ? <span className="text-xs text-muted-foreground">Carregando…</span>
+                  : (nfsQ.data ?? []).length === 0 ? ((notasSisQ.data ?? []).length === 0 ? <span className="text-xs text-muted-foreground">Nenhuma nota ligada a esta compra ainda. Ligue a nota à compra ou suba o XML abaixo.</span> : null)
+                  : (nfsQ.data ?? []).filter((nf) => !(notasSisQ.data ?? []).some((s) => s.chave === nf.chave_acesso)).map((nf) => (
                     <button key={nf.tiny_id} type="button" disabled={carregando} onClick={() => void usarNfTiny(nf)}
                       className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm hover:bg-muted/40 text-left">
-                      <span><b>NF {semZeros(nf.numero)}</b> · {dataBR(nf.data_emissao)} · {nf.fornecedor_nome}</span>
+                      <span><b>NF {semZeros(nf.numero)}</b> · {dataBR(nf.data_emissao)} · {nf.fornecedor_nome} <span className="text-xs text-muted-foreground">· parcelas lidas no Tiny</span></span>
                       <span className="font-mono tabular-nums">{formatBRL(Number(nf.valor ?? 0))}</span>
                     </button>
                   ))}
@@ -227,7 +295,7 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
               <div className="rounded-md border p-2.5 text-sm flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="font-semibold">NF {semZeros(fonte.numero)}</span>
                 <span>{fonte.fornecedor}</span>
-                <span className="text-xs text-muted-foreground">emissão {dataBR(fonte.emissao)} · {fonte.origem === "tiny" ? "parcelas do Tiny" : "duplicatas do XML"}</span>
+                <span className="text-xs text-muted-foreground">emissão {dataBR(fonte.emissao)} · {fonte.origem === "tiny" ? "parcelas do Tiny" : fonte.origem === "sistema" ? "parcelas da nota, pelo XML que o sistema guardou" : "parcelas do XML enviado"}</span>
                 <span className="font-mono tabular-nums ml-auto">{formatBRL(fonte.valor)}</span>
               </div>
 
@@ -243,6 +311,12 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
                 </div>
               )}
 
+              {fonte.semParcelas && (
+                <div className="text-xs rounded-md bg-amber-500/10 text-amber-800 dark:text-amber-300 px-2.5 py-1.5 flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  A nota não traz parcelas (à vista ou combinado fora da nota). Montei uma parcela com o valor da nota: acerte o vencimento e divida se precisar.
+                </div>
+              )}
               {parcelas.length === 0 ? (
                 <p className="text-sm text-muted-foreground">A nota não tem parcelas/duplicatas.</p>
               ) : (
@@ -280,7 +354,14 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
                           <td className="px-2 py-1.5">
                             {p.existe
                               ? <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold"><CheckCircle2 className="h-3.5 w-3.5" /> já lançada no Tiny</span>
-                              : <span className="text-muted-foreground">a lançar</span>}
+                              : (
+                                <span className="text-muted-foreground">
+                                  a lançar
+                                  {parcelas.length > 1 && (
+                                    <button type="button" className="ml-2 underline" onClick={() => setParcelas((ps) => ps.filter((_, j) => j !== i))}>tirar</button>
+                                  )}
+                                </span>
+                              )}
                           </td>
                         </tr>
                       ))}
@@ -301,7 +382,15 @@ export function ContasDaNf({ ordemTinyId, fornecedorId }: { ordemTinyId: number;
               )}
 
               <div className="flex justify-between gap-2">
-                <Button variant="ghost" size="sm" onClick={limpar}>outra NF</Button>
+                <div className="flex gap-1">
+                  <Button variant="ghost" size="sm" onClick={limpar}>outra nota</Button>
+                  <Button variant="ghost" size="sm" title="Acrescenta uma parcela para dividir o valor da nota"
+                    onClick={() => setParcelas((ps) => {
+                      const falta = Math.max(0, Math.round((fonte.valor - ps.reduce((s, x) => s + x.valor, 0)) * 100) / 100);
+                      const ult = ps[ps.length - 1];
+                      return [...ps, { numero: String(ps.length + 1), vencimento: ult?.vencimento ?? (fonte.emissao ?? ""), valor: falta, incluir: true, existe: false }];
+                    })}>+ parcela</Button>
+                </div>
                 <Button size="sm" className="gap-1.5" disabled={!fonte.contatoId || incluidas.length === 0 || lancando} onClick={() => void lancar()}>
                   {lancando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Receipt className="h-3.5 w-3.5" />}
                   Lançar {incluidas.length} conta(s) no Tiny
