@@ -10,7 +10,7 @@ import { formatBRL, formatNumber } from "@/lib/format";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { MenuItens, Spinner } from "@/components/separacao/ui/kit";
 import {
-  type OrdemQuadro, conferida, diaMes, passoConcluivel, diasEntre, ehSugestao, etapaAtual, fornecedorDe, num, passosDe, rotuloOrdem,
+  type OrdemQuadro, type Passo, conferida, diaMes, faltaFechar, passoConcluivel, diasEntre, ehSugestao, etapaAtual, fornecedorDe, num, passosDe, rotuloOrdem,
 } from "./defs";
 import { Apontamentos } from "./Apontamentos";
 import { BotaoR, FotoR, ParKV, Pilulas, Progresso, SeloR, Trilha, cartaoR, kicker, mini, tnum } from "./pecas";
@@ -68,6 +68,16 @@ export interface OrdemNovaProps {
   slotConciliacao: ReactNode;
   /** cartão completo do item (embalagem, pallet, modelo do SKU) — o de sempre */
   renderDetalhe: (item: ItemTela) => ReactNode;
+  // ---- processo único (21/dez/2026): a nota manda; sugestão, pedido, nota e recebido lado a lado ----
+  /** quantidade sugerida pelo Abastecimento por SKU, quando a compra nasceu de uma sugestão */
+  sugeridos?: Record<string, number>;
+  /** produtos sugeridos que ficaram fora do pedido */
+  sugeridosFora?: Array<{ sku: string; produto: string; sugestao: number }>;
+  /** notas ligadas a esta compra (Tiny ou Receita), aplicadas ou não */
+  notasLigadas?: Array<{ numero: string; valor: number; dia: string | null }>;
+  materiaPrima?: boolean;
+  onChegou?: () => void;
+  onEsperarSaldo?: (saldo: Array<{ id: string; falta: number }>) => void;
 }
 
 type Filtro = "faltam" | "todos" | "dif";
@@ -78,6 +88,7 @@ export function OrdemNova(p: OrdemNovaProps) {
   const { ordem, itens } = p;
   const [filtro, setFiltro] = useState<Filtro>("faltam");
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
+  const [modo, setModo] = useState<"contar" | "comparar">(ordem.kanban_status === "conferencia" ? "contar" : "comparar");
   const [bipe, setBipe] = useState("");
   const [bipeMsg, setBipeMsg] = useState<{ ok: boolean; t: string } | null>(null);
   const bipeRef = useRef<HTMLInputElement>(null);
@@ -87,7 +98,20 @@ export function OrdemNova(p: OrdemNovaProps) {
   const completo = ped > 0 && itens.every((i) => num(i.qtd_recebida) === alvoDe(i));
   const pelaNf = itens.some((i) => i.qtd_nf != null);
   const jaConferida = conferida(ordem);
-  const passos = passosDe({ ...ordem, ped, rec });
+  const passosBase = passosDe({ ...ordem, ped, rec });
+  const temSugestao = !!p.sugeridos && Object.keys(p.sugeridos).length > 0;
+  const passos: Passo[] = temSugestao
+    ? [{ id: "sugestao", nome: "Sugestão", nomeLongo: "Precisa comprar", estado: "ok", quando: ordem.data_pedido, quem: null, nota: null }, ...passosBase]
+    : passosBase;
+  const notasLig = p.notasLigadas ?? [];
+  const st = ordem.kanban_status;
+  // A nota manda: sem nota aplicada, a contagem compara com o pedido — e a tela avisa.
+  const semNotaAplicada = !pelaNf && !jaConferida && st !== "orcamento";
+  const passoFechar = jaConferida ? faltaFechar(ordem) : null;
+  const saldo = (pelaNf || jaConferida)
+    ? itens.filter((i) => !i.so_na_nf).map((i) => ({ i, falta: num(i.quantidade) - (pelaNf ? num(i.qtd_nf) : num(i.qtd_recebida)) })).filter((x) => x.falta > 0)
+    : [];
+  const nfTxt = notasLig.length ? notasLig.map((n) => n.numero).join(", ") : null;
 
   const embDe = (i: ItemTela): { un: number; tipo: string } | null => {
     const lemb = i.sku ? p.embalagens[i.sku] : undefined;
@@ -236,16 +260,29 @@ export function OrdemNova(p: OrdemNovaProps) {
 
       {p.slotDivergencia}
 
+      {semNotaAplicada && (
+        <section style={{ ...cartaoR, padding: "12px 16px", borderColor: "var(--pm-am)", background: "var(--pm-ams)" }}>
+          <b>{notasLig.length ? `A nota ${nfTxt} está ligada, mas ainda não foi aplicada.` : "Esta compra ainda não tem nota."}</b>{" "}
+          <span style={{ color: "var(--pm-t2)" }}>
+            A conferência, o estoque, as contas e o custo valem pela nota do fornecedor. Até ela ser aplicada, a contagem compara com o pedido.
+          </span>
+        </section>
+      )}
+      {semNotaAplicada && p.slotConciliacao}
+
       <div className="cp-duas" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 330px", gap: 14, alignItems: "start" }}>
         {/* itens */}
         <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
           <section style={cartaoR}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--pm-b)", flexWrap: "wrap" }}>
               <span style={{ fontSize: 14, fontWeight: 600 }}>Itens</span>
-              <Pilulas<Filtro> valor={filtro} onValor={(v) => { setFiltro(v); setFixos({}); }} ops={[
-                { id: "faltam", nome: `Faltam ${cont.faltam}` }, { id: "todos", nome: `Todos ${cont.todos}` }, { id: "dif", nome: `Com diferença ${cont.dif}` },
+              <Pilulas<"contar" | "comparar"> valor={modo} onValor={setModo} ops={[
+                { id: "comparar", nome: "Pedido × nota × recebido" }, { id: "contar", nome: "Contar a carga" },
               ]} />
-              <div style={{ flex: "1 1 220px", maxWidth: 360, display: "flex", flexDirection: "column", gap: 2 }}>
+              {modo === "contar" && <Pilulas<Filtro> valor={filtro} onValor={(v) => { setFiltro(v); setFixos({}); }} ops={[
+                { id: "faltam", nome: `Faltam ${cont.faltam}` }, { id: "todos", nome: `Todos ${cont.todos}` }, { id: "dif", nome: `Com diferença ${cont.dif}` },
+              ]} />}
+              <div style={{ flex: "1 1 220px", maxWidth: 360, display: modo === "contar" ? "flex" : "none", flexDirection: "column", gap: 2 }}>
                 <input ref={bipeRef} value={bipe} onChange={(e) => setBipe(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") bipar(); }}
                   placeholder="Bipe o código de barras para contar" aria-label="Bipar código de barras"
@@ -260,13 +297,17 @@ export function OrdemNova(p: OrdemNovaProps) {
             {itens.length === 0 && (
               <div style={{ padding: 24, ...mini }}>Itens ainda não sincronizados. Use “Atualizar do Tiny” no quadro.</div>
             )}
-            {itens.length > 0 && visiveis.length === 0 && (
+            {modo === "comparar" && itens.length > 0 && (
+              <TabelaComparar itens={itens} fotos={p.fotos} sugeridos={p.sugeridos} fora={p.sugeridosFora ?? []} pelaNf={pelaNf}
+                contado={jaConferida || rec > 0} embDe={embDe} />
+            )}
+            {modo === "contar" && itens.length > 0 && visiveis.length === 0 && (
               <div style={{ padding: 24, color: "var(--pm-g)", fontWeight: 500 }}>
                 {filtro === "faltam" ? "Tudo contado. Nenhum item faltando." : "Nenhum item com diferença."}
               </div>
             )}
 
-            {visiveis.map((i, idx) => {
+            {modo === "contar" && visiveis.map((i, idx) => {
               const alvo = alvoDe(i), r = num(i.qtd_recebida);
               const e = embDe(i);
               const emPacote = e ? r / e.un : r;
@@ -318,20 +359,74 @@ export function OrdemNova(p: OrdemNovaProps) {
             })}
           </section>
 
-          {p.slotConciliacao}
+          {!semNotaAplicada && p.slotConciliacao}
         </div>
 
         {/* lateral */}
         <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+          <section style={{ ...cartaoR, padding: "14px 16px", borderColor: "var(--pm-a)", background: "var(--pm-as)" }}>
+            <div style={{ ...kicker, marginBottom: 6, color: "var(--pm-at)" }}>Próximo passo</div>
+            {st === "orcamento" ? (
+              <div><b>Enviar o pedido ao fornecedor.</b> Ainda é um orçamento: nada foi pedido.</div>
+            ) : st === "aguardando" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {pelaNf ? <div><b>Marcar a chegada.</b> A nota {nfTxt ?? ordem.nf_numero ?? ""} já está aplicada: quando a carga chegar, a conferência segue a nota.</div>
+                  : notasLig.length ? <div><b>Aplicar a nota à conferência.</b> A nota {nfTxt} já chegou e está ligada a esta compra. Use o painel da nota, acima dos itens.</div>
+                    : <div><b>Aguardar a nota.</b> {ordem.data_prevista ? `Entrega prevista para ${diaMes(ordem.data_prevista)}.` : "Sem previsão de entrega."} Quando a nota do fornecedor aparecer, ligue aqui: é ela que vale para conferir.</div>}
+                {p.onChegou && <div><BotaoR pequeno tom={pelaNf ? "primario" : "contorno"} onClick={() => { p.onChegou?.(); setModo("contar"); }}>Chegou no galpão</BotaoR></div>}
+              </div>
+            ) : st === "conferencia" ? (
+              <div><b>{pelaNf ? "Conferir a carga pela nota." : "Ligar a nota e conferir a carga."}</b> {formatNumber(rec)} de {formatNumber(ped)} unidades contadas. Em Contar a carga, toque em Veio tudo quando a quantidade bater.</div>
+            ) : st === "divergente" ? (
+              <div><b>Resolver a diferença.</b> A contagem não bateu com {pelaNf ? "a nota" : "o pedido"}. Acerte a contagem ou registre o que houve em Observações e conclua de novo.</div>
+            ) : passoFechar === "estoque" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div><b>{p.materiaPrima ? "Dar entrada na Produção." : "Lançar o estoque."}</b> {p.materiaPrima ? "Matéria-prima não vai ao estoque do Tiny: vira big bag ou saldo de insumo na Produção." : "Entra o que foi contado, em unidades."}</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotEstoque}{feitoBtn("estoque")}</div>
+              </div>
+            ) : passoFechar === "contas" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div><b>Lançar as contas a pagar.</b> As parcelas vêm da nota.</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotContas}{feitoBtn("contas")}</div>
+              </div>
+            ) : passoFechar === "custo" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div><b>Formar o custo.</b> É o que fecha a compra. Enquanto isso, as vendas saem com o custo antigo.</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotCusto}{feitoBtn("custo")}</div>
+              </div>
+            ) : (
+              <div><b>Compra fechada.</b> Estoque, contas e custo feitos.</div>
+            )}
+          </section>
+
+          {saldo.length > 0 && (
+            <section style={{ ...cartaoR, padding: "14px 16px" }}>
+              <div style={{ ...kicker, marginBottom: 6 }}>Ficou para trás</div>
+              {saldo.slice(0, 6).map((x) => (
+                <ParKV key={x.i.id} k={x.i.descricao ?? x.i.sku ?? "Produto"} v={`${formatNumber(x.falta)} un`} />
+              ))}
+              {saldo.length > 6 && <div style={mini}>e mais {saldo.length - 6}</div>}
+              <div style={{ ...mini, marginTop: 8 }}>
+                Estava no pedido e não veio {pelaNf ? "na nota" : "na carga"}. Depois que esta compra for concluída, a falta volta sozinha para Precisa comprar.
+              </div>
+              {p.onEsperarSaldo && (
+                <div style={{ marginTop: 8 }}>
+                  <BotaoR pequeno onClick={() => p.onEsperarSaldo?.(saldo.map((x) => ({ id: x.i.id, falta: x.falta })))}
+                    title="Abre uma compra A caminho só com o que não veio, para esperar outra nota do mesmo fornecedor">Esperar outra nota</BotaoR>
+                </div>
+              )}
+            </section>
+          )}
+
           <section style={{ ...cartaoR, padding: "14px 16px" }}>
-            <div style={{ ...kicker, marginBottom: 6 }}>Próximos passos</div>
-            <ParKV k="Estoque no Tiny" v={linhaPasso("estoque", ordem.estoque_lancado_em, ordem.estoque_lancado_por)} />
+            <div style={{ ...kicker, marginBottom: 6 }}>Fechamento</div>
+            <ParKV k={p.materiaPrima ? "Entrada na Produção" : "Estoque no Tiny"} v={linhaPasso("estoque", ordem.estoque_lancado_em, ordem.estoque_lancado_por)} />
             <ParKV k="Contas a pagar" v={linhaPasso("contas", ordem.contas_lancadas_em, ordem.contas_lancadas_por)} />
             <ParKV k="Custo do produto" v={linhaPasso("custo", ordem.custo_em, ordem.custo_por)} ultimo />
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotEstoque}{!ordem.estoque_lancado_em && feitoBtn("estoque")}</div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotContas}{!ordem.contas_lancadas_em && feitoBtn("contas")}</div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotCusto}{!ordem.custo_em && feitoBtn("custo")}</div>
+              {passoFechar !== "estoque" && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotEstoque}{!ordem.estoque_lancado_em && feitoBtn("estoque")}</div>}
+              {passoFechar !== "contas" && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotContas}{!ordem.contas_lancadas_em && feitoBtn("contas")}</div>}
+              {passoFechar !== "custo" && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>{p.slotCusto}{!ordem.custo_em && feitoBtn("custo")}</div>}
             </div>
           </section>
 
@@ -363,6 +458,86 @@ export function OrdemNova(p: OrdemNovaProps) {
         @media (max-width: 1000px){ .pm-ui .cp-duas { grid-template-columns: 1fr !important; } }
         @media (max-width: 900px){ .pm-ui .cp-item { grid-template-columns: 46px 1fr !important; } }
       `}</style>
+    </div>
+  );
+}
+
+/** Sugerido, pedido, nota e recebido lado a lado, por produto. A referência é a NOTA. */
+function TabelaComparar({ itens, fotos, sugeridos, fora, pelaNf, contado, embDe }: {
+  itens: ItemTela[]; fotos: Record<string, string>; sugeridos?: Record<string, number>;
+  fora: Array<{ sku: string; produto: string; sugestao: number }>;
+  pelaNf: boolean; contado: boolean; embDe: (i: ItemTela) => { un: number; tipo: string } | null;
+}) {
+  const temSug = !!sugeridos && Object.keys(sugeridos).length > 0;
+  const th: React.CSSProperties = { fontSize: 11, letterSpacing: ".05em", textTransform: "uppercase", color: "var(--pm-t3)", fontWeight: 700, padding: "9px 10px", textAlign: "right", borderBottom: "1px solid var(--pm-b)", whiteSpace: "nowrap" };
+  const td: React.CSSProperties = { padding: "9px 10px", textAlign: "right", borderBottom: "1px solid var(--pm-b)", verticalAlign: "middle", ...tnum };
+  const vazio = <span style={{ color: "var(--pm-bc)" }}>·</span>;
+  const ordenados = [...itens].sort((a, b) => Number(a.so_na_nf) - Number(b.so_na_nf));
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table style={{ borderCollapse: "collapse", width: "100%", minWidth: 720 }}>
+        <thead>
+          <tr>
+            <th style={{ ...th, textAlign: "left" }}>Produto</th>
+            {temSug && <th style={th}>Sugerido</th>}
+            <th style={th}>Pedido</th>
+            <th style={{ ...th, color: "var(--pm-at)" }} title="A nota é a referência da conferência e do fechamento">Nota</th>
+            <th style={th}>Recebido</th>
+            <th style={{ ...th, textAlign: "left" }}>Situação</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ordenados.map((i) => {
+            const q = num(i.quantidade), nf = i.qtd_nf != null ? num(i.qtd_nf) : null, r = num(i.qtd_recebida);
+            const alvo = nf != null ? nf : q;
+            const e = embDe(i);
+            const selos: ReactNode[] = [];
+            if (i.so_na_nf) selos.push(<SeloR key="a" tom="z">só na nota</SeloR>);
+            else if (pelaNf && nf === 0) selos.push(<SeloR key="a" tom="r">não veio na nota</SeloR>);
+            else if (nf != null && nf !== q) selos.push(<SeloR key="a" tom="a">{nf > q ? `nota trouxe ${formatNumber(nf - q)} a mais que o pedido` : `${formatNumber(q - nf)} a menos que o pedido`}</SeloR>);
+            if (contado && !(pelaNf && nf === 0 && r === 0)) {
+              if (r === alvo) selos.push(<SeloR key="b" tom="g">contagem igual {nf != null ? "à nota" : "ao pedido"}</SeloR>);
+              else if (r > alvo) selos.push(<SeloR key="b" tom="r">contou {formatNumber(r - alvo)} a mais</SeloR>);
+              else if (r > 0) selos.push(<SeloR key="b" tom="a">faltam {formatNumber(alvo - r)} na contagem</SeloR>);
+            }
+            return (
+              <tr key={i.id}>
+                <td style={{ ...td, textAlign: "left" }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 220 }}>
+                    <FotoR url={i.sku ? fotos[i.sku] : undefined} tam={38} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, overflowWrap: "anywhere" }}>{i.descricao ?? "Sem descrição"}</div>
+                      <div style={mini}>{i.sku ?? "sem SKU"}{e ? ` · ${e.tipo} de ${e.un}` : ""}</div>
+                    </div>
+                  </div>
+                </td>
+                {temSug && <td style={td}>{i.sku && sugeridos?.[i.sku] != null ? formatNumber(sugeridos[i.sku]) : vazio}</td>}
+                <td style={td}>{i.so_na_nf ? vazio : formatNumber(q)}</td>
+                <td style={{ ...td, background: "var(--pm-as)", fontWeight: 600 }}>
+                  {nf != null ? formatNumber(nf) : vazio}
+                  {nf != null && nf > 0 && e && <div style={{ ...mini, fontWeight: 400 }}>{formatNumber(nf / e.un, Number.isInteger(nf / e.un) ? 0 : 1)} {e.tipo}{nf / e.un === 1 ? "" : "s"}</div>}
+                </td>
+                <td style={td}>{contado ? formatNumber(r) : vazio}</td>
+                <td style={{ ...td, textAlign: "left" }}><div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>{selos.length ? selos : vazio}</div></td>
+              </tr>
+            );
+          })}
+          {fora.map((x) => (
+            <tr key={`fora-${x.sku}`} style={{ color: "var(--pm-t3)" }}>
+              <td style={{ ...td, textAlign: "left" }}>
+                <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 220 }}>
+                  <FotoR url={fotos[x.sku]} tam={38} />
+                  <div><div>{x.produto}</div><div style={mini}>{x.sku}</div></div>
+                </div>
+              </td>
+              <td style={td}>{formatNumber(x.sugestao)}</td>
+              <td style={td}>{vazio}</td><td style={{ ...td, background: "var(--pm-as)" }}>{vazio}</td><td style={td}>{vazio}</td>
+              <td style={{ ...td, textAlign: "left" }}><SeloR tom="n">sugerido, ficou fora do pedido</SeloR></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div style={{ ...mini, padding: "8px 16px 12px" }}>Quantidades em unidades. A coluna Nota é a referência: a conferência e o fechamento seguem o que o fornecedor faturou.</div>
     </div>
   );
 }

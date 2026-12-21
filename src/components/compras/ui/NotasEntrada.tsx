@@ -136,17 +136,19 @@ function seloReceita(r: Recebida): { nome: string; tom: Tom; title?: string } {
   return { nome: "ciência pendente", tom: "a", title: r.ciencia_erro ? `Última tentativa: ${r.ciencia_erro}` : "Vai sozinha na próxima rodada" };
 }
 
-export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada }: {
+export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaInicial }: {
   ordens: OrdemQuadro[];
   autor: string | null;
   onAbrirOrdem: (tinyId: number) => void;
   onDarEntrada: () => void;
+  /** vem da fila de compras: abre já procurando esta nota (janela de 90 dias) */
+  buscaInicial?: string;
 }) {
   const qc = useQueryClient();
   const [filtro, setFiltro] = useState<Filtro>("todas");
   const [origem, setOrigem] = useState<Origem>("toda");
-  const [janela, setJanela] = useState<Janela>("30");
-  const [busca, setBusca] = useState("");
+  const [janela, setJanela] = useState<Janela>(buscaInicial ? "90" : "30");
+  const [busca, setBusca] = useState(buscaInicial ?? "");
   const [ocultas, setOcultas] = useState(false);
   const [aberta, setAberta] = useState<string | null>(null);
   const [ligando, setLigando] = useState<string | null>(null);

@@ -108,7 +108,7 @@ export function haDias(iso: string | null | undefined): string {
 
 export type EstadoPasso = "ok" | "agora" | "problema" | "pendente";
 export interface Passo {
-  id: "pedido" | "nota" | "conferir" | "estoque" | "contas" | "custo";
+  id: "sugestao" | "pedido" | "nota" | "conferir" | "estoque" | "contas" | "custo";
   nome: string;
   nomeLongo: string;
   estado: EstadoPasso;
