@@ -26,7 +26,7 @@ import { toast } from "sonner";
 import { EXTERNAL_PUBLISHABLE_KEY, EXTERNAL_URL, supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL, formatNumber } from "@/lib/format";
 import { abrirArquivoNota, chamarEmissor } from "@/lib/fiscal";
-import { parseNfe } from "@/lib/nfe";
+import { type Duplicata, parseNfe } from "@/lib/nfe";
 import { Spinner } from "@/components/separacao/ui/kit";
 import { Copiavel } from "@/components/devolucoes/Copiavel";
 import { EntradaPorNf, type NotaParaEntrada } from "@/components/producao/EntradaPorNf";
@@ -70,6 +70,12 @@ interface EtapaNota {
 const COR_ETAPA: Record<EstadoEtapa, string> = { ok: "var(--pm-g)", pend: "var(--pm-am)", na: "var(--pm-t3)" };
 const SIMBOLO_ETAPA: Record<EstadoEtapa, string> = { ok: "✓", pend: "●", na: "—" };
 type Janela = "7" | "30" | "90" | "365";
+type EmpresaF = "todas" | "acz" | "svl";
+/** Uma parcela do contas a pagar casada com a nota (view_cp_parcela_origem: número da NF na descrição + CNPJ). */
+interface ContaDaNota {
+  conta_id: string; parcela_n: number | null; parcela_total: number | null; valor_total: number | null; valor_pago: number | null;
+  status: string | null; data_vencimento: string | null; data_pagamento: string | null;
+}
 type Origem = "toda" | "receita" | "semxml";
 type Tom = "a" | "r" | "g" | "n" | "z";
 const POR_PAGINA = 60;
@@ -156,6 +162,9 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
   const [entradaMp, setEntradaMp] = useState<NotaParaEntrada | null>(null);
   const [salvandoEtapa, setSalvandoEtapa] = useState<string | null>(null);
   const [buscando, setBuscando] = useState(false);
+  const [empresaF, setEmpresaF] = useState<EmpresaF>("todas");
+  // parcelas lidas da nota no Tiny, a pedido (nota sem XML completo): por tiny_id
+  const [parcTiny, setParcTiny] = useState<Record<number, Duplicata[] | "lendo" | { erro: string }>>({});
 
   const de = desde(Number(janela));
 
@@ -271,20 +280,59 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
       return (data ?? []) as Array<{ id_item: number; sku: string | null; descricao: string | null; quantidade: number; valor_unitario: number | null; valor_total: number | null }>;
     },
   });
-  // Itens de uma nota só da Receita: lidos do XML completo guardado pelo emissor.
-  const recAberta = aberta?.startsWith("r:") ? aberta.slice(2) : null;
-  const recAbertaCompleta = !!recAberta && !!recQ.data?.find((r) => r.chave === recAberta)?.completo;
-  const itensXmlQ = useQuery({
-    queryKey: ["compras", "nota-itens-xml", recAberta],
-    enabled: recAbertaCompleta,
+  // XML completo da nota aberta (guardado pelo emissor): itens da nota só da Receita e as parcelas (duplicatas) de qualquer uma.
+  const chaveAbertaXml = useMemo(() => {
+    if (!aberta) return null;
+    if (aberta.startsWith("r:")) { const c = aberta.slice(2); return recQ.data?.find((r) => r.chave === c)?.completo ? c : null; }
+    const n = (notasQ.data ?? []).find((x) => `t:${x.tiny_id}` === aberta);
+    return n?.chave_acesso && recQ.data?.find((r) => r.chave === n.chave_acesso)?.completo ? n.chave_acesso : null;
+  }, [aberta, recQ.data, notasQ.data]);
+  const xmlQ = useQuery({
+    queryKey: ["compras", "nota-xml", chaveAbertaXml],
+    enabled: chaveAbertaXml != null,
     staleTime: 30 * 60 * 1000,
     queryFn: async () => {
-      const r = await chamarEmissor({ modulo: "arquivo", tipo: "xml", chave: recAberta as string });
-      if (!r) return [];
+      const r = await chamarEmissor({ modulo: "arquivo", tipo: "xml", chave: chaveAbertaXml as string });
+      if (!r) return null;
       if (!r.ok) { const j = await r.json().catch(() => null); throw new Error(j?.erro ?? `erro ${r.status}`); }
-      return parseNfe(await r.text()).itens;
+      return parseNfe(await r.text());
     },
   });
+  const itensXmlQ = { isLoading: xmlQ.isLoading, error: xmlQ.error, data: xmlQ.data?.itens ?? [] };
+
+  // Contas a pagar já lançadas para a nota aberta (mesma regra do resumo: número da NF na descrição + CNPJ do fornecedor).
+  const refContas = useMemo(() => {
+    if (!aberta) return null;
+    if (aberta.startsWith("r:")) {
+      const r = recQ.data?.find((x) => x.chave === aberta.slice(2));
+      return r ? { nf: Number(r.chave.slice(25, 34)), cnpj: (r.emit_doc ?? "").replace(/\D/g, "") } : null;
+    }
+    const n = (notasQ.data ?? []).find((x) => `t:${x.tiny_id}` === aberta);
+    return n ? { nf: Number((n.numero ?? "").replace(/\D/g, "")), cnpj: (n.fornecedor_cnpj ?? "").replace(/\D/g, "") } : null;
+  }, [aberta, recQ.data, notasQ.data]);
+  const contasNotaQ = useQuery({
+    queryKey: ["compras", "nota-contas", refContas?.nf ?? null, refContas?.cnpj ?? null],
+    enabled: !!refContas && refContas.nf > 0 && refContas.cnpj.length > 0,
+    queryFn: async (): Promise<ContaDaNota[]> => {
+      const { data, error } = await supabaseExternal.from("view_cp_parcela_origem" as never)
+        .select("conta_id, parcela_n, parcela_total, valor_total, valor_pago, status, data_vencimento, data_pagamento")
+        .eq("nf_num", (refContas as { nf: number }).nf).eq("cnpj", (refContas as { cnpj: string }).cnpj).order("data_vencimento");
+      if (error) throw error;
+      return (data ?? []) as unknown as ContaDaNota[];
+    },
+  });
+
+  async function lerParcelasTiny(tinyId: number) {
+    setParcTiny((s) => ({ ...s, [tinyId]: "lendo" }));
+    try {
+      const r = await fetch(`${EXTERNAL_URL}/functions/v1/tiny-contas-pagar?modulo=nf-parcelas&nf_tiny_id=${tinyId}`, { headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } });
+      const j = (await r.json().catch(() => ({}))) as { erro?: string; parcelas?: Array<{ numero: string; vencimento: string | null; valor: number }> };
+      if (!r.ok || j.erro) throw new Error(j.erro ?? `erro ${r.status}`);
+      setParcTiny((s) => ({ ...s, [tinyId]: (j.parcelas ?? []).map((x) => ({ numero: String(x.numero ?? ""), vencimento: x.vencimento ? String(x.vencimento).slice(0, 10) : null, valor: Number(x.valor) })) }));
+    } catch (e) {
+      setParcTiny((s) => ({ ...s, [tinyId]: { erro: (e as Error).message } }));
+    }
+  }
 
   const todas = useMemo(() => notasQ.data ?? [], [notasQ.data]);
   const recebidas = useMemo(() => recQ.data ?? [], [recQ.data]);
@@ -308,6 +356,9 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
   const ordemDe = (l: Linha): number | null => (l.tipo === "tiny" ? l.n.ordem_tiny_id ?? l.rec?.ordem_tiny_id ?? null : l.rec.ordem_tiny_id);
   const semXml = (l: Linha) => !!l.rec && !l.rec.completo && l.rec.situacao === "autorizada";
   const passaOrigem = (l: Linha) => origem === "toda" || (origem === "receita" && l.tipo === "rec") || (origem === "semxml" && semXml(l));
+  /** Para qual empresa a nota foi emitida. A Receita diz com certeza; nota que só veio pelo Tiny é do Tiny da ACZ. */
+  const empresaDe = (l: Linha): { id: "acz" | "svl"; certa: boolean } =>
+    (l.rec ? { id: l.rec.empresa === "svl" ? "svl" : "acz", certa: true } : { id: "acz", certa: false });
 
   // ---- destino e etapas da compra -------------------------------------------------------
   const controle = controleQ.data ?? null;
@@ -426,6 +477,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
   const q = busca.trim().toLowerCase();
   const lista = linhas.filter((l) => {
     if (!passaOrigem(l)) return false;
+    if (empresaF !== "todas" && empresaDe(l).id !== empresaF) return false;
     if (filtro === "nao" ? !naoCompra(l) : naoCompra(l)) return false;
     if (filtro === "pend" && !sit(l).pendente) return false;
     if (filtro === "sem" && sit(l).destino !== "sem") return false;
@@ -612,6 +664,11 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
               { id: "semxml", nome: `Sem XML completo ${contOrigem.semxml}` },
             ]} />
           )}
+          <Pilulas<EmpresaF> valor={empresaF} onValor={(v) => { setEmpresaF(v); setLimite(POR_PAGINA); }} ops={[
+            { id: "todas", nome: "ACZ e SVL" },
+            { id: "acz", nome: `ACZ ${vivas.filter((l) => empresaDe(l).id === "acz").length}` },
+            { id: "svl", nome: `SVL ${vivas.filter((l) => empresaDe(l).id === "svl").length}` },
+          ]} />
           <Pilulas<Janela> valor={janela} onValor={(v) => { setJanela(v); setLimite(POR_PAGINA); }} ops={[
             { id: "7", nome: "7 dias" }, { id: "30", nome: "30 dias" }, { id: "90", nome: "90 dias" }, { id: "365", nome: "12 meses" },
           ]} />
@@ -629,12 +686,14 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
           <div style={{ padding: 24, ...mini }}>Nenhuma nota neste filtro.</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1080, fontSize: 13 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1300, fontSize: 13 }}>
               <thead>
                 <tr>
                   <th style={{ ...cab, width: 28 }} />
                   <th style={cab}>Emissão</th><th style={cab}>Nota</th><th style={cab}>Fornecedor</th>
+                  <th style={cab} title="Empresa para a qual a nota foi emitida">Para</th>
                   <th style={{ ...cab, textAlign: "right" }}>Valor</th>
+                  <th style={cab} title="Contas a pagar desta nota já lançadas no Tiny">Contas a pagar</th>
                   <th style={cab}>Origem</th>{temReceita && <th style={cab}>Receita</th>}
                   <th style={cab}>Destino</th><th style={cab} title="Recebido · Estoque no Tiny · Contas a pagar · Custo">Etapas</th><th style={cab} />
                 </tr>
@@ -662,6 +721,9 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                   const rotuloOrdemL = ordemId != null ? rotuloOrdem({ tiny_id: ordemId, numero: numOrdem }) : null;
                   const sugestao = l.tipo === "rec" && !l.rec.ordem_tiny_id && !nc ? candidatas(l)[0] ?? null : null;
                   const chaveL = l.tipo === "tiny" ? l.n.chave_acesso : l.rec.chave;
+                  const emp = empresaDe(l);
+                  const contasEtapa = s.etapas.find((e) => e.k === "contas");
+                  const dupsTiny = l.tipo === "tiny" ? parcTiny[l.n.tiny_id] : undefined;
                   return (
                     <Fragment key={l.id}>
                       <tr className="pm-linha-hv" style={{ cursor: "pointer", background: exp ? "var(--pm-as)" : undefined }} onClick={() => setAberta(exp ? null : l.id)}>
@@ -672,7 +734,26 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                           {serie ? <span style={mini}> · série {serie}</span> : null}
                         </td>
                         <td style={{ ...cel, fontWeight: 500, overflowWrap: "anywhere" }}>{fornecedor ?? "—"}</td>
+                        <td style={cel}>
+                          <SeloR tom={emp.id === "svl" ? "z" : "n"}
+                            title={emp.certa ? `Emitida para a ${EMPRESA[emp.id]} (lido da Receita)` : "Veio pelo Tiny da ACZ; a Receita não trouxe esta nota para confirmar a empresa"}>
+                            {emp.id === "svl" ? "SVL" : "ACZ"}{emp.certa ? "" : " ·Tiny"}
+                          </SeloR>
+                        </td>
                         <td style={{ ...cel, textAlign: "right", ...tnum, whiteSpace: "nowrap" }}>{formatBRL(num(valor))}</td>
+                        <td style={{ ...cel, whiteSpace: "nowrap" }}>
+                          {ctl?.cp_parcelas ? (
+                            <div style={{ lineHeight: 1.3 }}>
+                              <span style={tnum}>{ctl.cp_parcelas} {ctl.cp_parcelas === 1 ? "parcela" : "parcelas"} · {formatBRL(num(ctl.cp_valor))}</span>
+                              <div style={{ ...mini, color: num(ctl.cp_abertas) > 0 ? "var(--pm-t2)" : "var(--pm-g)" }}>
+                                {num(ctl.cp_abertas) > 0 ? `${ctl.cp_abertas} em aberto${ctl.cp_proximo_vencimento ? ` · próxima ${diaMes(ctl.cp_proximo_vencimento)}` : ""}` : "todas pagas"}
+                              </div>
+                            </div>
+                          ) : nc ? <span style={mini}>—</span>
+                            : contasEtapa?.estado === "ok" ? <span style={mini} title={contasEtapa.texto}>marcadas como lançadas</span>
+                              : contasEtapa?.estado === "na" ? <span style={mini}>—</span>
+                                : <span style={{ color: "var(--pm-am)", fontSize: 12.5 }}>sem conta lançada</span>}
+                        </td>
                         <td style={cel}>
                           {l.tipo === "rec" ? <SeloR tom="z" title="Emitida contra nós e ainda fora do Tiny">só na Receita</SeloR>
                             : rec ? <SeloR tom="n" title={sitTiny ? `No Tiny: ${sitTiny}` : undefined}>Tiny + Receita</SeloR>
@@ -709,7 +790,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                       </tr>
                       {(exp || ligando === l.id) && (
                         <tr>
-                          <td colSpan={temReceita ? 10 : 9} style={{ padding: "12px 16px 16px 44px", borderBottom: "1px solid var(--pm-b)", background: "var(--pm-s2)" }}>
+                          <td colSpan={temReceita ? 12 : 11} style={{ padding: "12px 16px 16px 44px", borderBottom: "1px solid var(--pm-b)", background: "var(--pm-s2)" }}>
                             {ligando === l.id && (
                               <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: exp ? 14 : 0 }}>
                                 <b>Qual o destino da nota {numero}?</b>
@@ -739,7 +820,7 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                                   {l.tipo === "tiny" && l.n.fornecedor_cnpj && <span>CNPJ <Copiavel valor={l.n.fornecedor_cnpj} oQue="CNPJ">{l.n.fornecedor_cnpj}</Copiavel></span>}
                                   {l.tipo === "rec" && l.rec.emit_doc && <span>CNPJ <Copiavel valor={l.rec.emit_doc} oQue="CNPJ">{cnpjFmt(l.rec.emit_doc)}</Copiavel></span>}
                                   {chaveL && <span>Chave <Copiavel valor={chaveL} oQue="Chave da nota">{chaveL}</Copiavel></span>}
-                                  {rec && <span>Para: {EMPRESA[rec.empresa] ?? rec.empresa}</span>}
+                                  <span>Emitida para: <b style={{ color: "var(--pm-t)" }}>{EMPRESA[emp.id]}</b>{emp.certa ? "" : " (pelo Tiny da ACZ, sem confirmação da Receita)"}</span>
                                   {l.tipo === "tiny" && num(l.n.valor_frete) > 0 && <span>Frete {formatBRL(num(l.n.valor_frete))}</span>}
                                   {sitTiny && <span>No Tiny: {sitTiny}</span>}
                                 </div>
@@ -749,6 +830,18 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                                     onMarcar={(campo, marcar) => void marcarEtapa(l, campo, marcar)} />
                                 )}
                                 {rec && <EtapasReceita rec={rec} />}
+
+                                {!nc && (
+                                  <ContasDaNota
+                                    lancadas={contasNotaQ.isLoading ? null : contasNotaQ.data ?? []}
+                                    erro={contasNotaQ.error ? (contasNotaQ.error as Error).message : null}
+                                    daNota={rec?.completo ? (xmlQ.isLoading ? "lendo" : xmlQ.data?.duplicatas ?? []) : dupsTiny ?? null}
+                                    fonteNota={rec?.completo ? "XML da nota" : "nota no Tiny"}
+                                    valorNota={num(valor)} temOrdem={ordemId != null}
+                                    onLerTiny={l.tipo === "tiny" && !rec?.completo ? () => void lerParcelasTiny(l.n.tiny_id) : undefined}
+                                    onAbrirOrdem={ordemId != null ? () => onAbrirOrdem(ordemId) : undefined}
+                                  />
+                                )}
 
                                 {l.tipo === "tiny" ? (
                                   itensQ.isLoading ? <span style={mini}>Lendo os itens…</span>
@@ -855,6 +948,94 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
 }
 
 /** Faixa compacta das 4 etapas na linha da tabela (✓ feito · ● pendente · — não se aplica). */
+/** Contas da nota: o que já está no contas a pagar × as parcelas (boletos) que a própria nota traz. */
+function ContasDaNota({ lancadas, erro, daNota, fonteNota, valorNota, temOrdem, onLerTiny, onAbrirOrdem }: {
+  lancadas: ContaDaNota[] | null; erro: string | null;
+  daNota: Duplicata[] | "lendo" | { erro: string } | null;
+  fonteNota: string; valorNota: number; temOrdem: boolean;
+  onLerTiny?: () => void; onAbrirOrdem?: () => void;
+}) {
+  const hoje = hojeBRT();
+  const th: React.CSSProperties = { fontSize: 10.5, fontWeight: 600, letterSpacing: ".05em", textTransform: "uppercase", color: "var(--pm-t3)", textAlign: "left", padding: "4px 10px 4px 0" };
+  const td: React.CSSProperties = { padding: "4px 10px 4px 0", ...tnum, whiteSpace: "nowrap" };
+  const dups = Array.isArray(daNota) ? daNota : null;
+  const somaL = (lancadas ?? []).reduce((s, c) => s + num(c.valor_total), 0);
+  const somaN = (dups ?? []).reduce((s, d) => s + num(d.valor), 0);
+  const situacao = (c: ContaDaNota): { t: string; cor: string } => {
+    if (c.data_pagamento || c.status === "pago" || (num(c.valor_total) > 0 && num(c.valor_pago) >= num(c.valor_total))) return { t: c.data_pagamento ? `paga em ${diaMes(c.data_pagamento)}` : "paga", cor: "var(--pm-g)" };
+    if (c.data_vencimento && c.data_vencimento < hoje) {
+      const d = Math.round((Date.parse(`${hoje}T00:00:00Z`) - Date.parse(`${c.data_vencimento}T00:00:00Z`)) / 86400000);
+      return { t: `vencida há ${d} ${d === 1 ? "dia" : "dias"}`, cor: "var(--pm-r)" };
+    }
+    return { t: "em aberto", cor: "var(--pm-t2)" };
+  };
+  let veredito: { t: string; cor: string } | null = null;
+  if (lancadas && dups) {
+    if (dups.length > 0 && lancadas.length === 0) veredito = { t: `As ${dups.length} ${dups.length === 1 ? "parcela" : "parcelas"} da nota (${formatBRL(somaN)}) ainda não estão no contas a pagar. ${temOrdem ? "Lance pela compra, na etapa Contas a pagar." : "Dê um destino à nota para lançar as contas pela compra."}`, cor: "var(--pm-am)" };
+    else if (dups.length > 0 && Math.abs(somaN - somaL) > 0.05) veredito = { t: `A nota soma ${formatBRL(somaN)} em parcelas e o contas a pagar tem ${formatBRL(somaL)}.`, cor: "var(--pm-am)" };
+    else if (dups.length > 0) veredito = { t: "As parcelas da nota e o contas a pagar batem.", cor: "var(--pm-g)" };
+    else if (lancadas.length > 0 && Math.abs(somaL - valorNota) > 0.05) veredito = { t: `O contas a pagar soma ${formatBRL(somaL)} e a nota vale ${formatBRL(valorNota)}.`, cor: "var(--pm-am)" };
+  }
+  return (
+    <div style={{ border: "1px solid var(--pm-b)", borderRadius: 14, background: "var(--pm-s)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
+      <b>Contas desta nota</b>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18 }}>
+        <div>
+          <div style={{ ...mini, fontWeight: 600, marginBottom: 4 }}>No contas a pagar</div>
+          {erro ? <span style={{ ...mini, color: "var(--pm-r)" }}>Não consegui ler: {erro}</span>
+            : lancadas == null ? <span style={mini}>Lendo…</span>
+              : lancadas.length === 0 ? <span style={{ color: "var(--pm-am)", fontSize: 12.5 }}>Nenhuma conta desta nota no contas a pagar.</span>
+                : (
+                  <table style={{ borderCollapse: "collapse", fontSize: 12.5 }}>
+                    <thead><tr><th style={th}>Parcela</th><th style={th}>Vencimento</th><th style={{ ...th, textAlign: "right" }}>Valor</th><th style={th}>Situação</th></tr></thead>
+                    <tbody>
+                      {lancadas.map((c, i) => {
+                        const s = situacao(c);
+                        return (
+                          <tr key={c.conta_id}>
+                            <td style={td}>{c.parcela_n ?? i + 1}{c.parcela_total ? ` de ${c.parcela_total}` : ""}</td>
+                            <td style={td}>{c.data_vencimento ? diaMes(c.data_vencimento) + "/" + c.data_vencimento.slice(2, 4) : "—"}</td>
+                            <td style={{ ...td, textAlign: "right" }}>{formatBRL(num(c.valor_total))}</td>
+                            <td style={{ ...td, color: s.cor }}>{s.t}</td>
+                          </tr>
+                        );
+                      })}
+                      <tr><td style={{ ...td, ...mini }} colSpan={2}>Total</td><td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{formatBRL(somaL)}</td><td /></tr>
+                    </tbody>
+                  </table>
+                )}
+        </div>
+        <div>
+          <div style={{ ...mini, fontWeight: 600, marginBottom: 4 }}>Parcelas que vêm na nota</div>
+          {daNota === "lendo" ? <span style={mini}>Lendo…</span>
+            : daNota && !Array.isArray(daNota) ? <span style={{ ...mini, color: "var(--pm-r)" }}>Não consegui ler: {daNota.erro}</span>
+              : dups == null ? (
+                onLerTiny ? <BotaoR pequeno onClick={onLerTiny} title="Lê as parcelas cadastradas nesta nota no Tiny">Buscar as parcelas da nota no Tiny</BotaoR>
+                  : <span style={mini}>Aparecem quando o XML completo da nota chegar da Receita.</span>
+              ) : dups.length === 0 ? <span style={mini}>A {fonteNota} não traz parcelas (pagamento à vista ou combinado fora da nota).</span>
+                : (
+                  <table style={{ borderCollapse: "collapse", fontSize: 12.5 }}>
+                    <thead><tr><th style={th}>Parcela</th><th style={th}>Vencimento</th><th style={{ ...th, textAlign: "right" }}>Valor</th></tr></thead>
+                    <tbody>
+                      {dups.map((d, i) => (
+                        <tr key={`${d.numero}-${i}`}>
+                          <td style={td}>{d.numero || i + 1}</td>
+                          <td style={td}>{d.vencimento ? diaMes(d.vencimento) + "/" + d.vencimento.slice(2, 4) : "—"}</td>
+                          <td style={{ ...td, textAlign: "right" }}>{formatBRL(num(d.valor))}</td>
+                        </tr>
+                      ))}
+                      <tr><td style={{ ...td, ...mini }} colSpan={2}>Total · {fonteNota}</td><td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{formatBRL(somaN)}</td></tr>
+                    </tbody>
+                  </table>
+                )}
+        </div>
+      </div>
+      {veredito && <div style={{ fontSize: 12.5, color: veredito.cor }}>{veredito.t}</div>}
+      {onAbrirOrdem && lancadas != null && lancadas.length === 0 && <div><BotaoR pequeno onClick={onAbrirOrdem}>Abrir a compra para lançar as contas</BotaoR></div>}
+    </div>
+  );
+}
+
 function EtapasMini({ etapas }: { etapas: EtapaNota[] }) {
   return (
     <span style={{ display: "inline-flex", gap: 8, whiteSpace: "nowrap" }}>
