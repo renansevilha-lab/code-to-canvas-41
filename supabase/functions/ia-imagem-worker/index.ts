@@ -33,9 +33,9 @@
 // =============================================================================
 import {
   CORS, json, sb, carregarProduto, fotoReferencia, fotosReaisExtras, ehInstrucaoDoProduto, blocoInstrucoesOperador, templatesAtivos, guardrails, regrasImagem,
-  carregarContextos, preencher, extDoMime, sha256hex, deB64, dispararWorker, statusIa, BUCKET, type DB,
+  carregarContextos, preencher, extDoMime, sha256hex, deB64, dispararWorker, statusIa, BUCKET, BUCKET_CTX, type DB,
 } from "../_shared/ia.ts";
-import { ehBumi, layoutDoTipo, promptModoMarca, gerarCamada } from "../_shared/marca-bumi.ts";
+import { ehBumi, layoutDoTipo, promptModoMarca, gerarCamada, caminhoCamada } from "../_shared/marca-bumi.ts";
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const OPENAI_EDITS = "https://api.openai.com/v1/images/edits";
@@ -261,7 +261,8 @@ Deno.serve(async (req) => {
     // camada da marca: os textos ficam num JSON ao lado da cena; o app monta a arte e grava <cena>-marca.png
     if (layout && layout !== "nenhuma") {
       const camada = await gerarCamada(db, p, String(img.tipo ?? ""), layout, caminho, brief, r.titulo ?? null);
-      await db.storage.from(BUCKET).upload(`${caminho}.camada.json`, new TextEncoder().encode(JSON.stringify(camada)), { contentType: "application/json", upsert: true });
+      const g = await db.storage.from(BUCKET_CTX).upload(caminhoCamada(caminho), new TextEncoder().encode(JSON.stringify(camada)), { contentType: "application/json", upsert: true });
+      if (g.error) console.log(JSON.stringify({ evento: "ia_camada_nao_gravada", etapa: etapa.id, erro: g.error.message }));
     }
     await db.from("ia_rascunho_imagem").update({
       storage_path: caminho, prompt_usado: prompt, modelo: escolhido.id, status: "gerada", gerado_em: new Date().toISOString(),
@@ -277,8 +278,8 @@ Deno.serve(async (req) => {
       if (!count) {
         // arte da marca: some também a cena e os textos daquela versão
         const cenaAnt = anterior.replace(/-marca(-[0-9a-z]+)?\.png$/, ".png");
-        const lixo = cenaAnt !== anterior ? [anterior, cenaAnt, `${cenaAnt}.camada.json`] : [anterior, `${anterior}.camada.json`];
-        await db.storage.from(BUCKET).remove(lixo).catch(() => {});
+        await db.storage.from(BUCKET).remove(cenaAnt !== anterior ? [anterior, cenaAnt] : [anterior]).catch(() => {});
+        await db.storage.from(BUCKET_CTX).remove([caminhoCamada(cenaAnt)]).catch(() => {});
       }
     }
     const segundos = Math.round((Date.now() - t0) / 1000);

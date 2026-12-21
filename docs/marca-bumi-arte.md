@@ -5,8 +5,8 @@ marca Bumi (`ia_produto.marca` com "bumi"), a IA de imagem faz SÓ a fotografia 
 
 - **Servidor (`ia-imagem-worker` v6 + `_shared/marca-bumi.ts`):** produto Bumi → o prompt da foto ganha o "MODO MARCA
   BUMI" (ignora headline, ícones, selos e barras do prompt salvo; reserva o espaço da arte por layout; proíbe texto) e,
-  depois de gravar a cena, o modelo de texto escreve os textos da arte só com os benefícios do briefing → JSON ao lado
-  da cena: `<cena>.camada.json`. Layouts: capas Shopee/atacado = selo "preço de ATACADO" + barra de variações; capa
+  depois de gravar a cena, o modelo de texto escreve os textos da arte só com os benefícios do briefing → JSON em
+  `ia-contexto/marca/bumi/camadas/<cena>.json` (o bucket das fotos só aceita imagem). Layouts: capas Shopee/atacado = selo "preço de ATACADO" + barra de variações; capa
   ambientada com texto = selo de título; capa limpa = nenhuma; benefícios = manchete + 4 placas com ícone; CTA =
   manchete + foto real em círculo + chamada final; passo a passo = grade 2×2 com números e a foto real no quadro 2;
   demais (uso, lifestyle, emocional, detalhe…) = manchete + pílulas. Fotos sem IA (`manual_`, `anuncio_`) e a capa

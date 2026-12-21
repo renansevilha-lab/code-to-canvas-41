@@ -4,11 +4,14 @@
 // e a marca — títulos, placas, selos, pílulas — é aplicada pelo app em HTML com as
 // fontes e o logo oficiais (src/lib/marcaBumi.ts). Aqui: quem entra no modo, o que o
 // prompt da cena ganha (espaço livre para a arte) e os textos da camada (JSON gravado
-// ao lado da cena: <cena>.camada.json; a arte vira <cena>-marca-<versao>.png).
+// em ia-contexto/marca/bumi/camadas/<cena>.json; a arte vira <cena>-marca-<versao>.png).
 // =============================================================================
 import { claude, resolverModeloTexto, type DB, type Produto } from "./ia.ts";
 
 export type Layout = "atacado" | "titulo" | "beneficios" | "cta" | "passos" | "manchete" | "nenhuma";
+
+/** Textos da arte: no bucket ia-contexto (o ia-anuncios só aceita imagem). */
+export const caminhoCamada = (cena: string) => `marca/bumi/camadas/${cena}.json`;
 
 export function ehBumi(marca: string | null | undefined): boolean {
   return /bumi/i.test(marca ?? "");

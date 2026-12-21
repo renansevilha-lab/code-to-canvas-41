@@ -1,7 +1,7 @@
 // =============================================================================
 // Arte da marca Bumi (21/dez/2026, decisão do dono depois do teste lado a lado).
 // A IA de imagem faz só a fotografia (ia-imagem-worker, modo marca) e grava ao lado
-// da cena os textos da arte (<cena>.camada.json). Aqui o app monta a arte por cima da
+// da cena os textos da arte (ia-contexto/marca/bumi/camadas/<cena>.json). Aqui o app monta a arte por cima da
 // cena com as fontes, o logo e os adesivos oficiais (kit privado em ia-contexto,
 // marca/bumi/kit/) e grava <cena sem .png>-marca.png, que passa a ser a foto da linha
 // (aprovação e envio seguem iguais). Desenho: SVG com foreignObject → canvas → PNG,
@@ -19,6 +19,8 @@ export type Camada = {
   pilulas?: string[]; rodape?: string; passos?: string[]; nota?: string;
 };
 
+/** Textos da arte (o bucket das fotos só aceita imagem). */
+export const caminhoCamada = (cena: string) => `marca/bumi/camadas/${cena}.json`;
 export const ehBumi = (marca: string | null | undefined) => /bumi/i.test(marca ?? "");
 export const ehArteMarca = (path: string | null | undefined) => !!path && /-marca(-[0-9a-z]+)?\.png$/.test(path);
 /** Nome da arte com a "versão" dos textos: refazer a arte gera arquivo novo (a tela guarda o link pelo caminho). */
@@ -56,7 +58,7 @@ function carregarKit(): Promise<Record<string, string>> {
 
 /** Textos da arte gravados pelo worker; null = foto sem arte da marca. */
 export async function lerCamada(cena: string): Promise<Camada | null> {
-  const b = await baixar(BUCKET, `${cena}.camada.json`);
+  const b = await baixar("ia-contexto", caminhoCamada(cena));
   if (!b) return null;
   try { return JSON.parse(await b.text()) as Camada; } catch { return null; }
 }
@@ -184,7 +186,7 @@ export async function aplicarMarca(img: { id: string; storage_path: string }, sk
 /** Volta da arte para a cena (refazer a arte com textos novos). */
 export const cenaDaArte = (path: string) => path.replace(/-marca(-[0-9a-z]+)?\.png$/, ".png");
 export async function salvarCamada(cena: string, c: Camada) {
-  const up = await supabaseExternal.storage.from(BUCKET).upload(`${cena}.camada.json`,
+  const up = await supabaseExternal.storage.from("ia-contexto").upload(caminhoCamada(cena),
     new Blob([JSON.stringify(c)], { type: "application/json" }), { contentType: "application/json", upsert: true });
   if (up.error) throw up.error;
 }
