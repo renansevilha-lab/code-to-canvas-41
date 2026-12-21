@@ -64,7 +64,7 @@ export async function lerCamada(cena: string): Promise<Camada | null> {
 }
 
 // ---------------------------------------------------------------- desenho
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const esc = (s: string) => s.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const ICON: Record<string, string> = {
   folha: '<path d="M6 26C6 12 16 5 28 5c0 13-8 22-20 22M8 26 20 14" fill="none" stroke="#000" stroke-width="3.2" stroke-linecap="round"/>',
   gota: '<path d="M17 4C12 12 8 17 8 22a9 9 0 0 0 18 0c0-5-4-10-9-18z" fill="none" stroke="#000" stroke-width="3.2"/>',

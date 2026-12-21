@@ -83,6 +83,7 @@ Tipo da imagem: ${tipo}
 Beneficios permitidos (use SO estes, sem inventar e sem promessa medica): ${JSON.stringify(brief?.beneficios ?? [])}
 Angulo de venda: ${brief?.angulo ?? "(sem)"}
 Variacoes a venda: ${variacoes.length ? JSON.stringify(variacoes) : "(nenhuma)"}
+Sem emoji, sem hashtag, sem exclamacao dupla. Nao prometa nada que nao esteja nos beneficios permitidos.
 Responda SO com um JSON valido, sem comentario, neste formato:
 ${pedido(layout)}`;
   try {
@@ -90,8 +91,12 @@ ${pedido(layout)}`;
     const txt = await claude(modelo, [{ type: "text", text: instrucao }], 600);
     const m = txt.match(/\{[\s\S]*\}/);
     const j = m ? JSON.parse(m[0]) : {};
-    const curto = (s: unknown, n: number) => String(s ?? "").trim().slice(0, n);
-    if (Array.isArray(j.titulo)) base.titulo = j.titulo.slice(0, 2).map((s: unknown) => curto(s, 22)).filter(Boolean);
+    // sem emoji (as fontes da marca não têm) e manchete em maiúsculas
+    const curto = (s: unknown, n: number) => String(s ?? "").replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").replace(/\s+/g, " ").trim().slice(0, n);
+    const caixaAlta = layout !== "titulo";
+    if (Array.isArray(j.titulo)) base.titulo = j.titulo.slice(0, 2).map((s: unknown, i: number) => {
+      const t = curto(s, 22); return caixaAlta || i === 1 ? t.toLocaleUpperCase("pt-BR") : t.toLocaleLowerCase("pt-BR");
+    }).filter(Boolean);
     if (Array.isArray(j.itens)) base.itens = j.itens.slice(0, 4).map((i: Record<string, unknown>) => ({ icone: curto(i.icone, 12), titulo: curto(i.titulo, 24), sub: curto(i.sub, 30) }));
     if (Array.isArray(j.pilulas)) base.pilulas = j.pilulas.slice(0, 4).map((s: unknown) => curto(s, 22)).filter(Boolean);
     if (Array.isArray(j.passos)) base.passos = j.passos.slice(0, 4).map((s: unknown) => curto(s, 22));
