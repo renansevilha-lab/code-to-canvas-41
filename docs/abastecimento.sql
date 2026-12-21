@@ -8,12 +8,12 @@
 -- "o galpão cobre?".
 --
 -- Objetos: abast_config, abast_regra_classe, abast_estrategico, abast_classe, abast_relatorio_dia, abast_aviso,
---          abast_sku_norm(), abast_classificar(), abast_gerar(), abast_relatorio_atual(), abast_avisos().
+--          abast_sku_norm(), abast_vendas_fisico(), abast_classificar(), abast_gerar(), abast_relatorio_atual(), abast_avisos().
 -- Rotinas: abast-gerar-manha (08h02 BRT, classifica e gera) e abast-gerar-dia (11h08, 14h08, 17h08 BRT, só gera).
 --
 -- DESFAZER:
 --   select cron.unschedule('abast-gerar-manha'); select cron.unschedule('abast-gerar-dia');
---   drop function if exists abast_avisos(boolean, boolean), abast_relatorio_atual(), abast_gerar(boolean), abast_classificar(), abast_sku_norm(text);
+--   drop function if exists abast_avisos(boolean, boolean), abast_relatorio_atual(), abast_gerar(boolean), abast_classificar(), abast_vendas_fisico(date, date, date, date), abast_sku_norm(text);
 --   drop table if exists abast_aviso, abast_relatorio_dia, abast_classe, abast_estrategico, abast_regra_classe, abast_config;
 
 -- ───────────────────────────── tabelas ─────────────────────────────
@@ -125,6 +125,25 @@ language sql stable set search_path = public as $fn$
          then regexp_replace(p, '(_FBAA?|_FBM|-FBA| - HJ)$|^FBA-', '') else p end)
 $fn$;
 
+-- Vendas por produto físico: soma o SKU da Amazon ao produto certo e, se esse produto é um kit que as vendas não
+-- abriram (o fardo fechado FBA-15825, por exemplo), abre nos componentes (receita pelo peso do custo).
+create or replace function public.abast_vendas_fisico(p_de date, p_ate date, p_ant_de date, p_ant_ate date)
+returns table (sku text, valor_atual numeric, valor_anterior numeric, qtd_atual numeric)
+language sql stable set search_path = public as $fn$
+  with v as (
+    select abast_sku_norm(s.sku) sku, sum(s.valor_atual) va, sum(s.valor_anterior) vp, sum(s.qtd_atual) qa
+    from vendas_por_sku(p_de, p_ate, null, p_ant_de, p_ant_ate) s group by 1),
+  k as (
+    select kk.sku_kit, kk.sku_componente, kk.quantidade,
+      case when sum(kk.quantidade * coalesce(pc.custo, 0)) over (partition by kk.sku_kit) > 0
+           then kk.quantidade * coalesce(pc.custo, 0) / sum(kk.quantidade * coalesce(pc.custo, 0)) over (partition by kk.sku_kit)
+           else kk.quantidade / sum(kk.quantidade) over (partition by kk.sku_kit) end peso
+    from produto_kits kk left join produtos pc on pc.sku = kk.sku_componente)
+  select coalesce(k.sku_componente, v.sku), sum(v.va * coalesce(k.peso, 1)), sum(v.vp * coalesce(k.peso, 1)), sum(v.qa * coalesce(k.quantidade, 1))
+  from v left join k on k.sku_kit = v.sku
+  group by 1
+$fn$;
+
 -- ───────────────────────────── classificação (1x por dia) ─────────────────────────────
 create or replace function public.abast_classificar() returns jsonb
 language plpgsql security definer set search_path = public as $fn$
@@ -139,14 +158,14 @@ begin
   delete from abast_classe where escopo = 'empresa';
   insert into abast_classe (escopo, sku, curva, estrela, estrategico, queda, novo, v90, v90ant, v30, v30ant, q90, q30, q14, pct, posicao)
   with v90 as (
-    select abast_sku_norm(sku) sku, sum(valor_atual) v90, sum(valor_anterior) v90ant, sum(qtd_atual) q90
-    from vendas_por_sku(fim - (d - 1), fim, null, fim - (2 * d - 1), fim - d) group by 1),
+    select sku, sum(valor_atual) v90, sum(valor_anterior) v90ant, sum(qtd_atual) q90
+    from abast_vendas_fisico(fim - (d - 1), fim, fim - (2 * d - 1), fim - d) group by 1),
   v30 as (
-    select abast_sku_norm(sku) sku, sum(valor_atual) v30, sum(valor_anterior) v30ant, sum(qtd_atual) q30
-    from vendas_por_sku(fim - 29, fim, null, fim - 59, fim - 30) group by 1),
+    select sku, sum(valor_atual) v30, sum(valor_anterior) v30ant, sum(qtd_atual) q30
+    from abast_vendas_fisico(fim - 29, fim, fim - 59, fim - 30) group by 1),
   v14 as (
-    select abast_sku_norm(sku) sku, sum(qtd_atual) q14
-    from vendas_por_sku(fim - 13, fim, null, fim - 27, fim - 14) group by 1),
+    select sku, sum(qtd_atual) q14
+    from abast_vendas_fisico(fim - 13, fim, fim - 27, fim - 14) group by 1),
   est as (
     select p.sku from producao_parametros p
      where p.ativo and cfg.fabricados_estrategicos
@@ -279,7 +298,7 @@ begin
   -- fila Comprar, por fornecedor. Curva C só entra junto de fornecedor que já tem item A ou B para pedir.
   select coalesce(jsonb_agg(to_jsonb(f) - 'ordem' - 'fornecedor_tiny' order by f.ordem, f.valor desc), '[]') into v_comprar
   from (
-    select g.forn fornecedor, g.fornecedor_tiny, g.prazo, g.itens_n, g.unidades, round(g.valor, 2) valor, g.urgencia,
+    select g.forn fornecedor, g.fornecedor_tiny, g.prazo, g.itens_n, g.itens_destaque, g.unidades, round(g.valor, 2) valor, g.urgencia,
       case g.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end ordem,
       (select coalesce(jsonb_agg(jsonb_build_object('numero', o.numero, 'situacao', o.kanban_status, 'previsto', o.data_prevista) order by o.kanban_status, o.data_prevista), '[]')
          from compras_ordens o
@@ -289,14 +308,16 @@ begin
     from (
       select coalesce(b.forn, 'Sem fornecedor no cadastro') forn, max(b.fornecedor) fornecedor_tiny, max(b.prazo) prazo,
         count(*) itens_n, sum(b.sugestao) unidades, sum(b.sugestao * b.custo) valor,
-        (array_agg(b.urgencia order by case b.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end))[1] urgencia,
+        coalesce((array_agg(b.urgencia order by case b.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end)
+                  filter (where b.curva in ('A', 'B') or b.estrela or b.estrategico))[1], 'programar') urgencia,
+        count(*) filter (where b.curva in ('A', 'B') or b.estrela or b.estrategico) itens_destaque,
         jsonb_agg(jsonb_build_object(
           'sku', b.sku, 'nome', b.nome, 'curva', b.curva, 'estrela', b.estrela, 'estrategico', b.estrategico, 'queda', b.queda,
           'venda_dia', round(b.venda_dia, 1), 'galpao', b.galpao, 'confiavel', b.confiavel, 'saldo_motivo', b.saldo_motivo,
           'fulls', b.fulls, 'a_caminho', b.a_caminho, 'em_rascunho', b.em_rascunho, 'cobertura_dias', b.cobertura_dias,
           'alvo_dias', b.alvo_dias, 'falta', b.falta, 'sugestao', b.sugestao, 'multiplo', b.multiplo, 'custo', b.custo,
           'valor', round(b.sugestao * b.custo, 2), 'urgencia', b.urgencia)
-          order by case b.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end, b.curva, b.v90 desc) itens
+          order by case when b.curva = 'A' or b.estrela or b.estrategico then 0 when b.curva = 'B' then 1 else 2 end, b.v90 desc) itens
       from _abb b
       where not b.fabricado and b.falta > 0
         and (b.curva in ('A', 'B') or b.estrela or b.estrategico
@@ -473,7 +494,7 @@ begin
   select 'full_zero:' || (x->>'shop_id') || ':' || (x->>'sku') chave, 'full_zero' tipo, 'fulfilment' canal,
     format('**%s** · %s %s: zerou no Full vendendo %s por dia. %s', x->>'produto',
       case x->>'mk' when 'mercadolivre' then 'Mercado Livre' when 'amazon' then 'Amazon' when 'shopee' then 'Shopee' else x->>'mk' end,
-      x->>'empresa', x->>'und_dia',
+      x->>'empresa', replace(x->>'und_dia', '.', ','),
       case x->>'cobre' when 'sim' then 'O galpão cobre: incluir ' || (x->>'sugestao') || ' no envio.'
                        when 'parcial' then 'O galpão cobre só ' || (x->>'sugestao') || ' de ' || (x->>'necessidade') || '.'
                        when 'sem_contagem' then 'Galpão sem contagem: contar antes.'
@@ -542,6 +563,8 @@ revoke all on function public.abast_avisos(boolean, boolean) from public, anon, 
 revoke all on function public.abast_gerar(boolean) from public, anon;
 revoke all on function public.abast_relatorio_atual() from public, anon;
 revoke all on function public.abast_sku_norm(text) from public, anon;
+revoke all on function public.abast_vendas_fisico(date, date, date, date) from public, anon, authenticated;
+grant execute on function public.abast_vendas_fisico(date, date, date, date) to service_role;
 grant execute on function public.abast_gerar(boolean) to authenticated, service_role;
 grant execute on function public.abast_relatorio_atual() to authenticated, service_role;
 grant execute on function public.abast_sku_norm(text) to authenticated, service_role;
