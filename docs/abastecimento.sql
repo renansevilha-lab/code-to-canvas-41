@@ -8,6 +8,8 @@
 -- "o galpão cobre?".
 --
 -- Objetos: abast_config, abast_regra_classe, abast_estrategico, abast_classe, abast_relatorio_dia, abast_aviso,
+--          abast_cobertura, abast_insumo_contagem, abast_definir_cobertura(), abast_contar_fabricado(), abast_contar_insumo(),
+--          producao_estoque_acabado_base() (a conta do acabado sem a checagem de acesso; a de sempre virou só a porta),
 --          abast_sku_norm(), abast_vendas_fisico(), abast_classificar(), abast_gerar(), abast_relatorio_atual(), abast_avisos().
 -- Rotinas: abast-gerar-manha (08h02 BRT, classifica e gera) e abast-gerar-dia (11h08, 14h08, 17h08 BRT, só gera).
 --
@@ -91,6 +93,30 @@ create table if not exists public.abast_aviso (
   aberto boolean not null default true
 );
 
+-- Quantos dias de estoque queremos de um produto (tipo 'produto', chave = SKU) ou de uma matéria-prima (tipo 'insumo',
+-- chave = id do insumo). Sem linha = o padrão: a regra da classe para produto, 30 dias para matéria-prima.
+create table if not exists public.abast_cobertura (
+  tipo text not null check (tipo in ('produto', 'insumo')),
+  chave text not null,
+  dias int not null check (dias between 1 and 365),
+  por text,
+  em timestamptz not null default now(),
+  primary key (tipo, chave)
+);
+
+-- Contagem da matéria-prima feita na tela do Abastecimento. O saldo passa a ser: contado + entradas registradas depois
+-- - consumo dos lotes depois. Sem contagem, vale o saldo registrado na Produção (entradas - consumo).
+create table if not exists public.abast_insumo_contagem (
+  id bigserial primary key,
+  insumo_id bigint not null,
+  qtd numeric not null check (qtd >= 0),
+  em timestamptz not null default now(),
+  por text
+);
+create index if not exists abast_insumo_contagem_insumo on public.abast_insumo_contagem (insumo_id, em desc);
+
+alter table public.abast_cobertura enable row level security;
+alter table public.abast_insumo_contagem enable row level security;
 alter table public.abast_config enable row level security;
 alter table public.abast_regra_classe enable row level security;
 alter table public.abast_estrategico enable row level security;
@@ -101,7 +127,7 @@ alter table public.abast_aviso enable row level security;
 do $p$
 declare t text;
 begin
-  foreach t in array array['abast_config','abast_regra_classe','abast_estrategico','abast_classe','abast_relatorio_dia','abast_aviso'] loop
+  foreach t in array array['abast_config','abast_regra_classe','abast_estrategico','abast_classe','abast_relatorio_dia','abast_aviso','abast_cobertura','abast_insumo_contagem'] loop
     execute format('revoke all on public.%I from anon', t);
     execute format('grant select on public.%I to authenticated', t);
     execute format('grant all on public.%I to service_role', t);
@@ -233,7 +259,7 @@ declare
   cfg public.abast_config;
   hoje date := (now() at time zone 'America/Sao_Paulo')::date;
   v_comprar jsonb; v_produzir jsonb; v_full jsonb; v_contar jsonb; v_excesso jsonb; v_classes jsonb; v_envios jsonb;
-  v_produtos jsonb; v_contas jsonb; v jsonb;
+  v_produtos jsonb; v_contas jsonb; v_materia jsonb; v_mp_ordens jsonb; v jsonb;
 begin
   if auth.uid() is not null and not (tem_modulo('galpao') or tem_modulo('financeiro')) then
     raise exception 'sem acesso ao abastecimento';
@@ -263,7 +289,8 @@ begin
       coalesce(ful.un, 0) fulls,
       sf.saldo, sf.reservado, sf.disponivel, coalesce(sf.confiavel, false) confiavel, sf.fonte, sf.motivo saldo_motivo,
       coalesce(p.custo, 0) custo,
-      rg.cobertura_galpao_dias, rg.excesso_dias, rg.aviso, rg.contagem_dias
+      coalesce(cs.dias, rg.cobertura_galpao_dias) cobertura_galpao_dias, (cs.dias is not null) cobertura_propria,
+      rg.excesso_dias, rg.aviso, rg.contagem_dias
     from abast_classe c
     join produtos p on p.sku = c.sku
     join abast_regra_classe rg on rg.classe = c.curva
@@ -272,6 +299,7 @@ begin
     left join ful on ful.sku = c.sku
     left join op on op.sku = c.sku
     left join operacao_saldo_fisico() sf on sf.sku = c.sku
+    left join abast_cobertura cs on cs.tipo = 'produto' and cs.chave = c.sku
     where c.escopo = 'empresa'),
   y as (
     select x.*,
@@ -315,7 +343,7 @@ begin
           'sku', b.sku, 'nome', b.nome, 'curva', b.curva, 'estrela', b.estrela, 'estrategico', b.estrategico, 'queda', b.queda,
           'venda_dia', round(b.venda_dia, 1), 'galpao', b.galpao, 'confiavel', b.confiavel, 'saldo_motivo', b.saldo_motivo,
           'fulls', b.fulls, 'a_caminho', b.a_caminho, 'em_rascunho', b.em_rascunho, 'cobertura_dias', b.cobertura_dias,
-          'alvo_dias', b.alvo_dias, 'falta', b.falta, 'sugestao', b.sugestao, 'multiplo', b.multiplo, 'custo', b.custo,
+          'alvo_dias', b.alvo_dias, 'queremos_dias', b.cobertura_galpao_dias, 'queremos_proprio', b.cobertura_propria, 'falta', b.falta, 'sugestao', b.sugestao, 'multiplo', b.multiplo, 'custo', b.custo,
           'valor', round(b.sugestao * b.custo, 2), 'urgencia', b.urgencia)
           order by case when b.curva = 'A' or b.estrela or b.estrategico then 0 when b.curva = 'B' then 1 else 2 end, b.v90 desc) itens
       from _abb b
@@ -325,24 +353,78 @@ begin
                           and coalesce(b2.forn, '') = coalesce(b.forn, '')))
       group by 1) g) f;
 
+  -- matéria-prima: saldo (contado na tela, ou o registrado na Produção) e quanto cada saco usa
+  drop table if exists _abi;
+  create temp table _abi on commit drop as
+  select e.insumo_id,
+    case when c.id is not null then
+      c.qtd + coalesce((select sum(pe.quantidade) from producao_entrada pe where pe.insumo_id = e.insumo_id and pe.criado_em > c.em), 0)
+            - coalesce((select sum(pc.quantidade) from producao_consumo pc where pc.insumo_id = e.insumo_id and pc.em > c.em), 0)
+    else e.saldo end saldo,
+    case when c.id is not null then 'contagem' else 'registro' end origem, c.em contado_em, c.por contado_por
+  from view_producao_estoque e
+  left join lateral (select k.* from abast_insumo_contagem k where k.insumo_id = e.insumo_id order by k.em desc, k.id desc limit 1) c on true;
+
+  drop table if exists _abu;
+  create temp table _abu on commit drop as
+  select pp.sku, pp.farinha_id insumo_id, coalesce(fi.farinha_kg, pp.consumo_padrao_kg) * (1 - coalesce(pp.farinha2_pct, 0) / 100.0) por_saco
+    from producao_parametros pp left join view_producao_ficha fi on fi.sku = pp.sku where pp.ativo and pp.farinha_id is not null
+  union all
+  select pp.sku, pp.farinha2_id, coalesce(fi.farinha_kg, pp.consumo_padrao_kg) * pp.farinha2_pct / 100.0
+    from producao_parametros pp left join view_producao_ficha fi on fi.sku = pp.sku where pp.ativo and pp.farinha2_id is not null
+  union all
+  select pp.sku, pp.embalagem_padrao_id, 1 from producao_parametros pp where pp.ativo and pp.embalagem_padrao_id is not null
+  union all
+  select pp.sku, i.etiqueta_id, 1 from producao_parametros pp join producao_insumo i on i.id = pp.embalagem_padrao_id
+   where pp.ativo and i.precisa_etiqueta and i.etiqueta_id is not null;
+
   -- fila Produzir: o que fabricamos, com farinha e embalagem para a quantidade sugerida
   select coalesce(jsonb_agg(to_jsonb(f) order by case f.urgencia when 'agora' then 0 when 'semana' then 1 when 'programar' then 2 else 3 end, f.v90 desc), '[]') into v_produzir
   from (
     select b.sku, b.nome, b.curva, b.estrela, b.estrategico, b.queda, b.v90,
       round(b.venda_dia, 1) venda_dia, b.galpao, b.confiavel, b.saldo_motivo, b.fonte, b.fulls, b.a_caminho ordem_aberta,
-      b.cobertura_dias, b.alvo_dias, b.falta, b.sugestao sacos, b.urgencia,
+      b.cobertura_dias, b.alvo_dias, b.cobertura_galpao_dias queremos_dias, b.cobertura_propria queremos_proprio, b.falta, b.sugestao sacos, b.urgencia,
       fi.farinha, round(coalesce(ef.saldo, 0)) farinha_saldo_kg,
-      round(b.sugestao * coalesce(fi.farinha_kg, pp.consumo_padrao_kg)) farinha_precisa_kg,
-      (coalesce(ef.saldo, 0) >= b.sugestao * coalesce(fi.farinha_kg, pp.consumo_padrao_kg)) farinha_ok,
+      round(b.sugestao * coalesce(fi.farinha_kg, pp.consumo_padrao_kg) * (1 - coalesce(pp.farinha2_pct, 0) / 100.0)) farinha_precisa_kg,
+      (coalesce(ef.saldo, 0) >= b.sugestao * coalesce(fi.farinha_kg, pp.consumo_padrao_kg) * (1 - coalesce(pp.farinha2_pct, 0) / 100.0)) farinha_ok,
       fi.farinha2, case when pp.farinha2_id is not null then round(coalesce(ef2.saldo, 0)) end farinha2_saldo_kg,
       fi.embalagem, round(coalesce(ee.saldo, 0)) embalagem_saldo, (coalesce(ee.saldo, 0) >= b.sugestao) embalagem_ok
     from _abb b
     join producao_parametros pp on pp.sku = b.sku and pp.ativo
     left join view_producao_ficha fi on fi.sku = b.sku
-    left join view_producao_estoque ef on ef.insumo_id = pp.farinha_id
-    left join view_producao_estoque ef2 on ef2.insumo_id = pp.farinha2_id
-    left join view_producao_estoque ee on ee.insumo_id = pp.embalagem_padrao_id
+    left join _abi ef on ef.insumo_id = pp.farinha_id
+    left join _abi ef2 on ef2.insumo_id = pp.farinha2_id
+    left join _abi ee on ee.insumo_id = pp.embalagem_padrao_id
     where b.fabricado and b.q90 > 0 and (b.falta > 0 or not b.confiavel)) f;
+
+  -- aba Matéria-prima: saldo, uso por dia (venda dos produtos que usam), quanto dura e quanto falta comprar
+  select coalesce(jsonb_agg(to_jsonb(f) - 'ordem' order by f.ordem, f.nome), '[]') into v_materia
+  from (
+    select i.id insumo_id, i.nome, i.tipo, i.unidade, round(a.saldo, 1) saldo, a.origem saldo_origem, a.contado_em, a.contado_por,
+      round(coalesce(u.uso_dia, 0), 1) uso_dia,
+      case when u.uso_dia > 0 then round(greatest(a.saldo, 0) / u.uso_dia) end dura_dias,
+      coalesce(cs.dias, 30) queremos_dias, (cs.dias is not null) queremos_proprio, cfg.lead_time_padrao prazo,
+      greatest(ceil(coalesce(u.uso_dia, 0) * (coalesce(cs.dias, 30) + cfg.lead_time_padrao) - greatest(a.saldo, 0)), 0) falta,
+      case when coalesce(u.uso_dia, 0) <= 0 then 'sem_venda'
+           when greatest(a.saldo, 0) / u.uso_dia < cfg.lead_time_padrao then 'agora'
+           when greatest(a.saldo, 0) / u.uso_dia < cfg.lead_time_padrao + 7 then 'semana'
+           when u.uso_dia * (coalesce(cs.dias, 30) + cfg.lead_time_padrao) > greatest(a.saldo, 0) then 'programar'
+           else 'ok' end urgencia,
+      coalesce(u.produtos, '[]'::jsonb) produtos,
+      case when coalesce(u.uso_dia, 0) <= 0 then 9 when greatest(a.saldo, 0) / u.uso_dia < cfg.lead_time_padrao then 0
+           when greatest(a.saldo, 0) / u.uso_dia < cfg.lead_time_padrao + 7 then 1 else 2 end ordem
+    from producao_insumo i
+    join _abi a on a.insumo_id = i.id
+    left join (
+      select uu.insumo_id, sum(b.venda_dia * uu.por_saco) uso_dia,
+        jsonb_agg(jsonb_build_object('sku', b.sku, 'nome', b.nome, 'por_dia', round(b.venda_dia * uu.por_saco, 1)) order by b.venda_dia * uu.por_saco desc) produtos
+      from _abu uu join _abb b on b.sku = uu.sku where b.venda_dia > 0 group by 1) u on u.insumo_id = i.id
+    left join abast_cobertura cs on cs.tipo = 'insumo' and cs.chave = i.id::text
+    where i.ativo and i.tipo <> 'produto') f;
+
+  select coalesce(jsonb_agg(jsonb_build_object('numero', o.numero, 'fornecedor', o.fornecedor_nome, 'situacao', o.kanban_status, 'previsto', o.data_prevista) order by o.data_prevista), '[]') into v_mp_ordens
+  from compras_ordens o
+  where o.arquivada_em is null and o.kanban_status in ('orcamento', 'aguardando') and (o.numero like 'SUG-MP%' or o.categoria ilike '%mat%ria%prima%');
 
   -- fila Enviar ao Full: a reposição de hoje com a classe da conta e se o galpão cobre
   select coalesce(jsonb_agg(to_jsonb(f) order by f.mk, f.empresa, f.curva, f.venda_full desc nulls last), '[]') into v_full
@@ -446,6 +528,7 @@ begin
       'full_a_zerado', (select coalesce(sum((x->>'a_zerado')::numeric), 0) from jsonb_array_elements(v_contas) x),
       'full_unidades', (select coalesce(sum((x->>'unidades')::numeric), 0) from jsonb_array_elements(v_contas) x),
       'full_nao_cobre', (select coalesce(sum((x->>'galpao_nao_cobre')::numeric), 0) from jsonb_array_elements(v_contas) x),
+      'materia_agora', (select count(*) from jsonb_array_elements(v_materia) x where x->>'urgencia' = 'agora'),
       'contar', jsonb_array_length(v_contar),
       'contar_destaque', (select count(*) from jsonb_array_elements(v_contar) x where (x->>'ordem')::int = 0)),
     'regras', (select jsonb_agg(to_jsonb(r) order by r.classe) from abast_regra_classe r),
@@ -453,6 +536,8 @@ begin
     'classes', v_classes,
     'comprar', v_comprar,
     'produzir', v_produzir,
+    'materia', v_materia,
+    'materia_ordens', v_mp_ordens,
     'full', v_full,
     'full_contas', v_contas,
     'envios_abertos', v_envios,
@@ -611,3 +696,110 @@ revoke all on function public.abast_token_download() from public, anon, authenti
 revoke all on function public.abast_download_usar(text) from public, anon, authenticated;
 grant execute on function public.abast_token_download() to service_role;
 grant execute on function public.abast_download_usar(text) to service_role;
+
+-- ───────────────────────────── contagem do galpão e dias de estoque pela tela (21/dez/2026) ─────────────────────────────
+-- Pedido do dono: digitar a contagem do galpão na própria linha, escolher quantos dias de estoque queremos de cada
+-- produto (padrão 30) e ter uma aba só de matéria-prima.
+update public.abast_regra_classe set cobertura_galpao_dias = 30 where classe = 'C' and cobertura_galpao_dias = 20;
+
+-- A conta do estoque do acabado (contagem + lotes - vendas do galpão - envios ao Full) vira uma função interna, sem a
+-- checagem de acesso, para o agente usar. producao_estoque_acabado() continua igual por fora: confere o acesso e chama a
+-- interna. A interna é a própria definição antiga, copiada pelo banco (nada foi redigitado).
+do $r$
+declare def text; cab text; chk text := 'if not tem_modulo(''galpao'') then raise exception ''sem acesso à produção''; end if;';
+begin
+  if to_regprocedure('public.producao_estoque_acabado_base()') is null then
+    select pg_get_functiondef(p.oid) into def from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname = 'producao_estoque_acabado';
+    if position(chk in def) = 0 or position('AS $function$' in def) = 0 then raise exception 'producao_estoque_acabado mudou: confira antes de separar'; end if;
+    execute replace(replace(def, 'FUNCTION public.producao_estoque_acabado()', 'FUNCTION public.producao_estoque_acabado_base()'), chk, '');
+    cab := substring(def from 1 for position('AS $function$' in def) - 1);
+    execute cab || 'AS $w$ begin ' || chk || ' return query select * from public.producao_estoque_acabado_base(); end $w$';
+  end if;
+end $r$;
+revoke all on function public.producao_estoque_acabado_base() from public, anon, authenticated;
+grant execute on function public.producao_estoque_acabado_base() to service_role;
+
+-- Saldo físico: fabricado COM contagem passa a valer (antes, todo fabricado era "sem contagem").
+create or replace function public.operacao_saldo_fisico()
+returns table(sku text, fonte text, saldo numeric, reservado numeric, disponivel numeric, confiavel boolean, lido_em timestamptz, motivo text)
+language sql stable set search_path to 'public' as $function$
+  with sis as (
+    select s.sku, s.saldo::numeric saldo, s.ultimo_mov_em em
+      from view_estoque_sistema_saldo s join estoque_sistema_sku e on e.sku = s.sku and e.ativo),
+  fab as (select pp.sku from producao_parametros pp where pp.ativo),
+  fabc as (select b.sku, b.saldo::numeric saldo, b.contagem_em em from producao_estoque_acabado_base() b where b.contagem_em is not null),
+  tin as (
+    select t.sku, t.saldo::numeric saldo, t.saldo_reservado::numeric res, t.saldo_disponivel::numeric disp, t.atualizado_em em
+      from estoque_tiny t where t.deposito = 'Geral')
+  select p.sku,
+         case when sis.sku is not null then 'sistema' when fab.sku is not null then 'producao' when tin.sku is not null then 'tiny' else 'sem_leitura' end,
+         coalesce(sis.saldo, fabc.saldo, tin.saldo),
+         case when sis.sku is not null or fabc.sku is not null then 0 else coalesce(tin.res, 0) end,
+         coalesce(sis.saldo, fabc.saldo, tin.disp),
+         case when sis.sku is not null then true
+              when fabc.sku is not null then true
+              when fab.sku is not null then false
+              when tin.sku is not null then tin.saldo >= 0 and tin.em > now() - interval '60 hours'
+              else false end,
+         coalesce(sis.em, fabc.em, tin.em),
+         case when sis.sku is not null or fabc.sku is not null then null
+              when fab.sku is not null then 'fabricado aqui e sem contagem no galpão: o saldo do Tiny não vale'
+              when tin.sku is null then 'sem leitura do estoque no Tiny'
+              when tin.saldo < 0 then 'saldo negativo no Tiny'
+              when tin.em <= now() - interval '60 hours' then 'leitura do Tiny com mais de 2 dias' end
+    from produtos p
+    left join sis on sis.sku = p.sku left join fab on fab.sku = p.sku left join fabc on fabc.sku = p.sku left join tin on tin.sku = p.sku
+   where p.ativo and p.tipo = 'S';
+$function$;
+
+-- Dias de estoque que queremos. p_dias nulo ou 0 = volta ao padrão.
+create or replace function public.abast_definir_cobertura(p_tipo text, p_chave text, p_dias int, p_por text default null) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+begin
+  if auth.uid() is not null and not (tem_modulo('galpao') or tem_modulo('financeiro')) then raise exception 'sem acesso ao abastecimento'; end if;
+  if p_tipo not in ('produto', 'insumo') or coalesce(btrim(p_chave), '') = '' then raise exception 'informe o produto ou a matéria-prima'; end if;
+  if coalesce(p_dias, 0) <= 0 then
+    delete from abast_cobertura where tipo = p_tipo and chave = p_chave;
+    return jsonb_build_object('ok', true, 'padrao', true);
+  end if;
+  if p_dias > 365 then raise exception 'use até 365 dias'; end if;
+  insert into abast_cobertura (tipo, chave, dias, por, em) values (p_tipo, p_chave, p_dias, p_por, now())
+  on conflict (tipo, chave) do update set dias = excluded.dias, por = excluded.por, em = now();
+  return jsonb_build_object('ok', true, 'dias', p_dias);
+end $fn$;
+
+-- Contagem do galpão de um produto que fabricamos. Produto com estoque pelo sistema recebe um balanço no livro do
+-- sistema; os outros gravam a contagem da Produção (a mesma do botão Contar de lá). Produto comprado não entra aqui:
+-- o saldo dele é o do Tiny e o ajuste é em Operação › Estoque.
+create or replace function public.abast_contar_fabricado(p_sku text, p_qtd int, p_por text default null) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+begin
+  if auth.uid() is not null and not tem_modulo('galpao') then raise exception 'sem acesso para contar o galpão'; end if;
+  if p_qtd is null or p_qtd < 0 or p_qtd > 1000000 then raise exception 'quantidade inválida'; end if;
+  if exists (select 1 from estoque_sistema_sku e where e.sku = p_sku and e.ativo) then
+    perform estoque_sistema_lancar(p_sku, 'B', p_qtd, 'Contagem pelo Abastecimento' || coalesce(' (' || p_por || ')', ''));
+    return jsonb_build_object('ok', true, 'onde', 'sistema');
+  elsif exists (select 1 from producao_parametros pp where pp.sku = p_sku and pp.ativo) then
+    insert into producao_estoque_contagem (sku, qtd, em, por, obs) values (p_sku, p_qtd, now(), p_por, 'Contagem pelo Abastecimento');
+    return jsonb_build_object('ok', true, 'onde', 'producao');
+  end if;
+  raise exception 'este produto é comprado: o saldo dele é ajustado em Operação › Estoque';
+end $fn$;
+
+create or replace function public.abast_contar_insumo(p_insumo bigint, p_qtd numeric, p_por text default null) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+begin
+  if auth.uid() is not null and not tem_modulo('galpao') then raise exception 'sem acesso para contar a matéria-prima'; end if;
+  if p_qtd is null or p_qtd < 0 or p_qtd > 100000000 then raise exception 'quantidade inválida'; end if;
+  if not exists (select 1 from producao_insumo i where i.id = p_insumo and i.ativo and i.tipo <> 'produto') then raise exception 'matéria-prima não encontrada'; end if;
+  insert into abast_insumo_contagem (insumo_id, qtd, por) values (p_insumo, p_qtd, p_por);
+  return jsonb_build_object('ok', true);
+end $fn$;
+
+revoke all on function public.abast_definir_cobertura(text, text, int, text) from public, anon;
+revoke all on function public.abast_contar_fabricado(text, int, text) from public, anon;
+revoke all on function public.abast_contar_insumo(bigint, numeric, text) from public, anon;
+grant execute on function public.abast_definir_cobertura(text, text, int, text) to authenticated, service_role;
+grant execute on function public.abast_contar_fabricado(text, int, text) to authenticated, service_role;
+grant execute on function public.abast_contar_insumo(bigint, numeric, text) to authenticated, service_role;
