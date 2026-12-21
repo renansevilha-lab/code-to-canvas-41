@@ -1,0 +1,555 @@
+-- Agente de Abastecimento (20/dez/2026, decisões do dono: prepara e espera o clique; curva pela receita de 90 dias;
+-- estratégicos de partida = tudo o que fabricamos; mostra no sistema e manda dois PDFs por e-mail, Fulfillment e Compras).
+--
+-- Junta compras, produção e reposição do Full numa conta só, feita do fim para o começo:
+--   venda por dia (todos os canais, kit aberto) x (cobertura da classe + prazo)  -  (galpão + Fulls + a caminho)  =  falta
+-- O que falta de produto comprado vai para a fila Comprar (por fornecedor); o que falta de produto fabricado vai para a
+-- fila Produzir (com farinha e embalagem conferidas); a fila Enviar ao Full é a view_reposicao_full com a classe e com
+-- "o galpão cobre?".
+--
+-- Objetos: abast_config, abast_regra_classe, abast_estrategico, abast_classe, abast_relatorio_dia, abast_aviso,
+--          abast_sku_norm(), abast_classificar(), abast_gerar(), abast_relatorio_atual(), abast_avisos().
+-- Rotinas: abast-gerar-manha (08h02 BRT, classifica e gera) e abast-gerar-dia (11h08, 14h08, 17h08 BRT, só gera).
+--
+-- DESFAZER:
+--   select cron.unschedule('abast-gerar-manha'); select cron.unschedule('abast-gerar-dia');
+--   drop function if exists abast_avisos(boolean, boolean), abast_relatorio_atual(), abast_gerar(boolean), abast_classificar(), abast_sku_norm(text);
+--   drop table if exists abast_aviso, abast_relatorio_dia, abast_classe, abast_estrategico, abast_regra_classe, abast_config;
+
+-- ───────────────────────────── tabelas ─────────────────────────────
+
+create table if not exists public.abast_config (
+  id int primary key default 1 check (id = 1),
+  dias_curva int not null default 90,                 -- janela da curva A/B/C
+  corte_a numeric not null default 0.80,              -- curva A = até 80% da receita
+  corte_b numeric not null default 0.95,              -- curva B = até 95%
+  estrela_min_valor numeric not null default 1500,    -- Estrela: vendeu pelo menos isto em 30 dias...
+  estrela_crescimento numeric not null default 0.30,  -- ...e cresceu pelo menos isto sobre os 30 dias anteriores
+  queda_pct numeric not null default 0.40,            -- Em queda: caiu pelo menos isto em 30 dias
+  lead_time_padrao int not null default 15,           -- prazo do fornecedor sem cadastro
+  prazo_producao_dias int not null default 5,         -- prazo para produzir e ter o saco pronto
+  fabricados_estrategicos boolean not null default true,
+  atualizado_em timestamptz not null default now()
+);
+insert into public.abast_config (id) values (1) on conflict do nothing;
+
+create table if not exists public.abast_regra_classe (
+  classe text primary key check (classe in ('A','B','C')),
+  cobertura_galpao_dias int not null,   -- quanto guardar, fora o prazo do fornecedor
+  cobertura_full_dias int not null,     -- referência para o Full (a conta do Full segue a view_reposicao_full)
+  aviso text not null check (aviso in ('na_hora','diario','semanal')),
+  contagem_dias int not null,           -- de quanto em quanto tempo contar
+  excesso_dias int not null             -- acima disto vira excesso
+);
+insert into public.abast_regra_classe values
+  ('A', 30, 30, 'na_hora', 7, 90),
+  ('B', 30, 30, 'diario', 30, 120),
+  ('C', 20, 30, 'semanal', 90, 120)
+on conflict do nothing;
+
+-- Marcação manual do dono. Sem linha = vale a regra (fabricado é estratégico). estrategico = false tira um fabricado.
+create table if not exists public.abast_estrategico (
+  sku text primary key,
+  estrategico boolean not null default true,
+  motivo text,
+  por text,
+  em timestamptz not null default now()
+);
+
+-- Classificação do dia. escopo = 'empresa' (produto físico, kit aberto) ou o shop_id da conta do Full (SKU do anúncio).
+create table if not exists public.abast_classe (
+  escopo text not null,
+  sku text not null,
+  curva text not null check (curva in ('A','B','C')),
+  estrela boolean not null default false,
+  estrategico boolean not null default false,
+  queda boolean not null default false,
+  novo boolean not null default false,
+  v90 numeric not null default 0, v90ant numeric not null default 0,
+  v30 numeric not null default 0, v30ant numeric not null default 0,
+  q90 numeric not null default 0, q30 numeric not null default 0, q14 numeric not null default 0,
+  pct numeric not null default 0,
+  posicao int,
+  atualizado_em timestamptz not null default now(),
+  primary key (escopo, sku)
+);
+
+create table if not exists public.abast_relatorio_dia (
+  dia date primary key,
+  gerado_em timestamptz not null default now(),
+  payload jsonb not null
+);
+
+create table if not exists public.abast_aviso (
+  chave text primary key,
+  tipo text not null,
+  canal text not null,
+  texto text not null,
+  primeiro_em timestamptz not null default now(),
+  ultimo_em timestamptz not null default now(),
+  avisado_em timestamptz,
+  aberto boolean not null default true
+);
+
+alter table public.abast_config enable row level security;
+alter table public.abast_regra_classe enable row level security;
+alter table public.abast_estrategico enable row level security;
+alter table public.abast_classe enable row level security;
+alter table public.abast_relatorio_dia enable row level security;
+alter table public.abast_aviso enable row level security;
+
+do $p$
+declare t text;
+begin
+  foreach t in array array['abast_config','abast_regra_classe','abast_estrategico','abast_classe','abast_relatorio_dia','abast_aviso'] loop
+    execute format('revoke all on public.%I from anon', t);
+    execute format('grant select on public.%I to authenticated', t);
+    execute format('grant all on public.%I to service_role', t);
+    execute format('drop policy if exists abast_ler on public.%I', t);
+    execute format('create policy abast_ler on public.%I for select to authenticated using ((select tem_modulo(''galpao'')) or (select tem_modulo(''financeiro'')))', t);
+  end loop;
+  foreach t in array array['abast_config','abast_regra_classe','abast_estrategico'] loop
+    execute format('grant insert, update, delete on public.%I to authenticated', t);
+    execute format('drop policy if exists abast_editar on public.%I', t);
+    execute format('create policy abast_editar on public.%I for all to authenticated using ((select tem_modulo(''todos''))) with check ((select tem_modulo(''todos'')))', t);
+  end loop;
+end $p$;
+
+-- ───────────────────────────── SKU da Amazon → nosso produto ─────────────────────────────
+-- As vendas por produto contam 15742_FBA, FBA-15825 etc. como produtos à parte. Aqui voltam para o produto certo.
+create or replace function public.abast_sku_norm(p text) returns text
+language sql stable set search_path = public as $fn$
+  select coalesce(
+    (select max(m.sku_correto) from sku_mapeamento m where m.sku_origem = p),
+    case when exists (select 1 from produtos pr where pr.sku = regexp_replace(p, '(_FBAA?|_FBM|-FBA| - HJ)$|^FBA-', ''))
+         then regexp_replace(p, '(_FBAA?|_FBM|-FBA| - HJ)$|^FBA-', '') else p end)
+$fn$;
+
+-- ───────────────────────────── classificação (1x por dia) ─────────────────────────────
+create or replace function public.abast_classificar() returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare
+  cfg public.abast_config;
+  fim date := (now() at time zone 'America/Sao_Paulo')::date - 1;
+  d int;
+begin
+  select * into cfg from abast_config where id = 1;
+  d := cfg.dias_curva;
+
+  delete from abast_classe where escopo = 'empresa';
+  insert into abast_classe (escopo, sku, curva, estrela, estrategico, queda, novo, v90, v90ant, v30, v30ant, q90, q30, q14, pct, posicao)
+  with v90 as (
+    select abast_sku_norm(sku) sku, sum(valor_atual) v90, sum(valor_anterior) v90ant, sum(qtd_atual) q90
+    from vendas_por_sku(fim - (d - 1), fim, null, fim - (2 * d - 1), fim - d) group by 1),
+  v30 as (
+    select abast_sku_norm(sku) sku, sum(valor_atual) v30, sum(valor_anterior) v30ant, sum(qtd_atual) q30
+    from vendas_por_sku(fim - 29, fim, null, fim - 59, fim - 30) group by 1),
+  v14 as (
+    select abast_sku_norm(sku) sku, sum(qtd_atual) q14
+    from vendas_por_sku(fim - 13, fim, null, fim - 27, fim - 14) group by 1),
+  est as (
+    select p.sku from producao_parametros p
+     where p.ativo and cfg.fabricados_estrategicos
+       and not exists (select 1 from abast_estrategico e where e.sku = p.sku and not e.estrategico)
+    union
+    select e.sku from abast_estrategico e where e.estrategico),
+  u as (select sku from v90 where v90 > 0 union select sku from est),
+  j as (
+    select u.sku, coalesce(v90.v90, 0) v90, coalesce(v90.v90ant, 0) v90ant, coalesce(v90.q90, 0) q90,
+           coalesce(v30.v30, 0) v30, coalesce(v30.v30ant, 0) v30ant, coalesce(v30.q30, 0) q30, coalesce(v14.q14, 0) q14,
+           exists (select 1 from est where est.sku = u.sku) estrategico
+    from u left join v90 using (sku) left join v30 using (sku) left join v14 using (sku)
+    where exists (select 1 from produtos pr where pr.sku = u.sku)),
+  k as (
+    select j.*, sum(v90) over (order by v90 desc, sku) acum, sum(v90) over () tot,
+           row_number() over (order by v90 desc, sku) pos
+    from j)
+  select 'empresa', sku,
+    case when tot > 0 and v90 > 0 and (acum - v90) / tot < cfg.corte_a then 'A'
+         when tot > 0 and v90 > 0 and (acum - v90) / tot < cfg.corte_b then 'B' else 'C' end,
+    (v30 >= cfg.estrela_min_valor and v30 >= (1 + cfg.estrela_crescimento) * v30ant),
+    estrategico,
+    (v30ant >= cfg.estrela_min_valor and v30 <= (1 - cfg.queda_pct) * v30ant),
+    (v90 > 0 and v90ant = 0),
+    v90, v90ant, v30, v30ant, q90, q30, q14,
+    case when tot > 0 then round(100 * v90 / tot, 2) else 0 end, pos
+  from k;
+
+  -- por conta do Full: venda que saiu do CD em 30 dias; os selos vêm do produto físico
+  delete from abast_classe where escopo <> 'empresa';
+  insert into abast_classe (escopo, sku, curva, estrela, estrategico, queda, novo, v30, q30, pct, posicao)
+  with m as (
+    select shop_id::text escopo, sku, venda_full v, coalesce(un_full, 0) q
+    from mv_reposicao_margem_30d where coalesce(venda_full, 0) > 0),
+  k as (
+    select m.*, sum(v) over (partition by escopo order by v desc, sku) acum, sum(v) over (partition by escopo) tot,
+           row_number() over (partition by escopo order by v desc, sku) pos
+    from m),
+  b as (
+    select k.escopo, k.sku,
+           bool_or(coalesce(e.estrela, false)) estrela, bool_or(coalesce(e.estrategico, false)) estrategico,
+           bool_or(coalesce(e.queda, false)) queda, bool_or(coalesce(e.novo, false)) novo
+    from k
+    left join lateral (
+      select kk.sku_componente s from produto_kits kk where kk.sku_kit = k.sku
+      union all
+      select k.sku where not exists (select 1 from produto_kits kk where kk.sku_kit = k.sku)) x on true
+    left join abast_classe e on e.escopo = 'empresa' and e.sku = x.s
+    group by 1, 2)
+  select k.escopo, k.sku,
+    case when (k.acum - k.v) / k.tot < cfg.corte_a then 'A' when (k.acum - k.v) / k.tot < cfg.corte_b then 'B' else 'C' end,
+    b.estrela, b.estrategico, b.queda, b.novo, k.v, k.q, round(100 * k.v / k.tot, 2), k.pos
+  from k join b using (escopo, sku);
+
+  return jsonb_build_object(
+    'ate', fim,
+    'empresa', (select jsonb_object_agg(curva, n) from (select curva, count(*) n from abast_classe where escopo = 'empresa' group by 1) s),
+    'full_contas', (select count(distinct escopo) from abast_classe where escopo <> 'empresa'));
+end $fn$;
+
+-- ───────────────────────────── a conta única (várias vezes por dia) ─────────────────────────────
+create or replace function public.abast_gerar(p_classificar boolean default false) returns jsonb
+language plpgsql security definer set search_path = public set statement_timeout = '60s' as $fn$
+declare
+  cfg public.abast_config;
+  hoje date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_comprar jsonb; v_produzir jsonb; v_full jsonb; v_contar jsonb; v_excesso jsonb; v_classes jsonb; v_envios jsonb;
+  v_produtos jsonb; v_contas jsonb; v jsonb;
+begin
+  if auth.uid() is not null and not (tem_modulo('galpao') or tem_modulo('financeiro')) then
+    raise exception 'sem acesso ao abastecimento';
+  end if;
+  select * into cfg from abast_config where id = 1;
+  if p_classificar or not exists (select 1 from abast_classe where escopo = 'empresa' and atualizado_em > now() - interval '20 hours') then
+    perform abast_classificar();
+  end if;
+
+  -- base por produto físico
+  drop table if exists _abb;
+  create temp table _abb on commit drop as
+  with ful as (
+    select coalesce(k.sku_componente, ef.sku) sku,
+           sum((coalesce(ef.sellable, 0) + coalesce(ef.reserved, 0) + coalesce(ef.in_transit, 0)) * coalesce(k.quantidade, 1)) un
+    from estoque_fulfillment ef left join produto_kits k on k.sku_kit = ef.sku
+    group by 1),
+  op as (select sku, sum(greatest(falta, 0)) falta from view_producao_op where status = 'aberta' group by 1),
+  x as (
+    select c.sku, p.nome, c.curva, c.estrela, c.estrategico, c.queda, c.novo, c.v90, c.v30, c.v30ant, c.q90, c.q30, c.q14, c.pct, c.posicao,
+      (pp.sku is not null) fabricado,
+      cf.fornecedor, coalesce(cf.apelido, cf.fornecedor) forn,
+      case when pp.sku is not null then cfg.prazo_producao_dias else coalesce(cf.lead_time_dias, cfg.lead_time_padrao) end prazo,
+      greatest(coalesce(cf.multiplo_compra, 1), 1) multiplo,
+      case when pp.sku is not null then coalesce(op.falta, 0) else coalesce(cf.oc_aguardando, 0) end a_caminho,
+      coalesce(cf.oc_orcamento, 0) em_rascunho,
+      coalesce(ful.un, 0) fulls,
+      sf.saldo, sf.reservado, sf.disponivel, coalesce(sf.confiavel, false) confiavel, sf.fonte, sf.motivo saldo_motivo,
+      coalesce(p.custo, 0) custo,
+      rg.cobertura_galpao_dias, rg.excesso_dias, rg.aviso, rg.contagem_dias
+    from abast_classe c
+    join produtos p on p.sku = c.sku
+    join abast_regra_classe rg on rg.classe = c.curva
+    left join producao_parametros pp on pp.sku = c.sku and pp.ativo
+    left join view_cobertura_fornecedor cf on cf.sku = c.sku
+    left join ful on ful.sku = c.sku
+    left join op on op.sku = c.sku
+    left join operacao_saldo_fisico() sf on sf.sku = c.sku
+    where c.escopo = 'empresa'),
+  y as (
+    select x.*,
+      -- fabricado sem contagem: o saldo do Tiny não vale, a conta supõe galpão zerado e a tela manda contar
+      case when x.fonte = 'producao' and not x.confiavel then 0 else greatest(coalesce(x.disponivel, 0), 0) end galpao,
+      case when x.estrela then greatest(x.q30 / 30.0, x.q14 / 14.0)                                   -- em alta: ritmo dos últimos 14 dias
+           when coalesce(x.disponivel, 0) <= 0 then greatest(x.q30 / 30.0, x.q90 / cfg.dias_curva::numeric) -- em falta: a venda recente está deprimida
+           else x.q30 / 30.0 end venda_dia
+    from x),
+  z as (
+    select y.*, (y.galpao + y.fulls + y.a_caminho) tem,
+      (y.cobertura_galpao_dias + y.prazo) alvo_dias,
+      greatest(ceil(y.venda_dia * (y.cobertura_galpao_dias + y.prazo) - (y.galpao + y.fulls + y.a_caminho)), 0) falta
+    from y)
+  select z.*,
+    case when z.venda_dia > 0 then round(z.tem / z.venda_dia) end cobertura_dias,
+    (ceil(z.falta / z.multiplo) * z.multiplo) sugestao,
+    case when z.venda_dia <= 0 then 'sem_venda'
+         when z.tem / z.venda_dia < z.prazo then 'agora'
+         when z.tem / z.venda_dia < z.prazo + 7 then 'semana'
+         when z.falta > 0 then 'programar' else 'ok' end urgencia
+  from z;
+
+  -- fila Comprar, por fornecedor. Curva C só entra junto de fornecedor que já tem item A ou B para pedir.
+  select coalesce(jsonb_agg(to_jsonb(f) - 'ordem' - 'fornecedor_tiny' order by f.ordem, f.valor desc), '[]') into v_comprar
+  from (
+    select g.forn fornecedor, g.fornecedor_tiny, g.prazo, g.itens_n, g.unidades, round(g.valor, 2) valor, g.urgencia,
+      case g.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end ordem,
+      (select coalesce(jsonb_agg(jsonb_build_object('numero', o.numero, 'situacao', o.kanban_status, 'previsto', o.data_prevista) order by o.kanban_status, o.data_prevista), '[]')
+         from compras_ordens o
+        where o.arquivada_em is null and o.kanban_status in ('orcamento', 'aguardando')
+          and lower(btrim(o.fornecedor_nome)) = lower(btrim(g.fornecedor_tiny))) ordens,
+      g.itens
+    from (
+      select coalesce(b.forn, 'Sem fornecedor no cadastro') forn, max(b.fornecedor) fornecedor_tiny, max(b.prazo) prazo,
+        count(*) itens_n, sum(b.sugestao) unidades, sum(b.sugestao * b.custo) valor,
+        (array_agg(b.urgencia order by case b.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end))[1] urgencia,
+        jsonb_agg(jsonb_build_object(
+          'sku', b.sku, 'nome', b.nome, 'curva', b.curva, 'estrela', b.estrela, 'estrategico', b.estrategico, 'queda', b.queda,
+          'venda_dia', round(b.venda_dia, 1), 'galpao', b.galpao, 'confiavel', b.confiavel, 'saldo_motivo', b.saldo_motivo,
+          'fulls', b.fulls, 'a_caminho', b.a_caminho, 'em_rascunho', b.em_rascunho, 'cobertura_dias', b.cobertura_dias,
+          'alvo_dias', b.alvo_dias, 'falta', b.falta, 'sugestao', b.sugestao, 'multiplo', b.multiplo, 'custo', b.custo,
+          'valor', round(b.sugestao * b.custo, 2), 'urgencia', b.urgencia)
+          order by case b.urgencia when 'agora' then 0 when 'semana' then 1 else 2 end, b.curva, b.v90 desc) itens
+      from _abb b
+      where not b.fabricado and b.falta > 0
+        and (b.curva in ('A', 'B') or b.estrela or b.estrategico
+             or exists (select 1 from _abb b2 where not b2.fabricado and b2.falta > 0 and b2.curva in ('A', 'B')
+                          and coalesce(b2.forn, '') = coalesce(b.forn, '')))
+      group by 1) g) f;
+
+  -- fila Produzir: o que fabricamos, com farinha e embalagem para a quantidade sugerida
+  select coalesce(jsonb_agg(to_jsonb(f) order by case f.urgencia when 'agora' then 0 when 'semana' then 1 when 'programar' then 2 else 3 end, f.v90 desc), '[]') into v_produzir
+  from (
+    select b.sku, b.nome, b.curva, b.estrela, b.estrategico, b.queda, b.v90,
+      round(b.venda_dia, 1) venda_dia, b.galpao, b.confiavel, b.saldo_motivo, b.fonte, b.fulls, b.a_caminho ordem_aberta,
+      b.cobertura_dias, b.alvo_dias, b.falta, b.sugestao sacos, b.urgencia,
+      fi.farinha, round(coalesce(ef.saldo, 0)) farinha_saldo_kg,
+      round(b.sugestao * coalesce(fi.farinha_kg, pp.consumo_padrao_kg)) farinha_precisa_kg,
+      (coalesce(ef.saldo, 0) >= b.sugestao * coalesce(fi.farinha_kg, pp.consumo_padrao_kg)) farinha_ok,
+      fi.farinha2, case when pp.farinha2_id is not null then round(coalesce(ef2.saldo, 0)) end farinha2_saldo_kg,
+      fi.embalagem, round(coalesce(ee.saldo, 0)) embalagem_saldo, (coalesce(ee.saldo, 0) >= b.sugestao) embalagem_ok
+    from _abb b
+    join producao_parametros pp on pp.sku = b.sku and pp.ativo
+    left join view_producao_ficha fi on fi.sku = b.sku
+    left join view_producao_estoque ef on ef.insumo_id = pp.farinha_id
+    left join view_producao_estoque ef2 on ef2.insumo_id = pp.farinha2_id
+    left join view_producao_estoque ee on ee.insumo_id = pp.embalagem_padrao_id
+    where b.fabricado and b.q90 > 0 and (b.falta > 0 or not b.confiavel)) f;
+
+  -- fila Enviar ao Full: a reposição de hoje com a classe da conta e se o galpão cobre
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.mk, f.empresa, f.curva, f.venda_full desc nulls last), '[]') into v_full
+  from (
+    with r as (
+      select r.*, m.mc_pct_full, m.mc_pct_fora, m.venda_full
+      from view_reposicao_full r
+      left join mv_reposicao_margem_30d m on m.shop_id = r.shop_id and m.sku = r.sku
+      where coalesce(r.necessidade, 0) > 0 or (coalesce(r.und_dia, 0) > 0 and coalesce(r.estoque_full, 0) = 0)),
+    bs as (
+      select r.shop_id, r.sku,
+        bool_or(coalesce(b.fabricado, false)) fabricado, max(b.forn) forn,
+        bool_or(b.fonte = 'producao' and not b.confiavel) sem_contagem,
+        bool_or(coalesce(b.estrela, false)) estrela, bool_or(coalesce(b.estrategico, false)) estrategico
+      from r
+      left join lateral (
+        select kk.sku_componente s from produto_kits kk where kk.sku_kit = r.sku
+        union all
+        select r.sku where not exists (select 1 from produto_kits kk where kk.sku_kit = r.sku)) x on true
+      left join _abb b on b.sku = x.s
+      group by 1, 2)
+    select r.marketplace mk, r.empresa, r.shop_id::text shop_id, r.sku, r.produto, r.eh_kit,
+      coalesce(fc.curva, 'C') curva, bs.estrela, bs.estrategico,
+      round(r.und_dia, 1) und_dia, r.unidades_30d u30, coalesce(r.estoque_full, 0) estoque_full, coalesce(r.em_transito, 0) em_transito,
+      coalesce(r.em_envio_aberto, 0) envio_aberto, round(r.cobertura_atual_dias) cobertura_dias, r.cobertura_alvo_dias alvo_dias,
+      coalesce(r.prazo_envio_dias, 0) prazo_envio_dias, round(coalesce(r.necessidade, 0)) necessidade, round(coalesce(r.sugestao_envio, 0)) sugestao,
+      round(coalesce(r.estoque_empresa, 0)) galpao, round(r.venda_full) venda_full,
+      round(100 * r.mc_pct_full, 1) mc_full, round(100 * r.mc_pct_fora, 1) mc_fora,
+      (coalesce(fc.curva, 'C') = 'C' and not bs.estrela and not bs.estrategico and r.mc_pct_full is not null and r.mc_pct_fora is not null and r.mc_pct_full < r.mc_pct_fora) nao_repor,
+      case when bs.fabricado then 'produzir' else 'comprar' end origem, bs.forn fornecedor,
+      case when coalesce(r.necessidade, 0) <= 0 then 'ok'
+           when bs.sem_contagem then 'sem_contagem'
+           when coalesce(r.sugestao_envio, 0) >= coalesce(r.necessidade, 0) then 'sim'
+           when coalesce(r.sugestao_envio, 0) > 0 then 'parcial'
+           else 'nao' end cobre
+    from r
+    join bs on bs.shop_id = r.shop_id and bs.sku = r.sku
+    left join abast_classe fc on fc.escopo = r.shop_id::text and fc.sku = r.sku) f;
+
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.criado_em desc), '[]') into v_envios
+  from (select marketplace mk, coalesce(empresa, 'ACZ Pet') empresa, numero, status, total_unidades, data_envio_agendada, criado_em
+          from fulfillment_envios where status <> 'enviado' and arquivado_em is null order by criado_em desc limit 20) f;
+
+  -- saldo em que não dá para confiar (curva A, Estrela ou Estratégico primeiro)
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.ordem, f.v90 desc), '[]') into v_contar
+  from (
+    select b.sku, b.nome, b.curva, b.estrela, b.estrategico, b.v90, b.fonte, round(coalesce(b.disponivel, 0)) saldo_sistema, b.saldo_motivo motivo,
+      case when b.fabricado then 'produzir' else 'comprar' end fila, b.contagem_dias,
+      case when b.curva = 'A' or b.estrela or b.estrategico then 0 when b.curva = 'B' then 1 else 2 end ordem
+    from _abb b
+    where not b.confiavel and b.q30 > 0 and (b.curva in ('A', 'B') or b.estrela or b.estrategico)) f;
+
+  -- excesso no galpão, pela regra da classe (produto novo fica de fora)
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.valor_parado desc), '[]') into v_excesso
+  from (
+    select b.sku, b.nome, b.curva, b.galpao, round(b.venda_dia, 1) venda_dia, round(b.galpao / b.venda_dia) dias, b.excesso_dias,
+      round((b.galpao - b.venda_dia * b.excesso_dias) * b.custo) valor_parado
+    from _abb b
+    where b.confiavel and b.venda_dia > 0 and not b.novo and not b.estrategico
+      and b.galpao / b.venda_dia > b.excesso_dias and (b.galpao - b.venda_dia * b.excesso_dias) * b.custo >= 300
+    order by 8 desc limit 20) f;
+
+  -- classificação para a tela
+  select coalesce(jsonb_agg(to_jsonb(f) order by f.posicao), '[]') into v_produtos
+  from (
+    select b.sku, b.nome, b.curva, b.estrela, b.estrategico, b.queda, b.novo, round(b.v90) v90, b.pct, round(b.v30) v30, round(b.v30ant) v30ant, b.posicao,
+      case when b.fabricado then 'produzir' else 'comprar' end fila, b.forn fornecedor,
+      b.galpao, b.confiavel, b.cobertura_dias, b.urgencia
+    from _abb b where b.curva in ('A', 'B') or b.estrela or b.estrategico or b.queda) f;
+
+  select jsonb_build_object(
+    'curvas', (select jsonb_agg(to_jsonb(s) order by s.curva) from (
+        select curva, count(*) n, round(sum(v90)) receita, round(sum(pct), 1) pct,
+               count(*) filter (where estrela) estrelas, count(*) filter (where estrategico) estrategicos, count(*) filter (where queda) em_queda
+        from abast_classe where escopo = 'empresa' group by 1) s),
+    'atualizado_em', (select max(atualizado_em) from abast_classe where escopo = 'empresa'),
+    'produtos', v_produtos) into v_classes;
+
+  select coalesce(jsonb_agg(to_jsonb(s) order by s.venda desc), '[]') into v_contas
+  from (
+    select x->>'mk' mk, x->>'empresa' empresa, count(*) linhas,
+      count(*) filter (where x->>'curva' = 'A') curva_a,
+      count(*) filter (where x->>'curva' = 'A' and (x->>'estoque_full')::numeric = 0 and (x->>'und_dia')::numeric > 0) a_zerado,
+      count(*) filter (where (x->>'sugestao')::numeric > 0) com_envio, sum((x->>'sugestao')::numeric) unidades,
+      count(*) filter (where x->>'cobre' in ('nao', 'parcial')) galpao_nao_cobre,
+      coalesce(sum((x->>'venda_full')::numeric), 0) venda
+    from jsonb_array_elements(v_full) x group by 1, 2) s;
+
+  v := jsonb_build_object(
+    'versao', 1,
+    'dia', hoje,
+    'gerado_em', now(),
+    'resumo', jsonb_build_object(
+      'curva_a', (select count(*) from _abb where curva = 'A'),
+      'a_em_falta', (select count(*) from _abb where curva = 'A' and urgencia = 'agora'),
+      'destaque_em_falta', (select count(*) from _abb where (curva = 'A' or estrela or estrategico) and urgencia = 'agora'),
+      'fornecedores_agora', (select count(*) from jsonb_array_elements(v_comprar) x where x->>'urgencia' = 'agora'),
+      'comprar_valor', (select coalesce(sum((x->>'valor')::numeric), 0) from jsonb_array_elements(v_comprar) x),
+      'produzir_sacos', (select coalesce(sum((x->>'sacos')::numeric), 0) from jsonb_array_elements(v_produzir) x),
+      'produzir_itens', jsonb_array_length(v_produzir),
+      'full_a_zerado', (select coalesce(sum((x->>'a_zerado')::numeric), 0) from jsonb_array_elements(v_contas) x),
+      'full_unidades', (select coalesce(sum((x->>'unidades')::numeric), 0) from jsonb_array_elements(v_contas) x),
+      'full_nao_cobre', (select coalesce(sum((x->>'galpao_nao_cobre')::numeric), 0) from jsonb_array_elements(v_contas) x),
+      'contar', jsonb_array_length(v_contar),
+      'contar_destaque', (select count(*) from jsonb_array_elements(v_contar) x where (x->>'ordem')::int = 0)),
+    'regras', (select jsonb_agg(to_jsonb(r) order by r.classe) from abast_regra_classe r),
+    'config', to_jsonb(cfg),
+    'classes', v_classes,
+    'comprar', v_comprar,
+    'produzir', v_produzir,
+    'full', v_full,
+    'full_contas', v_contas,
+    'envios_abertos', v_envios,
+    'contar', v_contar,
+    'excesso', v_excesso);
+
+  insert into abast_relatorio_dia (dia, gerado_em, payload) values (hoje, now(), v)
+  on conflict (dia) do update set gerado_em = excluded.gerado_em, payload = excluded.payload;
+  delete from abast_relatorio_dia where dia < hoje - 60;
+  return v;
+end $fn$;
+
+-- leitura da tela e da tarefa do e-mail
+create or replace function public.abast_relatorio_atual() returns jsonb
+language plpgsql stable security definer set search_path = public as $fn$
+begin
+  if auth.uid() is not null and not (tem_modulo('galpao') or tem_modulo('financeiro')) then
+    raise exception 'sem acesso ao abastecimento';
+  end if;
+  return (select payload from abast_relatorio_dia order by dia desc limit 1);
+end $fn$;
+
+-- ───────────────────────────── avisos no Discord (só curva A, Estrela e Estratégico) ─────────────────────────────
+-- Um aviso por assunto. Sai uma mensagem por canal com tudo o que é novo; fecha sozinho quando o problema acaba e só
+-- volta a avisar se ficar 3 dias resolvido. p_silencio = marca como avisado sem mandar (usado na 1ª rodada).
+create or replace function public.abast_avisos(p_dry boolean default false, p_silencio boolean default false) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $fn$
+declare
+  v jsonb;
+  v_chave text := 'sb_publishable_p9wUZdS4TdWF6cRgP8QwEA_Rh5jhqmA';
+  r record; v_saida jsonb := '[]'; v_desc text;
+begin
+  if auth.uid() is not null then raise exception 'só a rotina chama'; end if;
+  select payload into v from abast_relatorio_dia order by dia desc limit 1;
+  if v is null then return jsonb_build_object('erro', 'sem relatório'); end if;
+
+  drop table if exists _aba;
+  create temp table _aba on commit drop as
+  select 'full_zero:' || (x->>'shop_id') || ':' || (x->>'sku') chave, 'full_zero' tipo, 'fulfilment' canal,
+    format('**%s** · %s %s: zerou no Full vendendo %s por dia. %s', x->>'produto',
+      case x->>'mk' when 'mercadolivre' then 'Mercado Livre' when 'amazon' then 'Amazon' when 'shopee' then 'Shopee' else x->>'mk' end,
+      x->>'empresa', x->>'und_dia',
+      case x->>'cobre' when 'sim' then 'O galpão cobre: incluir ' || (x->>'sugestao') || ' no envio.'
+                       when 'parcial' then 'O galpão cobre só ' || (x->>'sugestao') || ' de ' || (x->>'necessidade') || '.'
+                       when 'sem_contagem' then 'Galpão sem contagem: contar antes.'
+                       else 'O galpão não tem: depende de ' || case x->>'origem' when 'produzir' then 'produção.' else 'compra' || coalesce(' (' || (x->>'fornecedor') || ').', '.') end end) texto
+  from jsonb_array_elements(v->'full') x
+  where (x->>'curva' = 'A' or (x->>'estrela')::boolean or (x->>'estrategico')::boolean)
+    and (x->>'estoque_full')::numeric = 0 and (x->>'und_dia')::numeric >= 0.3
+    and (x->>'em_transito')::numeric = 0 and (x->>'envio_aberto')::numeric = 0
+  union all
+  select 'galpao_curto:' || (i->>'sku'), 'galpao_curto', 'compras',
+    format('**%s** (%s): dura %s dias e o fornecedor entrega em %s. Sugestão: %s unidades.', i->>'nome', f->>'fornecedor',
+      coalesce(i->>'cobertura_dias', '0'), f->>'prazo', i->>'sugestao')
+  from jsonb_array_elements(v->'comprar') f, jsonb_array_elements(f->'itens') i
+  where i->>'urgencia' = 'agora' and (i->>'curva' = 'A' or (i->>'estrela')::boolean or (i->>'estrategico')::boolean)
+  union all
+  select 'produzir_curto:' || (x->>'sku'), 'produzir_curto', 'producao',
+    format('**%s**: %s. Sugestão: %s sacos%s.', x->>'nome',
+      case when (x->>'confiavel')::boolean then 'dura ' || coalesce(x->>'cobertura_dias', '0') || ' dias' else 'galpão sem contagem' end,
+      x->>'sacos',
+      case when not (x->>'farinha_ok')::boolean then ' (falta farinha no sistema)' when not (x->>'embalagem_ok')::boolean then ' (falta embalagem no sistema)' else '' end)
+  from jsonb_array_elements(v->'produzir') x
+  where x->>'urgencia' = 'agora' and (x->>'curva' = 'A' or (x->>'estrela')::boolean or (x->>'estrategico')::boolean);
+
+  if p_dry then
+    return jsonb_build_object('dry', true,
+      'novos', (select coalesce(jsonb_agg(jsonb_build_object('chave', a.chave, 'canal', a.canal, 'texto', a.texto)), '[]')
+                  from _aba a left join abast_aviso w on w.chave = a.chave
+                 where w.chave is null or w.avisado_em is null or (not w.aberto and w.ultimo_em < now() - interval '3 days')),
+      'atuais', (select count(*) from _aba));
+  end if;
+
+  -- reabre quem ficou 3 dias resolvido; atualiza quem continua
+  update abast_aviso w set avisado_em = case when not w.aberto and w.ultimo_em < now() - interval '3 days' then null else w.avisado_em end,
+    aberto = true, ultimo_em = now(), texto = a.texto
+  from _aba a where a.chave = w.chave;
+  insert into abast_aviso (chave, tipo, canal, texto)
+  select a.chave, a.tipo, a.canal, a.texto from _aba a where not exists (select 1 from abast_aviso w where w.chave = a.chave);
+  update abast_aviso w set aberto = false where w.aberto and not exists (select 1 from _aba a where a.chave = w.chave);
+
+  if p_silencio then
+    update abast_aviso set avisado_em = now() where aberto and avisado_em is null;
+    return jsonb_build_object('silencio', true, 'marcados', (select count(*) from abast_aviso where aberto));
+  end if;
+
+  for r in
+    select canal, count(*) n, string_agg('• ' || texto, E'\n' order by tipo, texto) filter (where rn <= 10) linhas
+    from (select w.*, row_number() over (partition by canal order by tipo, texto) rn from abast_aviso w where w.aberto and w.avisado_em is null) q
+    group by canal
+  loop
+    v_desc := r.linhas || case when r.n > 10 then E'\n' || format('… e mais %s. A lista completa está em Abastecimento, no sistema.', r.n - 10) else '' end;
+    perform net.http_post(
+      url := 'https://vhogjofsxyhnyxdyglmq.supabase.co/functions/v1/discord-notify',
+      headers := jsonb_build_object('Content-Type', 'application/json', 'Authorization', 'Bearer ' || v_chave, 'apikey', v_chave),
+      body := jsonb_build_object('canal', r.canal, 'nivel', 'aviso',
+        'titulo', format('Abastecimento: %s %s', r.n, case when r.n = 1 then 'aviso novo' else 'avisos novos' end),
+        'descricao', v_desc, 'rodape', 'Curva A, Estrela e Estratégico. Fecha sozinho quando resolver.'),
+      timeout_milliseconds := 20000);
+    v_saida := v_saida || jsonb_build_object('canal', r.canal, 'n', r.n);
+  end loop;
+  update abast_aviso set avisado_em = now() where aberto and avisado_em is null;
+  return jsonb_build_object('enviados', v_saida);
+end $fn$;
+
+revoke all on function public.abast_classificar() from public, anon, authenticated;
+revoke all on function public.abast_avisos(boolean, boolean) from public, anon, authenticated;
+revoke all on function public.abast_gerar(boolean) from public, anon;
+revoke all on function public.abast_relatorio_atual() from public, anon;
+revoke all on function public.abast_sku_norm(text) from public, anon;
+grant execute on function public.abast_gerar(boolean) to authenticated, service_role;
+grant execute on function public.abast_relatorio_atual() to authenticated, service_role;
+grant execute on function public.abast_sku_norm(text) to authenticated, service_role;
+grant execute on function public.abast_classificar() to service_role;
+grant execute on function public.abast_avisos(boolean, boolean) to service_role;
+
+-- ───────────────────────────── rotinas ─────────────────────────────
+-- 08h02 BRT: classifica e gera (depois da leitura do estoque do Tiny e do Full). 11h08, 14h08 e 17h08: só gera e avisa.
+select cron.unschedule(jobid) from cron.job where jobname in ('abast-gerar-manha', 'abast-gerar-dia');
+select cron.schedule('abast-gerar-manha', '2 11 * * *', $c$select public.abast_gerar(true); select public.abast_avisos();$c$);
+select cron.schedule('abast-gerar-dia', '8 14,17,20 * * *', $c$select public.abast_gerar(false); select public.abast_avisos();$c$);
