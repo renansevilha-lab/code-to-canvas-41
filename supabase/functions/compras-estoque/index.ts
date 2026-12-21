@@ -1,5 +1,12 @@
 // ============================================================================
-// Edge Function: compras-estoque v9 (26/nov/2026)
+// Edge Function: compras-estoque v10 (21/dez/2026)
+// v10: a NOTA manda (pedido do dono, 21/dez). (1) O estoque entra com o CUSTO FORMADO desta compra
+//     (compras_custo_itens.custo_final); sem custo formado, com o valor da NOTA por unidade
+//     (compra_ordem_nf_qtd.valor ÷ qtd); só na falta dos dois, com o preço do pedido. O retorno diz
+//     de onde veio (preco_origem: custo | nota | pedido). (2) "Tem nota" deixou de ser verdade para
+//     toda ordem criada no app: vale nota aplicada (qtd_nf) ou compra criada pela própria nota (NF-…).
+//     (3) Lançar "pela nota, sem conferência" sem nota aplicada é RECUSADO (409): a quantidade do
+//     pedido não vale para o estoque.
 // v9: PREÇO NF EDITÁVEL por item (pedido do dono, 26/nov): precos={"sku":{"preco":18.02,"motivo":"..."}}
 //     substitui o preço unitário da NF/OC ANTES do rateio (valor = preço × unidades), então
 //     frete/IPI/ST/outras/desconto rateados por valor se redistribuem com o preço certo.
@@ -438,12 +445,12 @@ serve(async (req: Request) => {
   const ordem = oc as any;
 
   const { data: itens } = await sb.from("compra_ordem_itens")
-    .select("sku, descricao, tiny_produto_id, quantidade, qtd_recebida, qtd_nf, preco, so_na_nf").eq("ordem_tiny_id", ordemId);
+    .select("id, sku, descricao, tiny_produto_id, quantidade, qtd_recebida, qtd_nf, preco, so_na_nf").eq("ordem_tiny_id", ordemId);
   const lista = (itens ?? []) as any[];
   const temConferencia = lista.some((it) => Number(it.qtd_recebida || 0) > 0);
-  const temNf = ordemId < 0 || lista.some((it) => it.qtd_nf != null);
+  const temNf = (ordemId < 0 && String(ordem.numero ?? "").startsWith("NF-")) || lista.some((it) => it.qtd_nf != null);
   const avisos: Array<{ sku: string | null; motivo: string }> = [];
-  if (base === "nf" && !temNf) avisos.push({ sku: null, motivo: "esta OC não tem NF aplicada — a base é a quantidade PEDIDA na OC" });
+  if (base === "nf" && !temNf) avisos.push({ sku: null, motivo: "esta compra não tem nota aplicada: aplique a nota antes de lançar o estoque (a quantidade do pedido não vale)" });
   const validos: any[] = [];
   for (const it of lista) {
     const rec = base === "nf" ? Number(it.qtd_nf ?? it.quantidade ?? 0) : Number(it.qtd_recebida || 0);
@@ -505,13 +512,33 @@ serve(async (req: Request) => {
   const ja = new Map<string, number>();
   for (const r of (led ?? []) as any[]) ja.set(r.sku, (ja.get(r.sku) || 0) + Number(r.quantidade || 0));
 
+  // Custo da entrada: custo formado desta compra > valor da nota por unidade > preço do pedido.
+  const { data: cf } = await sb.from("compras_custo_itens").select("sku, custo_final").eq("ordem_tiny_id", ordemId);
+  const custoFormado = new Map<string, number>();
+  for (const r of (cf ?? []) as any[]) if (Number(r.custo_final) > 0) custoFormado.set(String(r.sku), Number(r.custo_final));
+  const { data: nq } = await sb.from("compra_ordem_nf_qtd").select("item_id, qtd, valor").eq("ordem_tiny_id", ordemId);
+  const skuDoItem = new Map<string, string>(lista.map((it) => [String(it.id), String(it.sku || "").trim()]));
+  const nfPorSku = new Map<string, { qtd: number; valor: number }>();
+  for (const r of (nq ?? []) as any[]) {
+    const sku = skuDoItem.get(String(r.item_id));
+    if (!sku || r.valor == null) continue;
+    const x = nfPorSku.get(sku) ?? { qtd: 0, valor: 0 };
+    x.qtd += Number(r.qtd || 0); x.valor += Number(r.valor || 0);
+    nfPorSku.set(sku, x);
+  }
+
   const plano: any[] = [];
   for (const [sku, a] of alvos) {
     const jaL = ja.get(sku) || 0;
     const delta = Math.round((a.recebido - jaL) * 1000) / 1000;
     if (delta < 0) avisos.push({ sku, motivo: `${base === "nf" ? "quantidade da NF" : "recebido"} (${a.recebido}) menor que o já lançado (${jaL}) — o app não estorna; ajuste no Tiny` });
-    const preco = a.recebido > 0 && a.valor > 0 ? Math.round((a.valor / a.recebido) * 10000) / 10000 : 0;
-    plano.push({ sku, id_tiny: a.id_tiny, nome: a.nome, origem: a.origem, recebido: a.recebido, ja_lancado: jaL, a_lancar: Math.max(0, delta), preco_unitario: preco });
+    const precoPedido = a.recebido > 0 && a.valor > 0 ? Math.round((a.valor / a.recebido) * 10000) / 10000 : 0;
+    const nfv = nfPorSku.get(sku);
+    const precoNota = nfv && nfv.qtd > 0 && nfv.valor > 0 ? Math.round((nfv.valor / nfv.qtd) * 10000) / 10000 : 0;
+    const formado = custoFormado.get(sku) ?? 0;
+    const preco = formado > 0 ? formado : precoNota > 0 ? precoNota : precoPedido;
+    const precoOrigem = formado > 0 ? "custo" : precoNota > 0 ? "nota" : precoPedido > 0 ? "pedido" : null;
+    plano.push({ sku, id_tiny: a.id_tiny, nome: a.nome, origem: a.origem, recebido: a.recebido, ja_lancado: jaL, a_lancar: Math.max(0, delta), preco_unitario: preco, preco_origem: precoOrigem });
   }
   plano.sort((x, y) => String(x.sku).localeCompare(String(y.sku)));
   const historico = ((led ?? []) as any[]).map((r) => ({ sku: r.sku, quantidade: Number(r.quantidade), lancado_por: r.lancado_por, lancado_em: r.lancado_em, base: r.base }));
@@ -525,6 +552,9 @@ serve(async (req: Request) => {
 
   if (modulo === "lancar") {
     const fila = plano.filter((x) => x.a_lancar > 0);
+    if (base === "nf" && !temNf) {
+      return json({ erro: "Esta compra não tem nota aplicada. O estoque entra pelo que a nota traz: aplique a nota à compra (ou conte a carga e lance pelo conferido).", ...resumo }, { status: 409 });
+    }
     if (!confirmar) return json({ modulo, precisa_confirmar: true, ...resumo, plano: fila });
     let token: string;
     try { token = await getToken(); } catch (e) { return json({ erro: (e as Error).message }, { status: 401 }); }

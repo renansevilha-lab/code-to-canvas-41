@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 // ============================================================================
 
 interface ItemPlano {
-  sku: string; nome: string | null; origem: string; recebido: number; ja_lancado: number; a_lancar: number; preco_unitario: number;
+  sku: string; nome: string | null; origem: string; recebido: number; ja_lancado: number; a_lancar: number; preco_unitario: number; preco_origem?: "custo" | "nota" | "pedido" | null;
 }
 type Base = "conferido" | "nf";
 interface Preview {
@@ -149,7 +149,14 @@ export function LancarEstoqueTiny({ ordemTinyId, numero, lancadoEm, lancadoPor, 
                     <td className="px-2 py-1.5 text-right tabular-nums">{formatNumber(p.recebido)}</td>
                     <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">{formatNumber(p.ja_lancado)}</td>
                     <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{formatNumber(p.a_lancar)}</td>
-                    <td className="px-2 py-1.5 text-right tabular-nums font-mono text-muted-foreground">{p.preco_unitario > 0 ? formatBRL(p.preco_unitario) : "—"}</td>
+                    <td className="px-2 py-1.5 text-right tabular-nums font-mono text-muted-foreground">
+                      {p.preco_unitario > 0 ? formatBRL(p.preco_unitario) : "—"}
+                      {p.preco_unitario > 0 && p.preco_origem && (
+                        <div className={cn("text-[10.5px] font-sans", p.preco_origem === "custo" ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400")}>
+                          {p.preco_origem === "custo" ? "custo formado" : p.preco_origem === "nota" ? "preço da nota · custo ainda não formado" : "preço do pedido · sem nota"}
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
