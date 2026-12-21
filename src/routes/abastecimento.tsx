@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { escreverEImprimir } from "@/components/producao/folhaControle";
 import { usePerfil } from "@/hooks/usePerfil";
+import { useFotos } from "@/components/relatorios/comum";
 import { cn } from "@/lib/utils";
 import {
   abastecimentoPdfHtml, dataCurta, ehDestaque, nomeConta, num, ordemClasse, passoFull, reais, rotuloUrgencia,
@@ -48,8 +49,18 @@ function Classe({ x }: { x: ComClasse }) {
   );
 }
 
-const Produto = ({ sku, nome }: { sku: string; nome: string }) => (
-  <div style={{ minWidth: 220 }}><span className="gz-code" style={{ color: "var(--pm-t3)", marginRight: 6 }}>{sku}</span>{nome}</div>
+/** Foto pequena do produto; sem foto (ou se o endereço falhar) fica o quadro vazio, para as linhas não pularem. */
+function Foto({ url, nome }: { url?: string; nome: string }) {
+  const [falhou, setFalhou] = useState(false);
+  const caixa = { width: 40, height: 40, borderRadius: 8, border: "1px solid var(--pm-b)", background: "var(--pm-gr)", flex: "none", objectFit: "cover" } as const;
+  if (!url || falhou) return <span aria-hidden="true" style={{ ...caixa, display: "inline-block" }} />;
+  return <img src={url} alt={nome} loading="lazy" decoding="async" referrerPolicy="no-referrer" style={caixa} onError={() => setFalhou(true)} />;
+}
+const Produto = ({ sku, nome, foto }: { sku: string; nome: string; foto?: string }) => (
+  <div className="flex items-center gap-3" style={{ minWidth: 260 }}>
+    <Foto key={foto ?? "sem"} url={foto} nome={nome} />
+    <div><span className="gz-code" style={{ color: "var(--pm-t3)", marginRight: 6 }}>{sku}</span>{nome}</div>
+  </div>
 );
 const dura = (d: number | null) => (d == null ? "—" : `${num(d)} d`);
 
@@ -115,6 +126,16 @@ function Abastecimento() {
   const produzir = useMemo(() => (p?.produzir ?? []).filter((x) => passaClasse(x, classe) && bate(x.sku, x.nome)), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
   const contar = useMemo(() => (p?.contar ?? []).filter((x) => passaClasse(x, classe) && bate(x.sku, x.nome)), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
   const produtos = useMemo(() => (p?.classes.produtos ?? []).filter((x) => passaClasse(x, classe) && bate(x.sku, x.nome)), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // fotos só dos produtos da aba aberta (a view tem milhares de linhas)
+  const skusDaAba = useMemo(() => (
+    aba === "full" ? full.map((x) => x.sku)
+      : aba === "comprar" ? comprar.flatMap((f) => f.itens.map((i) => i.sku))
+      : aba === "produzir" ? produzir.map((x) => x.sku)
+      : aba === "contar" ? contar.map((x) => x.sku)
+      : produtos.map((x) => x.sku)
+  ), [aba, full, comprar, produzir, contar, produtos]);
+  const fotos = useFotos(skusDaAba);
 
   const nAba: Record<Aba, number> = { full: full.length, comprar: comprar.length, produzir: produzir.length, contar: contar.length, classes: produtos.length };
   const rotAba: Record<Aba, string> = { full: "Enviar ao Full", comprar: "Comprar", produzir: "Produzir", contar: "Contar", classes: "Classes" };
@@ -194,7 +215,7 @@ function Abastecimento() {
                         <tbody>
                           {c.linhas.map((x) => (
                             <tr key={x.sku}>
-                              <td><Produto sku={x.sku} nome={x.produto} /></td>
+                              <td><Produto sku={x.sku} nome={x.produto} foto={fotos.get(x.sku)} /></td>
                               <td><Classe x={x} /></td>
                               <td className="r">{num(x.und_dia, 1)}</td>
                               <td className="r" style={x.estoque_full === 0 ? { color: "var(--pm-r)", fontWeight: 600 } : undefined}>{num(x.estoque_full)}</td>
@@ -243,7 +264,7 @@ function Abastecimento() {
                           <tbody>
                             {linhas.map((i) => (
                               <tr key={i.sku}>
-                                <td><Produto sku={i.sku} nome={i.nome} /></td>
+                                <td><Produto sku={i.sku} nome={i.nome} foto={fotos.get(i.sku)} /></td>
                                 <td><Classe x={i} /></td>
                                 <td className="r">{num(i.venda_dia, 1)}</td>
                                 <td className="r" style={i.confiavel ? undefined : { color: "var(--pm-am)" }} title={i.confiavel ? undefined : (i.saldo_motivo ?? "saldo não confiável")}>{num(i.galpao)}{i.confiavel ? "" : " ?"}</td>
@@ -281,7 +302,7 @@ function Abastecimento() {
                       <tbody>
                         {produzir.map((x) => (
                           <tr key={x.sku}>
-                            <td><Produto sku={x.sku} nome={x.nome} /></td>
+                            <td><Produto sku={x.sku} nome={x.nome} foto={fotos.get(x.sku)} /></td>
                             <td><Classe x={x} /></td>
                             <td className="r">{num(x.venda_dia, 1)}</td>
                             <td className="r" style={x.confiavel ? undefined : { color: "var(--pm-am)" }}>{x.confiavel ? num(x.galpao) : "sem contagem"}</td>
@@ -313,7 +334,7 @@ function Abastecimento() {
                       <tbody>
                         {contar.map((x) => (
                           <tr key={x.sku}>
-                            <td><Produto sku={x.sku} nome={x.nome} /></td>
+                            <td><Produto sku={x.sku} nome={x.nome} foto={fotos.get(x.sku)} /></td>
                             <td><Classe x={x} /></td>
                             <td className="r">{num(x.saldo_sistema)}</td>
                             <td>{x.motivo}</td>
@@ -344,7 +365,7 @@ function Abastecimento() {
                       {produtos.map((x) => (
                         <tr key={x.sku}>
                           <td className="r" style={{ color: "var(--pm-t3)" }}>{x.posicao}</td>
-                          <td><Produto sku={x.sku} nome={x.nome} /></td>
+                          <td><Produto sku={x.sku} nome={x.nome} foto={fotos.get(x.sku)} /></td>
                           <td><Classe x={x} /></td>
                           <td className="r">{reais(x.v90)}</td>
                           <td className="r">{num(x.pct, 1)}%</td>
