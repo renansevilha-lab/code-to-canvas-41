@@ -484,48 +484,80 @@ async function enviarMarketplaces(enviar: boolean, mkt: "shopee" | "ml" | "todos
   const vincM = new Map(vinculos.filter((x) => x.marketplace === "ml" && alvoM.has(x.sku)).map((x) => [`${x.conta}:${x.item_id}`, x.sku]));
   const linhas: any[] = []; let parou: string | null = null;
 
+  // 21/dez: a Shopee era lida 1 anúncio por vez (2-3 chamadas cada) e a rodada parava por tempo SEMPRE no mesmo ponto:
+  // os anúncios do fim da lista nunca eram conferidos e o ML nem rodava. Agora: dados básicos em lote (50 por chamada),
+  // variações 6 em paralelo, ordem que gira a cada rodada e o ML com orçamento próprio.
+  const limiteShopee = mkt === "shopee" ? ORCAMENTO_MS - 8000 : ORCAMENTO_MS - 20000;
   if (mkt !== "ml" && skusS.length) {
     const { shopee: itens } = await descobrirAnuncios(skusS, vinculos);
     const ctxs = new Map<number, CtxS>();
-    for (const { shop, item } of itens.values()) {
-      if (Date.now() - inicio > ORCAMENTO_MS - 8000) { parou = "tempo"; break; }
-      try {
-        if (!ctxs.has(shop)) ctxs.set(shop, await ctxShopee(shop));
-        const c = ctxs.get(shop)!;
-        const bi = await shopee(c, "GET", "/api/v2/product/get_item_base_info", { item_id_list: item });
-        const it = bi?.response?.item_list?.[0];
-        if (bi?.error || !it) { linhas.push({ mkt: "shopee", shop, item, erro: `não li o anúncio (${bi?.error ?? "não encontrado"})` }); continue; }
-        if (!["NORMAL", "UNLIST"].includes(String(it.item_status))) { linhas.push({ mkt: "shopee", shop, item, pulado: `situação ${it.item_status}` }); continue; }
-        const trocas: { model_id: number; sku: string; hoje: number | null; vai: number }[] = [];
-        if (it.has_model) {
-          const mlst = await shopee(c, "GET", "/api/v2/product/get_model_list", { item_id: item });
-          if (mlst?.error) { linhas.push({ mkt: "shopee", shop, item, erro: `não li as variações (${mlst.error})` }); continue; }
-          for (const m of (mlst?.response?.model ?? []) as any[]) {
-            const sk = vincS.get(`${shop}:${item}:${m.model_id}`) ?? String(m.model_sku ?? "").trim();
-            const al = alvoS.get(sk); if (!al) continue;
-            trocas.push({ model_id: Number(m.model_id), sku: sk, hoje: somaVendedor(m), vai: al.disponivel });
-          }
-        } else {
-          const sk = vincS.get(`${shop}:${item}:`) ?? String(it.item_sku ?? "").trim();
-          const al = alvoS.get(sk);
-          if (al) trocas.push({ model_id: 0, sku: sk, hoje: somaVendedor(it), vai: al.disponivel });
+    const porLoja = new Map<number, number[]>();
+    for (const { shop, item } of itens.values()) { const l = porLoja.get(shop) ?? []; l.push(item); porLoja.set(shop, l); }
+    const giro = Math.floor(Date.now() / 600_000);
+    for (const [shop, lista] of porLoja) {
+      if (parou) break;
+      const ord = [...lista].sort((x, y) => x - y);
+      const k = ord.length ? giro % ord.length : 0;
+      const fila = [...ord.slice(k), ...ord.slice(0, k)];
+      let c: CtxS;
+      try { if (!ctxs.has(shop)) ctxs.set(shop, await ctxShopee(shop)); c = ctxs.get(shop)!; }
+      catch (e) { linhas.push({ mkt: "shopee", shop, erro: String((e as Error).message ?? e).slice(0, 200) }); continue; }
+      for (let i = 0; i < fila.length; i += 50) {
+        if (Date.now() - inicio > limiteShopee) { parou = "tempo"; break; }
+        const bloco = fila.slice(i, i + 50);
+        const bi = await shopee(c, "GET", "/api/v2/product/get_item_base_info", { item_id_list: bloco.join(",") });
+        if (bi?.error) { for (const item of bloco) linhas.push({ mkt: "shopee", shop, item, erro: `não li o anúncio (${bi.error})` }); continue; }
+        const infos = new Map<number, any>(((bi?.response?.item_list ?? []) as any[]).map((x) => [Number(x.item_id), x]));
+        const comModelo: number[] = [];
+        for (const item of bloco) { const it = infos.get(item); if (it?.has_model && ["NORMAL", "UNLIST"].includes(String(it.item_status))) comModelo.push(item); }
+        const modelos = new Map<number, any>();
+        for (let j = 0; j < comModelo.length; j += 6) {
+          if (Date.now() - inicio > limiteShopee) { parou = "tempo"; break; }
+          const r = await Promise.all(comModelo.slice(j, j + 6).map((item) => shopee(c, "GET", "/api/v2/product/get_model_list", { item_id: item }).catch((e) => ({ error: String(e) }))));
+          comModelo.slice(j, j + 6).forEach((item, n) => modelos.set(item, r[n]));
         }
-        const mudar = trocas.filter((t) => t.hoje !== t.vai);
-        const linha: any = { mkt: "shopee", shop, item, nome: String(it.item_name ?? "").slice(0, 80), situacao: it.item_status, variacoes: trocas, mudam: mudar.length };
-        if (enviar && mudar.length) {
-          const corpo = { item_id: item, stock_list: mudar.map((t) => ({ model_id: t.model_id, seller_stock: [{ stock: t.vai }] })) };
-          const r = await shopee(c, "POST", "/api/v2/product/update_stock", corpo);
-          const falhas = (r?.response?.failure_list ?? []) as any[];
-          linha.enviado = !r?.error && !falhas.length;
-          if (r?.error || falhas.length) linha.erro = r?.error ? `${r.error} ${r.message ?? ""}`.trim() : falhas.map((x) => `${x.model_id}: ${x.failed_reason}`).join(" · ");
-          await db.from("debug_fulfillment").insert({ modulo: "estoque-envio-shopee", etapa: `${shop}:${item}`, status_http: linha.enviado ? 200 : 400, resultado: { enviado: corpo, de: mudar, resposta: r } });
+        for (const item of bloco) {
+          if (Date.now() - inicio > limiteShopee) { parou = "tempo"; break; }
+          try {
+            const it = infos.get(item);
+            if (!it) { linhas.push({ mkt: "shopee", shop, item, erro: "não li o anúncio (não encontrado)" }); continue; }
+            if (!["NORMAL", "UNLIST"].includes(String(it.item_status))) { linhas.push({ mkt: "shopee", shop, item, pulado: `situação ${it.item_status}` }); continue; }
+            const trocas: { model_id: number; sku: string; hoje: number | null; vai: number }[] = [];
+            if (it.has_model) {
+              const mlst = modelos.get(item);
+              if (!mlst) continue; // não deu tempo de ler: fica para a próxima rodada
+              if (mlst?.error) { linhas.push({ mkt: "shopee", shop, item, erro: `não li as variações (${mlst.error})` }); continue; }
+              for (const m of (mlst?.response?.model ?? []) as any[]) {
+                const sk = vincS.get(`${shop}:${item}:${m.model_id}`) ?? String(m.model_sku ?? "").trim();
+                const al = alvoS.get(sk); if (!al) continue;
+                trocas.push({ model_id: Number(m.model_id), sku: sk, hoje: somaVendedor(m), vai: al.disponivel });
+              }
+            } else {
+              const sk = vincS.get(`${shop}:${item}:`) ?? String(it.item_sku ?? "").trim();
+              const al = alvoS.get(sk);
+              if (al) trocas.push({ model_id: 0, sku: sk, hoje: somaVendedor(it), vai: al.disponivel });
+            }
+            const mudar = trocas.filter((t) => t.hoje !== t.vai);
+            const linha: any = { mkt: "shopee", shop, item, nome: String(it.item_name ?? "").slice(0, 80), situacao: it.item_status, variacoes: trocas, mudam: mudar.length };
+            if (enviar && mudar.length) {
+              const corpo = { item_id: item, stock_list: mudar.map((t) => ({ model_id: t.model_id, seller_stock: [{ stock: t.vai }] })) };
+              const r = await shopee(c, "POST", "/api/v2/product/update_stock", corpo);
+              const falhas = (r?.response?.failure_list ?? []) as any[];
+              linha.enviado = !r?.error && !falhas.length;
+              if (r?.error || falhas.length) linha.erro = r?.error ? `${r.error} ${r.message ?? ""}`.trim() : falhas.map((x) => `${x.model_id}: ${x.failed_reason}`).join(" · ");
+              await db.from("debug_fulfillment").insert({ modulo: "estoque-envio-shopee", etapa: `${shop}:${item}`, status_http: linha.enviado ? 200 : 400, resultado: { enviado: corpo, de: mudar, resposta: r } });
+            }
+            linhas.push(linha);
+          } catch (e) { linhas.push({ mkt: "shopee", shop, item, erro: String((e as Error).message ?? e).slice(0, 200) }); }
         }
-        linhas.push(linha);
-      } catch (e) { linhas.push({ mkt: "shopee", shop, item, erro: String((e as Error).message ?? e).slice(0, 200) }); }
+        if (parou) break;
+      }
     }
   }
 
-  if (mkt !== "shopee" && skusM.length && !parou) {
+  const parouShopee = parou;
+  if (mkt !== "shopee" && skusM.length) {
+    parou = null;
     const { mlb: lista } = await descobrirAnuncios(skusM, vinculos);
     const tokens = new Map<string, string>(); const upsFeitos = new Set<string>();
     for (const x of lista.values()) {
@@ -580,6 +612,7 @@ async function enviarMarketplaces(enviar: boolean, mkt: "shopee" | "ml" | "todos
 
   const erros = linhas.filter((l) => l.erro);
   if (enviar && erros.length) await avisar("Envio de estoque aos marketplaces: falhou", erros.slice(0, 10).map((l) => `• ${l.mkt === "ml" ? "ML" : "Shopee"} ${l.item} (conta ${l.shop}): ${l.erro}`), "aviso");
+  if (parouShopee && !parou) parou = "tempo (Shopee)";
   return { ok: true, enviar, mkt, parou, produtos, kits_fora: fora, anuncios: linhas,
     mudaram: linhas.reduce((t, l) => t + (l.mudam ?? 0), 0), enviados: linhas.filter((l) => l.enviado).length, erros: erros.length };
 }
