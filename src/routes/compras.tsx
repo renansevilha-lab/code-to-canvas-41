@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, Archive, ArrowLeft, Boxes, Check, CheckCircle2, FileText, FileUp, Layers, Loader2,
@@ -29,6 +29,9 @@ import type { NfPronta } from "@/components/compras/EntradaNfXml";
 import { ProtecaoPacking } from "@/components/fulfillment/ui/Packing";
 import { HostDialogosSep, confirmarSep } from "@/components/separacao/ui/dialogos";
 import { ProcessoCompras } from "@/components/compras/processo/ProcessoCompras";
+import { type NfXml, parseNfe } from "@/lib/nfe";
+import { chamarEmissor } from "@/lib/fiscal";
+import { carregarNfTiny } from "@/lib/nfTiny";
 import { BotaoR } from "@/components/compras/ui/pecas";
 import { ordemEhMateriaPrima } from "@/components/compras/processo/dados";
 import { EntradaPorNf, type NotaParaEntrada } from "@/components/producao/EntradaPorNf";
@@ -303,7 +306,10 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
   const ehAdm = !!perfil?.modulos.includes("todos");
-  const [confId, setConfId] = useState<number | null>(null);
+  const [confId, setConfIdSt] = useState<number | null>(null);
+  // rascunho que já tem nota do fornecedor abre na tela da compra (aplicar a nota, conferir), não na do rascunho
+  const [comoCompra, setComoCompra] = useState(false);
+  const setConfId = (id: number | null, forcar = false) => { setComoCompra(forcar); setConfIdSt(id); };
   const [aba, setAbaSt] = useState<AbaCompras>(lerAbaCompras);
   const [buscaNotas, setBuscaNotas] = useState<string | undefined>(undefined);
   const setAba = (v: AbaCompras) => {
@@ -435,7 +441,7 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
     <div className="pm-ui" style={{ color: "var(--pm-t)", fontSize: 13, padding: "18px 24px 40px", display: "flex", flexDirection: "column", gap: 14, maxWidth: 1600, margin: "0 auto" }}>
       <HostDialogosSep />
       <NovaEntradaNf open={novaNf} onOpenChange={setNovaNf} onCriada={(id) => { void qc.invalidateQueries({ queryKey: ["compras"] }); setConfId(id); }} />
-      {confId !== null && ehRascunhoSugestao(ordens.find((o) => o.tiny_id === confId)) ? (
+      {confId !== null && !comoCompra && ehRascunhoSugestao(ordens.find((o) => o.tiny_id === confId)) ? (
         <RascunhoCompra tinyId={confId} onVoltar={() => { setConfId(null); void qc.invalidateQueries({ queryKey: ["compras", "quadro"] }); }} />
       ) : confId !== null ? (
         <ConferenciaOrdem tinyId={confId} onVoltar={() => { setConfId(null); void qc.invalidateQueries({ queryKey: ["compras", "quadro"] }); }}
@@ -464,13 +470,13 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
               visao={aba} ordens={ordens} carregando={quadroQ.isLoading} erro={quadroQ.error ? (quadroQ.error as Error).message : null}
               veValor={veServicos} autor={perfil?.nome ?? null}
               sincronizando={sincronizando} onSincronizar={() => void sincronizar()}
-              onAbrir={setConfId} onChegou={(o) => void chegou(o)}
+              onAbrir={(id, forcar) => setConfId(id, !!forcar)} onChegou={(o) => void chegou(o)}
               onNovaEntrada={() => setNovaNf(true)} onIrNotas={(b) => { setBuscaNotas(b); setAbaSt("notas"); }}
             />
           ) : aba === "servicos" && veServicos ? (
             <NotasServico autor={perfil?.nome ?? null} ehAdm={ehAdm} />
           ) : (
-            <NotasEntrada key={buscaNotas ?? "todas"} buscaInicial={buscaNotas} ordens={ordens} autor={perfil?.nome ?? null} onAbrirOrdem={setConfId} onDarEntrada={() => setNovaNf(true)} />
+            <NotasEntrada key={buscaNotas ?? "todas"} buscaInicial={buscaNotas} ordens={ordens} autor={perfil?.nome ?? null} onAbrirOrdem={(id) => setConfId(id, true)} onDarEntrada={() => setNovaNf(true)} />
           )}
         </>
       )}
@@ -812,6 +818,11 @@ function QuadroCompras({ onAbrir, onUsarNovo }: { onAbrir: (tinyId: number) => v
 // Conferência de uma ordem (estilo packing do Fulfillment)
 // ============================================================================
 
+interface NotaDaCompra {
+  numero: string; valor: number; dia: string | null; tiny: NotaParaEntrada | null;
+  nfTinyId: number | null; chave: string | null; completo: boolean;
+}
+
 function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
   tinyId: number; onVoltar: () => void;
   /** visual novo (OrdemNova); a tela de sempre fica de reserva */
@@ -823,6 +834,8 @@ function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
   const [salvandoFim, setSalvandoFim] = useState(false);
   const [xmlAberto, setXmlAberto] = useState(false);
   const [nfPronta, setNfPronta] = useState<NfPronta | null>(null);
+  const [xmlPronto, setXmlPronto] = useState<NfXml | null>(null);
+  const autoAplicou = useRef<number | null>(null);
   const [excluindo, setExcluindo] = useState(false);
   const [confirmaExcluir, setConfirmaExcluir] = useState(false);
 
@@ -900,24 +913,60 @@ function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
   const notasLigQ = useQuery({
     queryKey: ["compras", "notas-da-ordem", tinyId],
     enabled: !!novo,
-    queryFn: async (): Promise<Array<{ numero: string; valor: number; dia: string | null; tiny: NotaParaEntrada | null }>> => {
-      const out: Array<{ numero: string; valor: number; dia: string | null; tiny: NotaParaEntrada | null }> = [];
+    queryFn: async (): Promise<NotaDaCompra[]> => {
+      const out: NotaDaCompra[] = [];
       const t = await supabaseExternal.from("compras_nf_entrada")
         .select("tiny_id, numero, serie, chave_acesso, data_emissao, fornecedor_nome, fornecedor_cnpj, valor, valor_frete, itens_qtd")
         .eq("ordem_tiny_id", tinyId).eq("ignorar", false);
       type NfT = { tiny_id: number; numero: string | null; serie: string | null; chave_acesso: string | null; data_emissao: string | null; fornecedor_nome: string | null; fornecedor_cnpj: string | null; valor: number | null; valor_frete: number | null; itens_qtd: number | null };
       for (const n of (t.data ?? []) as NfT[]) {
-        out.push({ numero: (n.numero ?? "").replace(/^0+/, "") || "s/n", valor: num(n.valor), dia: n.data_emissao, tiny: { tipo: "tiny", nota: n } });
+        out.push({ numero: (n.numero ?? "").replace(/^0+/, "") || "s/n", valor: num(n.valor), dia: n.data_emissao, tiny: { tipo: "tiny", nota: n }, nfTinyId: n.tiny_id, chave: n.chave_acesso, completo: false });
       }
-      const r = await supabaseExternal.from("nfe_recebidas" as never).select("chave, valor, dh_emi").eq("ordem_tiny_id", tinyId);
-      for (const n of ((r.error ? [] : r.data ?? []) as unknown as Array<{ chave: string; valor: number | null; dh_emi: string | null }>)) {
+      const r = await supabaseExternal.from("nfe_recebidas" as never).select("chave, valor, dh_emi, completo").eq("ordem_tiny_id", tinyId);
+      for (const n of ((r.error ? [] : r.data ?? []) as unknown as Array<{ chave: string; valor: number | null; dh_emi: string | null; completo: boolean | null }>)) {
         const numero = String(Number(n.chave.slice(25, 34)));
-        if (!out.some((x) => x.numero === numero)) out.push({ numero, valor: num(n.valor), dia: n.dh_emi ? n.dh_emi.slice(0, 10) : null, tiny: null });
+        const ja = out.find((x) => x.numero === numero);
+        if (ja) { ja.chave = ja.chave ?? n.chave; ja.completo = ja.completo || !!n.completo; }
+        else out.push({ numero, valor: num(n.valor), dia: n.dh_emi ? n.dh_emi.slice(0, 10) : null, tiny: null, nfTinyId: null, chave: n.chave, completo: !!n.completo });
+      }
+      // nota do Tiny que a Receita também entregou: o XML completo traz a unidade (fardo, caixa)
+      const semXml = out.filter((x) => x.chave && !x.completo).map((x) => x.chave as string);
+      if (semXml.length) {
+        const c = await supabaseExternal.from("nfe_recebidas" as never).select("chave, completo").in("chave", semXml);
+        for (const x of ((c.error ? [] : c.data ?? []) as unknown as Array<{ chave: string; completo: boolean | null }>)) {
+          const alvo = out.find((o) => o.chave === x.chave);
+          if (alvo) alvo.completo = !!x.completo;
+        }
       }
       return out;
     },
   });
   const [mpAberto, setMpAberto] = useState(false);
+
+  // Notas ligadas a esta compra que ainda não foram aplicadas (a nota manda na conferência e no estoque).
+  // (número anotado na compra; chave de 44 dígitos vira o número da nota)
+  const jaAplicadas = new Set((ordem?.nf_numero ?? "").split(/[,;\s]+/).map((x) => x.replace(/\D/g, ""))
+    .map((d) => (d.length === 44 ? String(Number(d.slice(25, 34))) : d.replace(/^0+/, ""))).filter(Boolean));
+  // compra criada a partir da própria nota ("Dar entrada por nota"): as quantidades já são as da nota
+  const criadaPelaNota = tinyId < 0 && (ordem?.numero ?? "").startsWith("NF-");
+  const notaPendente = pelaNf || criadaPelaNota ? null : (notasLigQ.data ?? []).find((n) => !jaAplicadas.has(n.numero)) ?? null;
+
+  useEffect(() => {
+    if (!novo || !ordem || !notaPendente || itensQ.isLoading || autoAplicou.current === tinyId) return;
+    if (ordem.kanban_status === "concluida" || ordem.kanban_status === "divergente") return;
+    autoAplicou.current = tinyId;
+    void aplicarNotaLigada();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [novo, tinyId, ordem?.kanban_status, notaPendente?.numero, itensQ.isLoading]);
+
+  // nota aplicada a um rascunho: o pedido foi feito, sai de orçamento
+  useEffect(() => {
+    if (novo && ordem && pelaNf && ordem.kanban_status === "orcamento") {
+      void salvarOrdem({ kanban_status: "aguardando" }).then(() => qc.invalidateQueries({ queryKey: ["compras", "quadro"] }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [novo, pelaNf, ordem?.kanban_status]);
+
 
   function patchLocal(id: string, patch: Partial<ItemOrdem>) {
     qc.setQueryData<ItemOrdem[]>(["compras", "itens", tinyId], (old) =>
@@ -1073,8 +1122,8 @@ function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
 
   const dialogos = (
     <>
-      <EntradaNfXml ordem={ordem} itens={itens} open={xmlAberto} nfPronta={nfPronta}
-        onOpenChange={(o) => { setXmlAberto(o); if (!o) setNfPronta(null); }} />
+      <EntradaNfXml ordem={ordem} itens={itens} open={xmlAberto} nfPronta={nfPronta} xmlPronto={xmlPronto}
+        onOpenChange={(o) => { setXmlAberto(o); if (!o) { setNfPronta(null); setXmlPronto(null); } }} />
 
       <AlertDialog open={confirmaExcluir} onOpenChange={setConfirmaExcluir}>
         <AlertDialogContent>
@@ -1245,6 +1294,29 @@ function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
   const sugeridos = Object.fromEntries((sugQ.data ?? []).map((x) => [x.sku, x.sugestao]));
   const sugeridosFora = (sugQ.data ?? []).filter((x) => !skusPedido.has(x.sku));
 
+  // Abre o diálogo que aplica a nota: XML completo da Receita quando existe (traz a unidade: fardo, caixa),
+  // senão a nota do espelho do Tiny, senão pede o arquivo XML. Com a nota já aplicada, serve para rever o vínculo.
+  async function aplicarNotaLigada() {
+    const lista = notasLigQ.data ?? [];
+    const n = lista.find((x) => !jaAplicadas.has(x.numero)) ?? lista[0];
+    if (!n) { setXmlAberto(true); return; }
+    try {
+      if (n.chave && n.completo) {
+        const r = await chamarEmissor({ modulo: "arquivo", tipo: "xml", chave: n.chave });
+        if (!r) return;
+        if (!r.ok) throw new Error(`não consegui ler o XML (erro ${r.status})`);
+        setNfPronta(null); setXmlPronto(parseNfe(await r.text())); setXmlAberto(true);
+      } else if (n.nfTinyId != null) {
+        setXmlPronto(null); setNfPronta(await carregarNfTiny(n.nfTinyId)); setXmlAberto(true);
+      } else {
+        toast.warning(`O XML completo da nota ${n.numero} ainda não chegou da Receita`, { description: "Se tiver o arquivo XML, suba agora; senão, tente de novo mais tarde." });
+        setNfPronta(null); setXmlPronto(null); setXmlAberto(true);
+      }
+    } catch (e) {
+      toast.error("Não consegui abrir a nota", { description: (e as Error).message });
+    }
+  }
+
   async function chegouAqui() {
     await salvarOrdem({ kanban_status: "conferencia", conferencia_iniciada_em: new Date().toISOString(), conferencia_iniciada_por: perfil?.nome ?? null });
     void qc.invalidateQueries({ queryKey: ["compras", "quadro"] });
@@ -1299,7 +1371,7 @@ function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
       <OrdemNova
         sugeridos={sugeridos} sugeridosFora={sugeridosFora} materiaPrima={materiaPrima}
         notasLigadas={(notasLigQ.data ?? []).map((n) => ({ numero: n.numero, valor: n.valor, dia: n.dia }))}
-        onChegou={() => void chegouAqui()} onEsperarSaldo={(s) => void esperarSaldo(s)}
+        onChegou={() => void chegouAqui()} onEsperarSaldo={(s) => void esperarSaldo(s)} onAplicarNota={() => void aplicarNotaLigada()}
         ordem={oq} itens={itens as ItemTela[]} fotos={fotosQ.data ?? {}} embalagens={embQ.data ?? {}}
         ordens={ordens ?? []} ehAdm={ehAdm} autor={perfil?.nome ?? null} salvandoFim={salvandoFim}
         onVoltar={onVoltar}
@@ -1311,9 +1383,11 @@ function ConferenciaOrdem({ tinyId, onVoltar, novo, ordens, onUsarAntigo }: {
         onNfNumero={(nf) => void salvarOrdem({ nf_numero: nf })}
         onFeitoNoTiny={(passo) => void feitoNoTiny(passo)}
         onUsarAntigo={() => onUsarAntigo?.()}
-        slotEstoque={materiaPrima
+        slotEstoque={notaPendente
+          ? <BotaoR pequeno tom="primario" onClick={() => void aplicarNotaLigada()} title="O estoque entra pelo que a nota traz">Aplicar a nota {notaPendente.numero} antes do estoque</BotaoR>
+          : materiaPrima
           ? <BotaoR pequeno tom={ordem.estoque_lancado_em ? "contorno" : "primario"} onClick={() => setMpAberto(true)}>Entrada na Produção</BotaoR>
-          : <LancarEstoqueTiny ordemTinyId={tinyId} numero={ordem.numero} lancadoEm={ordem.estoque_lancado_em} lancadoPor={ordem.estoque_lancado_por} />}
+          : <LancarEstoqueTiny ordemTinyId={tinyId} numero={ordem.numero} lancadoEm={ordem.estoque_lancado_em} lancadoPor={ordem.estoque_lancado_por} semNota={!pelaNf && !criadaPelaNota} />}
         slotContas={<ContasDaNf ordemTinyId={tinyId} fornecedorId={ordem.fornecedor_id} />}
         slotCusto={<FormacaoCusto ordemTinyId={tinyId} numero={ordem.numero} />}
         slotDivergencia={<DivergenciaOcNf ordem={ordem} />}

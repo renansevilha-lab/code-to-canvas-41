@@ -25,7 +25,8 @@ export interface ProcessoComprasProps {
   autor: string | null;
   sincronizando: boolean;
   onSincronizar: () => void;
-  onAbrir: (tinyId: number) => void;
+  /** comoCompra = abre a tela da compra mesmo se ainda for rascunho (já tem nota do fornecedor) */
+  onAbrir: (tinyId: number, comoCompra?: boolean) => void;
   onChegou: (o: OrdemQuadro) => void;
   onNovaEntrada: () => void;
   onIrNotas: (busca?: string) => void;
@@ -73,7 +74,7 @@ export function ProcessoCompras(p: ProcessoComprasProps) {
   const cont = (pp: Papel) => proc.linhas.filter((l) => pp === "tudo" || papelDe(l.grupo) === pp).length;
 
   function abrir(l: LinhaProc) {
-    if (l.tipo === "ordem" && l.ordem) p.onAbrir(l.ordem.tiny_id);
+    if (l.tipo === "ordem" && l.ordem) p.onAbrir(l.ordem.tiny_id, temNotaDe(l.ordem, proc.ligadas));
     else if (l.tipo === "sugestao" && l.forn) {
       if (/^sem fornecedor/i.test(l.fornecedor)) window.location.assign("/abastecimento?aba=comprar");
       else setMontar(l.forn);
@@ -109,7 +110,7 @@ export function ProcessoCompras(p: ProcessoComprasProps) {
       if (erro) { toast.error("Não consegui ligar a nota", { description: erro }); return; }
       toast.success("Nota ligada ao pedido", { description: "Abra a compra para aplicar a nota à conferência." });
       proc.recarregar();
-      p.onAbrir(ped.tiny_id);
+      p.onAbrir(ped.tiny_id, true);
       return;
     }
     abrir(l);

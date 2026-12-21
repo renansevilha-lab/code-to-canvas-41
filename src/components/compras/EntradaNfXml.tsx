@@ -73,6 +73,40 @@ interface Linha {
   nota: string | null; // conversão de unidade aplicada / aviso
 }
 
+/** Busca um produto do nosso cadastro por SKU ou nome, para a linha da nota que não está no pedido. */
+function BuscaProduto({ onEscolher }: { onEscolher: (sku: string, nome: string) => void }) {
+  const [txt, setTxt] = useState("");
+  const [achados, setAchados] = useState<Array<{ sku: string; nome: string | null }> | null>(null);
+  useEffect(() => {
+    const q = txt.trim();
+    if (q.length < 2) { setAchados(null); return; }
+    let vivo = true;
+    const t = setTimeout(async () => {
+      const limpo = q.replace(/[%,()]/g, " ");
+      const { data } = await supabaseExternal.from("produtos").select("sku, nome")
+        .eq("ativo", true).or(`sku.ilike.${limpo}%,nome.ilike.%${limpo.split(/\s+/).join("%")}%`).order("sku").limit(8);
+      if (vivo) setAchados((data ?? []) as Array<{ sku: string; nome: string | null }>);
+    }, 300);
+    return () => { vivo = false; clearTimeout(t); };
+  }, [txt]);
+  return (
+    <div className="flex flex-col gap-1">
+      <Input value={txt} onChange={(e) => setTxt(e.target.value)} placeholder="Trocar o produto: SKU ou nome" className="h-8 text-xs" />
+      {achados && (
+        <div className="rounded-md border bg-background max-h-44 overflow-y-auto">
+          {achados.length === 0 && <div className="px-2 py-1.5 text-[11px] text-muted-foreground">Nenhum produto ativo com esse SKU ou nome.</div>}
+          {achados.map((p) => (
+            <button key={p.sku} type="button" className="block w-full text-left px-2 py-1.5 text-[11.5px] hover:bg-muted"
+              onClick={() => { onEscolher(p.sku, p.nome ?? ""); setTxt(""); setAchados(null); }}>
+              <b className="font-mono">{p.sku}</b> · {p.nome}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const IGNORAR = "__ignorar__";
 const NOVO = "__novo__";
 const normNf = (s: string | null | undefined) => String(s ?? "").trim().replace(/^0+/, "");
@@ -101,13 +135,15 @@ function casar(x: ItemXml, oc: ItemEntrada[]): { item: ItemEntrada | null; metod
 }
 
 export function EntradaNfXml({
-  ordem, itens, open, onOpenChange, nfPronta,
+  ordem, itens, open, onOpenChange, nfPronta, xmlPronto,
 }: {
   ordem: OrdemEntrada;
   itens: ItemEntrada[];
   open: boolean;
   onOpenChange: (o: boolean) => void;
   nfPronta?: NfPronta | null;
+  /** XML completo que o sistema já tem (nota lida da Receita): abre sem pedir o arquivo */
+  xmlPronto?: NfXml | null;
 }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
@@ -141,10 +177,27 @@ export function EntradaNfXml({
       setNomesSku(Object.fromEntries(((data ?? []) as { sku: string; nome: string | null }[]).map((p) => [p.sku, p.nome ?? ""])));
     }
     setNf(nota);
+    // código do fornecedor que já é um SKU nosso: serve de produto para a linha que não está no pedido
+    const cods = [...new Set(nota.itens.map((x) => x.cProd.trim()).filter(Boolean))];
+    const nossos = new Map<string, string>();
+    if (cods.length) {
+      const { data } = await supabaseExternal.from("produtos").select("sku, nome").in("sku", cods.slice(0, 300));
+      for (const p of (data ?? []) as { sku: string; nome: string | null }[]) nossos.set(p.sku, p.nome ?? "");
+      if (nossos.size) setNomesSku((s) => ({ ...s, ...Object.fromEntries(nossos) }));
+    }
     setLinhas(nota.itens.map((x): Linha => {
       const d = dp.get(normDesc(x.xProd));
       if (d) {
         const item = itemDoSku(d.sku);
+        // O fornecedor usa a mesma descrição para produtos diferentes (Santa Lucia "(4X5) 20 KG" serve à Bumi e à Mya):
+        // nota de uma linha para um pedido de um produto só fica com o produto do pedido e a conversão lembrada.
+        const unico = !item && nota.itens.length === 1 && itensOc.length === 1 ? itensOc[0] : null;
+        if (unico) {
+          return {
+            xml: x, destino: unico.id, metodo: "manual", fator: d.fator, skuDepara: null, unidades: x.qCom * d.fator,
+            nota: `Da última vez esta descrição virou o ${d.sku}. Como o pedido só tem o ${unico.sku ?? "produto"}, ficou ele: confira.`,
+          };
+        }
         return {
           xml: x, destino: item?.id ?? NOVO, metodo: "depara", fator: d.fator, skuDepara: d.sku,
           unidades: x.qCom * d.fator, nota: `${formatNumber(x.qCom)} ${x.uCom} × ${d.fator} (de-para salvo → ${d.sku})`,
@@ -152,15 +205,26 @@ export function EntradaNfXml({
       }
       const m = casar(x, itens);
       const u = unidadesDe(x, m.viaTrib, m.item?.emb_unidades, m.item?.preco);
-      return { xml: x, destino: m.item?.id ?? NOVO, metodo: m.metodo, fator: x.qCom > 0 ? u.q / x.qCom : 1, unidades: u.q, nota: u.nota };
+      return {
+        xml: x, destino: m.item?.id ?? NOVO, metodo: m.metodo, fator: x.qCom > 0 ? u.q / x.qCom : 1, unidades: u.q, nota: u.nota,
+        skuDepara: !m.item && nossos.has(x.cProd.trim()) ? x.cProd.trim() : null,
+      };
     }));
+  }
+
+  // Produto nosso escolhido à mão para uma linha da nota que não está no pedido.
+  function escolherProduto(idx: number, sku: string, nome: string) {
+    setNomesSku((s) => ({ ...s, [sku]: nome }));
+    const noPedido = itensOc.find((it) => (it.sku ?? "").trim() === sku);
+    setLinhas((ls) => ls.map((l, i) => (i === idx ? { ...l, destino: noPedido?.id ?? NOVO, skuDepara: noPedido ? null : sku, metodo: "manual" } : l)));
   }
 
   // NF do Tiny: já vem pronta, sem upload.
   useEffect(() => {
     if (open && nfPronta) void carregar(nfPronta.nf);
+    else if (open && xmlPronto) void carregar(xmlPronto);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, nfPronta]);
+  }, [open, nfPronta, xmlPronto]);
 
   async function lerArquivo(f: File | undefined) {
     if (!f) return;
@@ -205,6 +269,7 @@ export function EntradaNfXml({
     return m;
   }, [linhas]);
   const novos = linhas.filter((l) => l.destino === NOVO && l.unidades > 0);
+  const semProduto = novos.filter((l) => !l.skuDepara).length;
   const ignorados = linhas.filter((l) => l.destino === IGNORAR).length;
 
   // Prévia das diferenças OC × NF (esta NF + as outras já aplicadas).
@@ -345,15 +410,15 @@ export function EntradaNfXml({
     <Dialog open={open} onOpenChange={(o) => { if (!o) limpar(); onOpenChange(o); }}>
       <DialogContent className="max-w-[min(1180px,96vw)] w-full max-h-[92vh] overflow-y-auto overflow-x-hidden">
         <DialogHeader>
-          <DialogTitle>Aplicar NF à conferência{origem === "tiny" ? " (NF do Tiny)" : " (XML da NF-e)"}</DialogTitle>
+          <DialogTitle>Aplicar a nota à compra{origem === "tiny" ? " (nota do Tiny)" : xmlPronto ? " (XML lido da Receita)" : " (XML da NF-e)"}</DialogTitle>
           <DialogDescription>
-            OC #{ordem.numero ?? ordem.tiny_id} · os itens da nota são casados com os da ordem e convertidos para
-            unidades. <b>As quantidades da NF passam a valer para a conferência</b> e a divergência OC × NF fica
-            registrada na ordem. Não altera o Tiny nem o estoque.
+            Compra {ordem.numero ?? ordem.tiny_id} · diga qual produto nosso é cada linha da nota e quantas unidades ela traz.
+            <b> A partir daqui a conferência e o estoque seguem a nota</b>, não o pedido; a diferença entre os dois fica registrada.
+            Não altera o Tiny nem lança estoque.
           </DialogDescription>
         </DialogHeader>
 
-        {!nf && !nfPronta && (
+        {!nf && !nfPronta && !xmlPronto && (
           <label
             className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-8 text-sm text-muted-foreground cursor-pointer hover:bg-muted/40"
             onDragOver={(e) => e.preventDefault()}
@@ -375,7 +440,7 @@ export function EntradaNfXml({
               <span className="text-muted-foreground text-xs">{nf.emissao ? nf.emissao.split("-").reverse().join("/") : "—"}</span>
               <span className="font-mono tabular-nums">{formatBRL(nf.valor)}</span>
               <span className="text-muted-foreground text-xs">{nf.itens.length} item(ns)</span>
-              {!nfPronta && <Button variant="ghost" size="sm" className="h-7 text-xs ml-auto" onClick={limpar}>trocar arquivo</Button>}
+              {!nfPronta && !xmlPronto && <Button variant="ghost" size="sm" className="h-7 text-xs ml-auto" onClick={limpar}>trocar arquivo</Button>}
             </div>
             {origem === "tiny" && (
               <div className="text-xs rounded-md bg-sky-500/10 text-sky-900 dark:text-sky-300 px-2.5 py-1.5 flex items-center gap-2">
@@ -429,7 +494,7 @@ export function EntradaNfXml({
                       <Select value={l.destino} onValueChange={(v) => trocarDestino(idx, v)}>
                         <SelectTrigger className="h-9 text-xs w-full [&>span]:truncate"><SelectValue /></SelectTrigger>
                         <SelectContent className="max-w-[min(560px,90vw)]">
-                          <SelectItem value={NOVO} className="text-xs">Não está na OC — incluir na conferência</SelectItem>
+                          <SelectItem value={NOVO} className="text-xs">Outro produto nosso (não está no pedido)</SelectItem>
                           <SelectItem value={IGNORAR} className="text-xs">Ignorar esta linha</SelectItem>
                           {itensOc.map((x) => (
                             <SelectItem key={x.id} value={x.id} className="text-xs">
@@ -440,9 +505,13 @@ export function EntradaNfXml({
                       </Select>
                       <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
                         {l.destino === NOVO ? (
-                          <span className="rounded px-1.5 py-0.5 bg-violet-100 text-violet-800 dark:bg-violet-950/50 dark:text-violet-300 font-semibold">
-                            {l.skuDepara ? `entra como item novo · ${l.skuDepara}${nomesSku[l.skuDepara] ? ` · ${nomesSku[l.skuDepara]}` : ""}` : "entra como item novo"}
-                          </span>
+                          <div className="flex flex-col gap-1 w-full">
+                            <span className={cn("rounded px-1.5 py-0.5 font-semibold self-start",
+                              l.skuDepara ? "bg-violet-100 text-violet-800 dark:bg-violet-950/50 dark:text-violet-300" : "bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300")}>
+                              {l.skuDepara ? `entra como ${l.skuDepara}${nomesSku[l.skuDepara] ? ` · ${nomesSku[l.skuDepara]}` : ""}` : "escolha o produto nosso ou ignore a linha"}
+                            </span>
+                            <BuscaProduto onEscolher={(sku, nome) => escolherProduto(idx, sku, nome)} />
+                          </div>
                         ) : l.destino !== IGNORAR && metodoTxt ? (
                           <span className={cn("rounded px-1.5 py-0.5",
                             l.metodo === "descricao" ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-semibold"
@@ -485,9 +554,10 @@ export function EntradaNfXml({
                         />
                         <span className="text-muted-foreground text-[11px]">un</span>
                       </div>
+                      {l.nota && l.destino !== IGNORAR && <span className="text-[11px] text-muted-foreground">{l.nota}</span>}
                       {ocQ != null && (
                         <span className={cn("text-[11px] tabular-nums", difere ? "text-amber-700 dark:text-amber-400 font-semibold" : "text-emerald-700 dark:text-emerald-400")}>
-                          OC pediu {formatNumber(ocQ)} un{difere ? ` · diferença ${totalItem - ocQ > 0 ? "+" : ""}${formatNumber(totalItem - ocQ)}` : " · confere"}
+                          pedido: {formatNumber(ocQ)} un{difere ? ` · diferença ${totalItem - ocQ > 0 ? "+" : ""}${formatNumber(totalItem - ocQ)}` : " · confere"}
                         </span>
                       )}
                     </div>
@@ -537,6 +607,11 @@ export function EntradaNfXml({
               </div>
             )}
             {ignorados > 0 && <span className="text-[11px] text-muted-foreground">{ignorados} linha(s) da NF ignorada(s).</span>}
+            {semProduto > 0 && (
+              <span className="text-xs font-semibold text-red-700 dark:text-red-400">
+                {semProduto} {semProduto === 1 ? "linha da nota está" : "linhas da nota estão"} sem produto nosso. Escolha o produto ou marque Ignorar esta linha.
+              </span>
+            )}
           </div>
         )}
 
@@ -556,9 +631,9 @@ export function EntradaNfXml({
           ) : <span />}
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-            <Button onClick={() => void aplicar()} disabled={!nf || (porItem.size === 0 && novos.length === 0) || salvando} className="gap-2">
+            <Button onClick={() => void aplicar()} disabled={!nf || (porItem.size === 0 && novos.length === 0) || semProduto > 0 || salvando} className="gap-2">
               {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
-              Aplicar NF à conferência
+              Aplicar a nota à compra
             </Button>
           </div>
         </DialogFooter>

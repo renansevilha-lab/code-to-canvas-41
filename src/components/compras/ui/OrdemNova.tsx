@@ -77,6 +77,8 @@ export interface OrdemNovaProps {
   notasLigadas?: Array<{ numero: string; valor: number; dia: string | null }>;
   materiaPrima?: boolean;
   onChegou?: () => void;
+  /** abre o diálogo que aplica a nota ligada (produto e quantidade de cada linha); serve também para rever */
+  onAplicarNota?: () => void;
   onEsperarSaldo?: (saldo: Array<{ id: string; falta: number }>) => void;
 }
 
@@ -106,7 +108,9 @@ export function OrdemNova(p: OrdemNovaProps) {
   const notasLig = p.notasLigadas ?? [];
   const st = ordem.kanban_status;
   // A nota manda: sem nota aplicada, a contagem compara com o pedido — e a tela avisa.
-  const semNotaAplicada = !pelaNf && !jaConferida && st !== "orcamento";
+  const criadaPelaNota = ordem.tiny_id < 0 && (ordem.numero ?? "").startsWith("NF-"); // as quantidades já são as da nota
+  const semNotaAplicada = !pelaNf && !criadaPelaNota && !jaConferida && (st !== "orcamento" || notasLig.length > 0);
+  const notaEsperando = !pelaNf && !criadaPelaNota && notasLig.length > 0; // nota ligada e ainda não aplicada
   const passoFechar = jaConferida ? faltaFechar(ordem) : null;
   const saldo = (pelaNf || jaConferida)
     ? itens.filter((i) => !i.so_na_nf).map((i) => ({ i, falta: num(i.quantidade) - (pelaNf ? num(i.qtd_nf) : num(i.qtd_recebida)) })).filter((x) => x.falta > 0)
@@ -197,7 +201,9 @@ export function OrdemNova(p: OrdemNovaProps) {
   }, [p.ordens, ordem]);
 
   const principal = !jaConferida
-    ? { t: completo ? "Concluir conferência" : rec > 0 ? "Concluir com diferença" : "Concluir conferência", on: p.onConcluir }
+    ? (notaEsperando && p.onAplicarNota
+      ? { t: "Aplicar a nota antes de conferir", on: p.onAplicarNota }
+      : { t: completo ? "Concluir conferência" : rec > 0 ? "Concluir com diferença" : "Concluir conferência", on: p.onConcluir })
     : null;
 
   const feitoBtn = (passo: "estoque" | "contas" | "custo") => (
@@ -262,10 +268,13 @@ export function OrdemNova(p: OrdemNovaProps) {
 
       {semNotaAplicada && (
         <section style={{ ...cartaoR, padding: "12px 16px", borderColor: "var(--pm-am)", background: "var(--pm-ams)" }}>
-          <b>{notasLig.length ? `A nota ${nfTxt} está ligada, mas ainda não foi aplicada.` : "Esta compra ainda não tem nota."}</b>{" "}
+          <b>{notasLig.length ? `A nota ${nfTxt} está ligada, mas ainda não foi aplicada.` : "Esta compra ainda não tem nota aplicada."}</b>{" "}
           <span style={{ color: "var(--pm-t2)" }}>
             A conferência, o estoque, as contas e o custo valem pela nota do fornecedor. Até ela ser aplicada, a contagem compara com o pedido.
           </span>
+          {notaEsperando && p.onAplicarNota && (
+            <div style={{ marginTop: 8 }}><BotaoR tom="primario" onClick={p.onAplicarNota}>Aplicar a nota {nfTxt}</BotaoR></div>
+          )}
         </section>
       )}
       {semNotaAplicada && p.slotConciliacao}
@@ -435,7 +444,13 @@ export function OrdemNova(p: OrdemNovaProps) {
             <NfNumero valor={ordem.nf_numero} onCommit={p.onNfNumero} />
             {ordem.nf_em && <div style={{ ...mini, marginTop: 4 }}>nota aplicada em {diaMes(ordem.nf_em)}</div>}
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
-              <BotaoR pequeno onClick={p.onAplicarXml} disabled={itens.length === 0} title="Lê o XML da nota do fornecedor e aplica à conferência">Aplicar nota pelo XML</BotaoR>
+              {notasLig.length > 0 && p.onAplicarNota && (
+                <BotaoR pequeno tom={pelaNf ? "contorno" : "primario"} onClick={p.onAplicarNota}
+                  title="Abre as linhas da nota para escolher o produto nosso e as unidades de cada uma. Aplicar de novo substitui o que valia.">
+                  {pelaNf ? "Rever produtos e quantidades da nota" : `Aplicar a nota ${nfTxt}`}
+                </BotaoR>
+              )}
+              <BotaoR pequeno onClick={p.onAplicarXml} title="Lê o arquivo XML da nota do fornecedor e aplica à compra">Aplicar nota pelo arquivo XML</BotaoR>
             </div>
           </section>
 

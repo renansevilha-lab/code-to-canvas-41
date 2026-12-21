@@ -47,8 +47,10 @@ async function chamar(qs: string): Promise<any> {
   return j;
 }
 
-export function LancarEstoqueTiny({ ordemTinyId, numero, lancadoEm, lancadoPor }: {
+export function LancarEstoqueTiny({ ordemTinyId, numero, lancadoEm, lancadoPor, semNota }: {
   ordemTinyId: number; numero: string | null; lancadoEm: string | null; lancadoPor?: string | null;
+  /** a compra não tem nota aplicada: sem conferência, não lança (a quantidade do pedido não vale para o estoque) */
+  semNota?: boolean;
 }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
@@ -104,14 +106,20 @@ export function LancarEstoqueTiny({ ordemTinyId, numero, lancadoEm, lancadoPor }
           {prev && (
             <div className="flex flex-col gap-1.5">
               <div className="inline-flex self-start rounded-lg border p-0.5 text-xs">
-                {([["conferido", "Pelo conferido"], ["nf", prev.tem_nf ? "Pela NF (sem conferência)" : "Pela OC (sem conferência)"]] as const).map(([b, rot]) => (
+                {([["conferido", "Pelo conferido"], ["nf", prev.tem_nf && !semNota ? "Pela nota (sem conferência)" : "Sem nota aplicada"]] as const).map(([b, rot]) => (
                   <button key={b} type="button" disabled={carregando || lancando} onClick={() => { if (prev.base !== b) void abrir(b); }}
                     className={cn("px-3 py-1.5 rounded-md font-semibold", prev.base === b ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted")}>
                     {rot}
                   </button>
                 ))}
               </div>
-              {prev.base === "nf" && (
+              {prev.base === "nf" && (semNota || !prev.tem_nf) && (
+                <span className="text-[12px] font-semibold text-red-700 dark:text-red-400">
+                  Esta compra ainda não tem nota aplicada. O estoque entra pelo que a nota do fornecedor traz, não pela quantidade do pedido:
+                  feche esta janela e aplique a nota à compra antes de lançar.
+                </span>
+              )}
+              {prev.base === "nf" && prev.tem_nf && !semNota && (
                 <span className="text-[11.5px] text-amber-800 dark:text-amber-300">
                   Lançamento <b>sem conferência</b>: entra a quantidade {prev.tem_nf ? "da NF" : "pedida na OC"}. Fica registrado quem lançou
                   {perfil?.nome ? <> (<b>{perfil.nome}</b>)</> : null}. Se a conferência achar diferença depois, o ajuste é no Tiny.
@@ -169,7 +177,7 @@ export function LancarEstoqueTiny({ ordemTinyId, numero, lancadoEm, lancadoPor }
           )}
           <div className="flex justify-end gap-2">
             <Button variant="outline" size="sm" onClick={() => setPrev(null)}>Cancelar</Button>
-            <Button size="sm" className="gap-1.5" disabled={fila.length === 0 || lancando} onClick={() => void lancar()}>
+            <Button size="sm" className="gap-1.5" disabled={fila.length === 0 || lancando || (prev?.base === "nf" && (semNota || !prev.tem_nf))} onClick={() => void lancar()}>
               {lancando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PackageCheck className="h-3.5 w-3.5" />}
               Lançar {fila.length} SKU(s) no Tiny
             </Button>
