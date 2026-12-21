@@ -1205,7 +1205,7 @@ serve(async (req) => {
               return ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && !autos.ehAuto(m)) || null;
             };
             const real = await ler();
-            if (!real) { res.pulou = "sem mensagem"; return; }
+            if (!real) { res.pulou = "sem mensagem"; if (!dry) marcar(nome, id, e.l, true); return; }
             const mid = String(real.message_id);
             if (String(real.from_id) !== e.b) { res.pulou = "a loja ja respondeu"; marcar(nome, id, mid, true); return; }
             const tsCliente = Number(real.created_timestamp) * 1000;
