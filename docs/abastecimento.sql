@@ -576,3 +576,38 @@ grant execute on function public.abast_avisos(boolean, boolean) to service_role;
 select cron.unschedule(jobid) from cron.job where jobname in ('abast-gerar-manha', 'abast-gerar-dia');
 select cron.schedule('abast-gerar-manha', '2 11 * * *', $c$select public.abast_gerar(true); select public.abast_avisos();$c$);
 select cron.schedule('abast-gerar-dia', '8 14,17,20 * * *', $c$select public.abast_gerar(false); select public.abast_avisos();$c$);
+
+-- ───────────────────────────── download para a tarefa do e-mail ─────────────────────────────
+-- O relatório tem ~150 kB: grande demais para passar pela conversa da tarefa agendada. A tarefa pede uma senha de uso
+-- único (abast_token_download, vale 10 minutos) e baixa o relatório pela edge function abastecimento-relatorio.
+create table if not exists public.abast_download (
+  token text primary key,
+  criado_em timestamptz not null default now(),
+  expira_em timestamptz not null,
+  usado_em timestamptz
+);
+alter table public.abast_download enable row level security;
+revoke all on public.abast_download from anon, authenticated;
+grant all on public.abast_download to service_role;
+
+create or replace function public.abast_token_download() returns text
+language plpgsql security definer set search_path = public, extensions as $fn$
+declare t text := encode(gen_random_bytes(24), 'hex');
+begin
+  delete from abast_download where expira_em < now() - interval '1 day';
+  insert into abast_download (token, expira_em) values (t, now() + interval '10 minutes');
+  return t;
+end $fn$;
+
+create or replace function public.abast_download_usar(p_token text) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+begin
+  update abast_download set usado_em = now() where token = p_token and usado_em is null and expira_em > now();
+  if not found then return null; end if;
+  return (select payload from abast_relatorio_dia order by dia desc limit 1);
+end $fn$;
+
+revoke all on function public.abast_token_download() from public, anon, authenticated;
+revoke all on function public.abast_download_usar(text) from public, anon, authenticated;
+grant execute on function public.abast_token_download() to service_role;
+grant execute on function public.abast_download_usar(text) to service_role;

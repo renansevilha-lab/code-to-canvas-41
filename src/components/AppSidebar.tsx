@@ -84,6 +84,7 @@ export const NAV_GROUPS: NavGroup[] = [
     cor: "#FBBF24",
     items: [
       { title: "Pedidos Integrados", url: "/pedidos-integrados", icon: Boxes, modulo: "separacao" },
+      { title: "Abastecimento", url: "/abastecimento", icon: Boxes, modulo: "galpao" },
       { title: "Pedidos B2B", url: "/pedidos-b2b", icon: Store, modulo: "financeiro" },
       { title: "Clientes B2B", url: "/clientes-b2b", icon: UsersRound, modulo: "financeiro" },
       { title: "Tarefas", url: "/tarefas", icon: ListChecks, modulo: "livre" },
