@@ -144,8 +144,8 @@ export function ProcessoCompras(p: ProcessoComprasProps) {
       </div>
       <Busca valor={busca} onValor={setBusca} placeholder="Fornecedor, pedido ou nota" largura={280} />
       <span style={{ flex: 1 }} />
-      <BotaoR pequeno onClick={p.onSincronizar} disabled={p.sincronizando} title="Busca ordens e notas novas no Tiny">
-        {p.sincronizando ? <><Spinner size={12} /> Atualizando…</> : "Atualizar"}
+      <BotaoR pequeno onClick={p.onSincronizar} disabled={p.sincronizando} title="Busca agora os pedidos e as notas novas do Tiny e as notas da Receita, sem esperar as rotinas automáticas">
+        {p.sincronizando ? <><Spinner size={12} /> Buscando…</> : "Buscar notas e pedidos"}
       </BotaoR>
       <BotaoR pequeno onClick={p.onNovaEntrada} title="Mercadoria que chegou sem pedido: abre a compra a partir do XML da nota">Dar entrada por nota</BotaoR>
     </div>

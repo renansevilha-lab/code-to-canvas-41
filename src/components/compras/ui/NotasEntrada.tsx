@@ -26,11 +26,12 @@ import { toast } from "sonner";
 import { EXTERNAL_PUBLISHABLE_KEY, EXTERNAL_URL, supabaseExternal } from "@/integrations/supabase/external-client";
 import { formatBRL, formatNumber } from "@/lib/format";
 import { abrirArquivoNota, chamarEmissor } from "@/lib/fiscal";
+import { buscarNotasEPedidos } from "@/lib/comprasBuscar";
 import { type Duplicata, parseNfe } from "@/lib/nfe";
 import { Spinner } from "@/components/separacao/ui/kit";
 import { Copiavel } from "@/components/devolucoes/Copiavel";
 import { EntradaPorNf, type NotaParaEntrada } from "@/components/producao/EntradaPorNf";
-import { type NotaEntrada, type OrdemQuadro, SIT_NF, diaHora, diaMes, fornecedorDe, grupoDe, hojeBRT, num, rotuloOrdem } from "./defs";
+import { type NotaEntrada, type OrdemQuadro, SIT_NF, diaHora, diaMes, fornecedorDe, grupoDe, hojeBRT, ligacaoDuvidosa, num, numerosDaOrdem, rotuloOrdem } from "./defs";
 import { BotaoR, Busca, Pilulas, SeloR, cartaoR, mini, tnum } from "./pecas";
 
 type Filtro = "todas" | "pend" | "sem" | "ligadas" | "mp" | "nao";
@@ -127,6 +128,7 @@ function desde(dias: number): string {
 const semZeros = (n: string | null) => (n ?? "").replace(/^0+/, "") || "—";
 const diaDe = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }) : "");
 const numeroDaChave = (c: string) => semZeros(c.slice(25, 34));
+const nfDaOrdem = (o: OrdemQuadro) => numerosDaOrdem(o.nf_numero).filter((x, i, v) => v.indexOf(x) === i).map((x) => `NF ${x}`).join(", ");
 const serieDaChave = (c: string) => String(Number(c.slice(22, 25)));
 const cnpjFmt = (d: string | null) => (d && d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5") : d ?? "");
 const errosDemais = (r: Recebida) => r.ciencia_estado === "erro" && r.ciencia_tentativas >= 3;
@@ -353,7 +355,13 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
   }, [todas, recebidas]);
 
   const naoCompra = (l: Linha) => !!(l.tipo === "tiny" ? l.n.nao_compra_em : l.rec.nao_compra_em);
-  const ordemDe = (l: Linha): number | null => (l.tipo === "tiny" ? l.n.ordem_tiny_id ?? l.rec?.ordem_tiny_id ?? null : l.rec.ordem_tiny_id);
+  // Ordem a que a rotina ligou a nota SOZINHA e que já tinha outra nota: a ligação não vale até alguém confirmar.
+  const sozinhaDe = (l: Linha): OrdemQuadro | null => {
+    if (l.tipo !== "tiny" || l.n.ordem_tiny_id == null) return null;
+    const o = ordemPorId.get(l.n.ordem_tiny_id);
+    return o && ligacaoDuvidosa(l.n.numero, l.n.match_metodo, o) ? o : null;
+  };
+  const ordemDe = (l: Linha): number | null => (l.tipo === "tiny" ? (sozinhaDe(l) ? null : l.n.ordem_tiny_id) ?? l.rec?.ordem_tiny_id ?? null : l.rec.ordem_tiny_id);
   const semXml = (l: Linha) => !!l.rec && !l.rec.completo && l.rec.situacao === "autorizada";
   const passaOrigem = (l: Linha) => origem === "toda" || (origem === "receita" && l.tipo === "rec") || (origem === "semxml" && semXml(l));
   /** Para qual empresa a nota foi emitida. A Receita diz com certeza; nota que só veio pelo Tiny é do Tiny da ACZ. */
@@ -497,38 +505,14 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
   // consulta à Receita nunca é forçada — só vai para a empresa cuja hora já passou.
   async function buscarAgora() {
     setBuscando(true);
-    const partes: string[] = [];
     try {
-      try {
-        const rn = await fetch(`${EXTERNAL_URL}/functions/v1/compras-sync?modulo=nf&dias=10&max=12`,
-          { method: "POST", headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } });
-        const dn = (await rn.json().catch(() => ({}))) as { inseridas?: number; conciliadas?: number; erro?: string };
-        partes.push(rn.ok && !dn.erro
-          ? `Tiny: ${dn.inseridas ?? 0} nota(s) nova(s), ${dn.conciliadas ?? 0} ligada(s) a ordem`
-          : `Tiny: falhou (${dn.erro ?? `HTTP ${rn.status}`})`);
-      } catch (e) { partes.push(`Tiny: falhou (${(e as Error).message})`); }
-      if (temReceita) {
-        const agora = Date.now();
-        for (const d of distQ.data ?? []) {
-          const nome = d.empresa.toUpperCase();
-          if (d.proxima_em && Date.parse(d.proxima_em) > agora) {
-            partes.push(`Receita ${nome}: só aceita nova consulta às ${diaHora(d.proxima_em)}`);
-            continue;
-          }
-          try {
-            const r = await chamarEmissor({ modulo: "recebidas", so: "dist", empresa: d.empresa });
-            const j = r ? await r.json().catch(() => null) : null;
-            const res = (j?.dist ?? [])[0] as { notas?: number; completadas?: number; cStat?: string | null; xMotivo?: string | null } | undefined;
-            if (!r || !r.ok || !res) partes.push(`Receita ${nome}: falhou (${j?.erro ?? (r ? `HTTP ${r.status}` : "sem login")})`);
-            else if (res.cStat === "138" || res.cStat === "137") partes.push(`Receita ${nome}: ${res.notas ?? 0} nota(s) nova(s)${res.completadas ? `, ${res.completadas} com XML completo` : ""}`);
-            else partes.push(`Receita ${nome}: ${res.xMotivo ?? res.cStat ?? "sem resposta"} (tenta de novo sozinha)`);
-          } catch (e) { partes.push(`Receita ${nome}: falhou (${(e as Error).message})`); }
-        }
-      }
-      toast.success("Busca de notas feita", { description: partes.join(" · "), duration: 12000 });
+      // a mesma busca do botão da Fila: pedidos do Tiny, notas do Tiny (60 dias pela emissão) e notas da Receita
+      const partes = await buscarNotasEPedidos();
+      toast.success("Busca de notas e pedidos feita", { description: partes.join(" · "), duration: 12000 });
     } finally {
       setBuscando(false);
       recarregar();
+      void qc.invalidateQueries({ queryKey: ["compras", "ordens"] });
       void qc.invalidateQueries({ queryKey: ["compras", "notas-receita-estado"] });
     }
   }
@@ -648,8 +632,8 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
             <span style={mini}>Receita lida em {diaHora(ultimaLeitura)}{proximaLeitura && Date.parse(proximaLeitura) > Date.now() ? ` · próxima em ${diaHora(proximaLeitura)}` : ""}</span>
           )}
           <BotaoR pequeno onClick={() => void buscarAgora()} disabled={buscando}
-            title="Lê agora as notas de entrada novas do Tiny e da Receita, sem esperar as rotinas automáticas">
-            {buscando ? <><Spinner /> Buscando notas…</> : "Buscar notas agora"}
+            title="Busca agora os pedidos e as notas novas do Tiny e as notas da Receita, sem esperar as rotinas automáticas">
+            {buscando ? <><Spinner /> Buscando…</> : "Buscar notas e pedidos"}
           </BotaoR>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderBottom: "1px solid var(--pm-b)", flexWrap: "wrap" }}>
@@ -719,7 +703,8 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                   const antiga = l.tipo === "tiny" && !!l.n.data_emissao && l.n.data_emissao < desde(90);
                   const numOrdem = l.tipo === "tiny" && l.n.ordem_tiny_id === ordemId ? l.n.ordem_numero : ordem?.numero ?? null;
                   const rotuloOrdemL = ordemId != null ? rotuloOrdem({ tiny_id: ordemId, numero: numOrdem }) : null;
-                  const sugestao = l.tipo === "rec" && !l.rec.ordem_tiny_id && !nc ? candidatas(l)[0] ?? null : null;
+                  const sozinha = sozinhaDe(l);
+                  const sugestao = ((l.tipo === "rec" && !l.rec.ordem_tiny_id) || sozinha) && !nc ? candidatas(l).filter((o) => o.tiny_id !== sozinha?.tiny_id)[0] ?? null : null;
                   const chaveL = l.tipo === "tiny" ? l.n.chave_acesso : l.rec.chave;
                   const emp = empresaDe(l);
                   const contasEtapa = s.etapas.find((e) => e.k === "contas");
@@ -853,6 +838,11 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                                   : itensXmlQ.error ? <span style={{ ...mini, color: "var(--pm-r)" }}>Não consegui ler o XML: {(itensXmlQ.error as Error).message}</span>
                                     : <TabelaItens itens={(itensXmlQ.data ?? []).map((i) => ({ k: String(i.n), sku: i.cProd, desc: i.xProd, qtd: i.qCom, unit: i.qCom ? i.vProd / i.qCom : 0, total: i.vProd }))} />}
 
+                                {sozinha && !nc && (
+                                  <div style={{ ...mini, color: "var(--pm-w)", marginBottom: 6 }}>
+                                    O sistema tinha ligado esta nota sozinho a <b>{rotuloOrdem(sozinha)}</b>, que já tem outra nota ({nfDaOrdem(sozinha)}). Essa ligação não vale: diga de qual compra é a nota.
+                                  </div>
+                                )}
                                 {sugestao && ligando !== l.id && (
                                   <span style={mini}>
                                     Ordem do mesmo fornecedor mais parecida: <b style={{ color: "var(--pm-t)" }}>{rotuloOrdem(sugestao)} · {diaMes(sugestao.data_pedido)}{sugestao.total_pedido ? ` · ${formatBRL(num(sugestao.total_pedido))}` : ""}</b>
@@ -869,7 +859,10 @@ export function NotasEntrada({ ordens, autor, onAbrirOrdem, onDarEntrada, buscaI
                                       <BotaoR pequeno onClick={() => void abrirArquivoNota({ origem: "tiny", id: "", chave: rec.chave, numero }, "xml")}>Baixar XML</BotaoR>
                                     </>
                                   )}
-                                  {!nc && l.tipo === "tiny" && l.n.ordem_tiny_id && !l.n.ligada_pelo_app && <BotaoR pequeno onClick={() => void ligar(l, null)}>Desligar da ordem</BotaoR>}
+                                  {!nc && l.tipo === "tiny" && ordemId != null && l.n.ordem_tiny_id && !l.n.ligada_pelo_app && <BotaoR pequeno onClick={() => void ligar(l, null)}>Desligar da ordem</BotaoR>}
+                                  {!nc && sozinha && ligando !== l.id && (
+                                    <BotaoR pequeno onClick={() => void ligar(l, sozinha.tiny_id)} title="Confirma a ligação que o sistema fez sozinho">É mesmo de {rotuloOrdem(sozinha)}</BotaoR>
+                                  )}
                                   {!nc && l.tipo === "rec" && l.rec.ordem_tiny_id && <BotaoR pequeno onClick={() => void ligar(l, null)}>Desligar da ordem</BotaoR>}
                                   {!nc && !ordemId && s.destino === "sem" && ligando !== l.id && (
                                     <BotaoR pequeno onClick={() => void darEntradaMp(l)}>Dar entrada como matéria-prima</BotaoR>

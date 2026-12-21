@@ -247,6 +247,8 @@ export interface NotaEntrada {
   nao_compra_em: string | null;
   nao_compra_por: string | null;
   ordem_tiny_id: number | null;
+  /** auto_sku / auto_fornecedor = a rotina ligou sozinha; manual = alguém ligou */
+  match_metodo?: string | null;
   ligada_pelo_app: boolean;
   ordem_numero: string | null;
   kanban_status: string | null;
@@ -342,4 +344,22 @@ export function etiquetasDe(o: OrdemQuadro, coluna: ColunaId, hoje: string): Eti
     e.push({ id: "app", txt: ehSugestao(o) ? (mp ? "Matéria-prima" : "Sugestão") : "Entrada por NF", cor: "#8B7BD8", nivel: "info", dica: "Criada no app" });
   }
   return e;
+}
+
+/** Números de nota citados em compras_ordens.nf_numero ("17238", "008579, <chave de 44 dígitos>"), sem zeros à esquerda. */
+export function numerosDaOrdem(nf: string | null | undefined): string[] {
+  return (nf ?? "").split(/[,;\s]+/).map((s) => s.replace(/\D/g, "")).filter(Boolean)
+    .map((d) => (d.length === 44 ? d.slice(25, 34) : d).replace(/^0+/, "")).filter(Boolean);
+}
+
+/**
+ * A rotina do Tiny liga a nota nova, sozinha, à ordem mais parecida do fornecedor, inclusive a uma ordem antiga que já
+ * foi recebida com OUTRA nota (ex.: NF 11145 da Pet Factory na ordem 746, de outubro). Essa ligação não vale até
+ * alguém confirmar: a nota volta a aparecer como nota sem compra.
+ */
+export function ligacaoDuvidosa(numeroNota: string | null | undefined, matchMetodo: string | null | undefined, ordem: { nf_numero?: string | null } | undefined | null): boolean {
+  if (!(matchMetodo ?? "").startsWith("auto") || !ordem) return false;
+  const ns = numerosDaOrdem(ordem.nf_numero);
+  if (ns.length === 0) return false;
+  return !ns.includes((numeroNota ?? "").replace(/\D/g, "").replace(/^0+/, ""));
 }

@@ -9,7 +9,7 @@ import { supabaseExternal } from "@/integrations/supabase/external-client";
 import type { AbFornecedor, AbPayload } from "@/components/abastecimento/abastecimentoPdf";
 import { nomeCurto } from "@/components/relatorios/comum";
 import {
-  type OrdemQuadro, conferida, diaMes, diasEntre, ehSugestao, faltaFechar, fornecedorDe, grupoDe, hojeBRT, nfCurta, num, rotuloOrdem,
+  type OrdemQuadro, conferida, diaMes, diasEntre, ehSugestao, faltaFechar, fornecedorDe, grupoDe, hojeBRT, ligacaoDuvidosa, nfCurta, num, rotuloOrdem,
 } from "../ui/defs";
 
 export type GrupoId = "precisa" | "enviar" | "caminho" | "nota" | "galpao" | "fechar";
@@ -36,6 +36,10 @@ export interface NotaSolta {
   dia: string;
   tinyId: number | null;
   chave: string | null;
+  /** a rotina ligou sozinha a esta ordem (id); só interessa se a ligação for duvidosa */
+  autoOrdemId?: number | null;
+  /** rótulo da ordem a que o sistema tinha ligado a nota sozinho, e que já tinha outra nota */
+  ligadaSozinha?: string | null;
 }
 export interface NotaLigada { numero: string; valor: number; dia: string | null; mp?: boolean }
 
@@ -121,6 +125,12 @@ export function passos7(o: OrdemQuadro, temNota: boolean, hoje: string): Sit[] {
   const falta = conf ? faltaFechar(o) : null;
   const pos = (id: "estoque" | "contas" | "custo", em: string | null): Sit => (em ? 1 : falta === id ? 2 : 0);
   return [p0, p1, p2, p3, pos("estoque", o.estoque_lancado_em), pos("contas", o.contas_lancadas_em), pos("custo", o.custo_em)];
+}
+
+function avisoSozinha(ns: NotaSolta[]): string {
+  const s = ns.filter((n) => n.ligadaSozinha);
+  if (s.length === 0) return "";
+  return ` O sistema tinha ligado a nota ${s.map((n) => n.numero).join(", ")} sozinho a ${[...new Set(s.map((n) => n.ligadaSozinha))].join(", ")}, que já tinha outra nota: essa ligação não vale.`;
 }
 
 export function montarLinhas(f: FontesProc): { linhas: LinhaProc[]; notasPequenas: number } {
@@ -281,8 +291,8 @@ export function montarLinhas(f: FontesProc): { linhas: LinhaProc[]; notasPequena
       chave: `nf:${nome}`, grupo: "nota", tipo: "nota", fornecedor: nome,
       rotulo: `NF ${ns.length > 3 ? `${ns.slice(0, 3).map((n) => n.numero).join(", ")} e mais ${ns.length - 3}` : listaNumeros(ns.map((n) => n.numero))} · ${diaMes(ns[0].dia)}`,
       oq: pedido
-        ? `${ns.length === 1 ? "Nota" : `${ns.length} notas`} sem compra ligada. Parece ser do pedido ${rotuloOrdem(pedido)}, do mesmo fornecedor.`
-        : `${ns.length === 1 ? "Nota sem pedido" : `${ns.length} notas sem pedido`} no sistema.`,
+        ? `${ns.length === 1 ? "Nota" : `${ns.length} notas`} sem compra ligada. Parece ser do pedido ${rotuloOrdem(pedido)}, do mesmo fornecedor.${avisoSozinha(ns)}`
+        : `${ns.length === 1 ? "Nota sem pedido" : `${ns.length} notas sem pedido`} no sistema.${avisoSozinha(ns)}`,
       tom: "warn", valor: total, valorDe: "nota", passos: [0, 0, 2, 0, 0, 0, 0],
       acao: pedido ? "Ligar ao pedido" : "Dar destino", destaque: !!pedido, materiaPrima: false, notas: ns, pedidoSugerido: pedido,
     });
@@ -345,6 +355,7 @@ export function useProcessoCompras(ordens: OrdemQuadro[]) {
 
   const ativas = useMemo(() => ordens.filter((o) => grupoDe(o) !== "fechada").map((o) => o.tiny_id).sort((a, b) => a - b), [ordens]);
   const chaveAtivas = ativas.join(",");
+  const ordemPorId = useMemo(() => new Map(ordens.map((o) => [o.tiny_id, o])), [ordens]);
 
   // notas já ligadas às ordens em andamento (a nota manda no valor e na conferência)
   const ligadasQ = useQuery({
@@ -360,11 +371,13 @@ export function useProcessoCompras(ordens: OrdemQuadro[]) {
       for (let i = 0; i < ativas.length; i += 150) {
         const ids = ativas.slice(i, i + 150);
         const [t, r] = await Promise.all([
-          supabaseExternal.from("view_compras_notas_entrada").select("numero, valor, data_emissao, ordem_tiny_id, materia_prima").in("ordem_tiny_id", ids).eq("ignorar", false),
+          supabaseExternal.from("view_compras_notas_entrada").select("numero, valor, data_emissao, ordem_tiny_id, materia_prima, match_metodo").in("ordem_tiny_id", ids).eq("ignorar", false),
           supabaseExternal.from("nfe_recebidas" as never).select("chave, valor, dh_emi, ordem_tiny_id").in("ordem_tiny_id", ids),
         ]);
         if (t.error) throw t.error;
-        for (const n of (t.data ?? []) as Array<{ numero: string | null; valor: number | null; data_emissao: string | null; ordem_tiny_id: number; materia_prima: boolean | null }>) {
+        for (const n of (t.data ?? []) as Array<{ numero: string | null; valor: number | null; data_emissao: string | null; ordem_tiny_id: number; materia_prima: boolean | null; match_metodo: string | null }>) {
+          // ligação feita sozinha a uma ordem que já tinha outra nota não conta como nota desta ordem
+          if (ligacaoDuvidosa(n.numero, n.match_metodo, ordemPorId.get(n.ordem_tiny_id))) continue;
           por(n.ordem_tiny_id, { numero: semZeros(n.numero), valor: num(n.valor), dia: n.data_emissao, mp: !!n.materia_prima });
         }
         if (!r.error) {
@@ -383,11 +396,16 @@ export function useProcessoCompras(ordens: OrdemQuadro[]) {
     staleTime: 2 * 60 * 1000,
     queryFn: async (): Promise<NotaSolta[]> => {
       const de = diasAtras(45);
-      const [t, r, c] = await Promise.all([
+      const [t, r, c, a] = await Promise.all([
         supabaseExternal.from("view_compras_notas_entrada")
           .select("tiny_id, numero, chave_acesso, fornecedor_nome, valor, data_emissao")
           .eq("ignorar", false).is("ordem_tiny_id", null).is("nao_compra_em", null).eq("materia_prima", false)
           .gte("data_emissao", de).order("data_emissao", { ascending: false }).limit(300),
+        // notas que a rotina ligou sozinha a alguma ordem: voltam a ser "sem compra" quando a ordem já tinha outra nota
+        supabaseExternal.from("view_compras_notas_entrada")
+          .select("tiny_id, numero, chave_acesso, fornecedor_nome, valor, data_emissao, ordem_tiny_id")
+          .eq("ignorar", false).not("ordem_tiny_id", "is", null).like("match_metodo", "auto%").is("nao_compra_em", null).eq("materia_prima", false)
+          .gte("data_emissao", de).order("data_emissao", { ascending: false }).limit(200),
         supabaseExternal.from("view_nfe_recebidas" as never)
           .select("chave, emit_nome, valor, dh_emi")
           .eq("de_marketplace", false).eq("situacao", "autorizada").is("ordem_tiny_id", null).is("nao_compra_em", null).is("nf_entrada_tiny_id", null)
@@ -400,6 +418,9 @@ export function useProcessoCompras(ordens: OrdemQuadro[]) {
       for (const n of (t.data ?? []) as Array<{ tiny_id: number; numero: string | null; chave_acesso: string | null; fornecedor_nome: string | null; valor: number | null; data_emissao: string | null }>) {
         out.push({ origem: "tiny", id: `t:${n.tiny_id}`, numero: semZeros(n.numero), fornecedor: n.fornecedor_nome ?? "Sem fornecedor", valor: num(n.valor), dia: n.data_emissao ?? "", tinyId: n.tiny_id, chave: n.chave_acesso });
       }
+      for (const n of ((a.error ? [] : a.data ?? []) as Array<{ tiny_id: number; numero: string | null; chave_acesso: string | null; fornecedor_nome: string | null; valor: number | null; data_emissao: string | null; ordem_tiny_id: number }>)) {
+        out.push({ origem: "tiny", id: `t:${n.tiny_id}`, numero: semZeros(n.numero), fornecedor: n.fornecedor_nome ?? "Sem fornecedor", valor: num(n.valor), dia: n.data_emissao ?? "", tinyId: n.tiny_id, chave: n.chave_acesso, autoOrdemId: n.ordem_tiny_id });
+      }
       if (r.error && !semTabela(r.error)) throw r.error;
       for (const n of ((r.error ? [] : r.data ?? []) as unknown as Array<{ chave: string; emit_nome: string | null; valor: number | null; dh_emi: string | null }>)) {
         if (jaMp.has(n.chave)) continue;
@@ -409,9 +430,16 @@ export function useProcessoCompras(ordens: OrdemQuadro[]) {
     },
   });
 
+  // das ligadas sozinhas, só ficam como "sem compra" as que caíram numa ordem que já tinha outra nota
+  const soltas = useMemo(() => (soltasQ.data ?? []).flatMap((n): NotaSolta[] => {
+    if (n.autoOrdemId == null) return [n];
+    const o = ordemPorId.get(n.autoOrdemId);
+    return o && ligacaoDuvidosa(n.numero, "auto", o) ? [{ ...n, ligadaSozinha: rotuloOrdem(o) }] : [];
+  }), [soltasQ.data, ordemPorId]);
+
   const montado = useMemo(() => montarLinhas({
-    ordens, comprar: abastQ.data?.comprar ?? [], ligadas: ligadasQ.data ?? new Map(), soltas: soltasQ.data ?? [], hoje,
-  }), [ordens, abastQ.data, ligadasQ.data, soltasQ.data, hoje]);
+    ordens, comprar: abastQ.data?.comprar ?? [], ligadas: ligadasQ.data ?? new Map(), soltas, hoje,
+  }), [ordens, abastQ.data, ligadasQ.data, soltas, hoje]);
 
   return {
     linhas: montado.linhas,

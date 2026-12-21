@@ -19,6 +19,7 @@ import {
   supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY,
 } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
+import { buscarNotasEPedidos } from "@/lib/comprasBuscar";
 import { ConciliacaoNf } from "@/components/compras/ConciliacaoNf";
 import { EntradaNfXml } from "@/components/compras/EntradaNfXml";
 import { NovaEntradaNf } from "@/components/compras/NovaEntradaNf";
@@ -267,22 +268,8 @@ function ComprasPage() {
 
 // Atualiza do Tiny: ordens de compra + notas de entrada (com a conciliação).
 async function sincronizarComTiny(): Promise<string> {
-  const resp = await fetch(
-    `${EXTERNAL_URL}/functions/v1/compras-sync?modulo=sync&dias=90&max=25`,
-    { method: "POST", headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } },
-  );
-  const d = (await resp.json().catch(() => ({}))) as { inseridas?: number; atualizadas?: number; erro?: string };
-  if (!resp.ok || d.erro) throw new Error(d.erro ?? `HTTP ${resp.status}`);
-  let nfTxt = "";
-  try {
-    const rn = await fetch(
-      `${EXTERNAL_URL}/functions/v1/compras-sync?modulo=nf&dias=60&max=12`,
-      { method: "POST", headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } },
-    );
-    const dn = (await rn.json().catch(() => ({}))) as { inseridas?: number; conciliadas?: number; erro?: string };
-    if (rn.ok && !dn.erro) nfTxt = ` · notas: ${dn.inseridas ?? 0} nova(s), ${dn.conciliadas ?? 0} ligada(s)`;
-  } catch { /* as notas também vêm pela rotina automática */ }
-  return `${d.inseridas ?? 0} ordem(ns) nova(s) · ${d.atualizadas ?? 0} atualizada(s)${nfTxt}`;
+  // a mesma busca da aba Notas de entrada: pedidos do Tiny, notas do Tiny e notas da Receita
+  return (await buscarNotasEPedidos()).join(" · ");
 }
 
 const NOME_PASSO_TINY: Record<"estoque" | "contas" | "custo", string> = {
@@ -357,7 +344,7 @@ function ComprasPageNova({ onUsarAntigo }: { onUsarAntigo: () => void }) {
     setSincronizando(true);
     try {
       const txt = await sincronizarComTiny();
-      toast.success("Atualizado do Tiny", { description: txt });
+      toast.success("Busca de notas e pedidos feita", { description: txt, duration: 12000 });
       await qc.invalidateQueries({ queryKey: ["compras"] });
     } catch (e) {
       toast.error("Não consegui atualizar do Tiny", { description: (e as Error).message });
