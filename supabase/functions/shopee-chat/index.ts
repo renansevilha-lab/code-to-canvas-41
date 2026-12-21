@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v19 (01/dez: `sugerir` virou AGENTE — consulta anuncio, pedidos do cliente, rastreio e mensagens antigas, so leitura — e aprende com as correcoes; ?modulo=aprender; _shared/atendimento-agente.ts). v18 (01/dez: "Ola, td bem sim. Obrigada" depois do pos-compra conta como agradecimento). v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v20 (21/dez: ?modulo=auto-ia = a IA responde e ENVIA sozinha quando nao marca precisa_humano; decisao do dono). v19 (01/dez: `sugerir` virou AGENTE — consulta anuncio, pedidos do cliente, rastreio e mensagens antigas, so leitura — e aprende com as correcoes; ?modulo=aprender; _shared/atendimento-agente.ts). v18 (01/dez: "Ola, td bem sim. Obrigada" depois do pos-compra conta como agradecimento). v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -118,6 +118,7 @@ async function shopeeGetIdsTexto(a: Auth, path: string, params: Record<string, s
 }
 
 const AUTO_POR = "automático";
+const POR_IA = "IA automática"; // v20: resposta escrita e enviada pela IA, sem aprovacao
 const TIPO_GRATO = "agradecimento"; // resposta.tipo da linha de quem agradeceu a compra
 const TIPOS_MSG = new Set(["text", "image", "video", "order", "item", "product", "sticker"]);
 const H24 = 24 * 3600e3;
@@ -1127,6 +1128,138 @@ serve(async (req) => {
       if (!dry) await sb.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_shopee");
     }
     return json({ modulo, dry, lojas: out, tempo_ms: Date.now() - inicio });
+  }
+
+  // ---- v20 (21/dez): RESPOSTA PELA IA SEM APROVACAO (decisao do dono) ----
+  // ?modulo=auto-ia             rodada do cron (a cada 2 min)
+  //   &dry=1                    decide e devolve o que mandaria; nada e enviado nem marcado
+  // Config em atendimento_config: auto_ia_ativa (sim|nao), auto_ia_desde (ISO; so mensagem do cliente
+  // depois disso), auto_ia_espera_min (10) e auto_lock_ia (trava entre rodadas).
+  // Quem: as conversas que a rodada de 1 em 1 minuto anotou esperando (fila_shopee_<loja>), com a ultima
+  // mensagem do cliente ha pelo menos N minutos (a equipe pode pegar antes). Relê a conversa: se alguem
+  // da loja respondeu, nao manda. A IA (a mesma do `sugerir`) escreve; so vai se ela NAO marcar
+  // precisa_humano. Ate 3 respostas da IA por conversa em 24 h. Cada mensagem do cliente e decidida uma
+  // vez (atendimento_config auto_ia_feito_<loja>); a linha e gravada ANTES do envio e envio sem retorno
+  // claro nunca e repetido.
+  if (modulo === "auto-ia") {
+    const dry = p("dry") === "1";
+    // texto da conversa so volta para quem esta logado (ou o service role); o cron usa a chave publica
+    const verTexto = ["authenticated", "service_role"].includes(papelDoJwt(req));
+    if (dry && !verTexto) return json({ erro: "dry exige login" }, 401);
+    const inicio = Date.now();
+    const { data: cfgs, error: eCfg } = await sb.from("atendimento_config").select("chave, valor").like("chave", "auto_ia_%");
+    if (eCfg) return json({ erro: eCfg.message }, 500);
+    const cfg = (k: string) => (cfgs || []).find((c: any) => c.chave === `auto_ia_${k}`)?.valor?.trim() || "";
+    const desde = Date.parse(cfg("desde"));
+    const espera = Math.max(1, parseInt(cfg("espera_min") || "10", 10) || 10) * 60e3;
+    if (!dry && (cfg("ativa") !== "sim" || !Number.isFinite(desde))) return json({ modulo, motivo: "resposta pela IA desligada" });
+    if (!dry) {
+      const { data: lk } = await sb.from("atendimento_config").update({ valor: "rodando", atualizado_em: new Date().toISOString() })
+        .eq("chave", "auto_lock_ia").or(`valor.eq.livre,atualizado_em.lt.${new Date(Date.now() - 240e3).toISOString()}`).select("chave");
+      if (!lk?.length) return json({ modulo, motivo: "outra rodada em andamento" });
+    }
+    const out: any[] = [];
+    try {
+      const agora = Date.now();
+      const min = Math.max(Number.isFinite(desde) && !dry ? desde : 0, agora - H24);
+      // candidatos das duas lojas, o mais antigo primeiro
+      const cands: { nome: string; id: string; e: Espera }[] = [];
+      const feitos: Record<string, Record<string, { m: string; n: number; em: number }>> = {};
+      for (const nome of Object.keys(LOJAS)) {
+        const fila = (await lerEsperas(sb, nome)) || {};
+        const { data: f } = await sb.from("atendimento_config").select("valor").eq("chave", `auto_ia_feito_${nome}`).maybeSingle();
+        try { feitos[nome] = f?.valor ? JSON.parse(f.valor) : {}; } catch { feitos[nome] = {}; }
+        for (const [id, e] of Object.entries(fila)) {
+          if (e.p !== 1 || !e.l || e.t < min || e.t > agora - espera) continue;
+          const fx = feitos[nome][id];
+          // ja decidida (ou 2 erros) depois da ultima mensagem do cliente: nada novo para ler
+          if (fx && fx.n >= 2 && fx.em > e.t) continue;
+          cands.push({ nome, id, e });
+        }
+      }
+      // nunca vistas primeiro (as que ja tiveram decisao so voltam se o cliente escreveu de novo), depois a mais antiga
+      cands.sort((x, y) => Number(!!feitos[x.nome][x.id]) - Number(!!feitos[y.nome][y.id]) || x.e.t - y.e.t);
+      const marcar = (nome: string, id: string, m: string, fim: boolean) => {
+        const ant = feitos[nome][id];
+        feitos[nome][id] = { m, n: fim ? 2 : (ant && ant.m === m ? ant.n + 1 : 1), em: Date.now() };
+      };
+      const auths: Record<string, Auth> = {};
+      for (let i = 0; i < cands.length && Date.now() - inicio < 22000; i += 3) {
+        await Promise.all(cands.slice(i, i + 3).map(async ({ nome, id, e }) => {
+          const l = LOJAS[nome];
+          const res: any = { loja: nome, conversa: id };
+          out.push(res);
+          try {
+            const a = auths[nome] ??= await authDaLoja(sb, l.shop_id);
+            const autos = await autosDaLoja(sb, l.shop_id, 6, id);
+            const ler = async () => {
+              const rm = await shopeeGetIdsTexto(a, "/api/v2/sellerchat/get_message", { conversation_id: id, page_size: "20" });
+              if (rm.body?.error || !rm.body?.response) return null;
+              const ms: any[] = rm.body.response.messages || []; // mais nova primeiro
+              return ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && !autos.ehAuto(m)) || null;
+            };
+            const real = await ler();
+            if (!real) { res.pulou = "sem mensagem"; return; }
+            const mid = String(real.message_id);
+            if (String(real.from_id) !== e.b) { res.pulou = "a loja ja respondeu"; marcar(nome, id, mid, true); return; }
+            const tsCliente = Number(real.created_timestamp) * 1000;
+            if (tsCliente > Date.now() - espera) { res.pulou = "mensagem nova, esperando"; return; }
+            if (tsCliente < min) { res.pulou = "mensagem antes de ligar"; marcar(nome, id, mid, true); return; }
+            const fx = feitos[nome][id];
+            if (fx && fx.m === mid && fx.n >= 2) { res.pulou = "ja decidida"; return; }
+            const { data: ja, error: eJ } = await sb.from("shopee_chat_respostas").select("id, ok, texto, resposta")
+              .eq("shop_id", l.shop_id).eq("conversation_id", id).eq("por", POR_IA).gte("criado_em", new Date(Date.now() - H24).toISOString());
+            if (eJ) { res.pulou = `registro: ${eJ.message}`; return; } // sem ler o registro, nao envia
+            if ((ja || []).some((x: any) => x.resposta?.cliente_msg === mid)) { res.pulou = "ja respondida"; marcar(nome, id, mid, true); return; }
+            if ((ja || []).filter((x: any) => x.ok || x.resposta?.estado !== "erro").length >= 3) { res.pulou = "limite de 3 por dia nesta conversa"; marcar(nome, id, mid, true); return; }
+            const ctx = await contextoDaConversa(sb, a, l.shop_id, id);
+            if (ctx.erro) { res.pulou = `conversa: ${ctx.erro}`; return; }
+            const t0 = Date.now();
+            const r: any = await rascunhoIa(sb, a, nome, ctx, "", t0);
+            if (!dry) await registrarSugestao(sb, { marketplace: "shopee", loja: nome, tipo: "pos_venda", referencia: id }, { situacao: situacaoDe(ctx.historico), instrucao: "", r, inicio: t0 });
+            if (r.erro) { res.pulou = `IA: ${r.erro}`; if (!dry) marcar(nome, id, mid, false); return; }
+            const texto = String(r.sugestao || "").trim();
+            res.modelo = r.modelo; res.precisa_humano = !!r.precisa_humano; res.motivo = r.motivo || null;
+            if (!texto) { res.pulou = r.motivo || "IA sem resposta"; if (!dry) marcar(nome, id, mid, true); return; }
+            if (r.precisa_humano) { res.pulou = "IA pediu gente"; res.texto = texto; if (!dry) marcar(nome, id, mid, true); return; }
+            if (texto.length > 1000 || /\[[^\]]*\]/.test(texto)) { res.pulou = "texto fora do padrao"; res.texto = texto; if (!dry) marcar(nome, id, mid, true); return; }
+            // "Imagina..." a quem agradeceu de novo depois do nosso "Imagina...": nao vira pingue-pongue
+            if (enxuto(texto) === enxuto(RESPOSTA_ENCERRAMENTO) && (ja || []).some((x: any) => x.ok && enxuto(x.texto) === enxuto(RESPOSTA_ENCERRAMENTO))) {
+              res.pulou = "agradecimento ja respondido"; if (!dry) marcar(nome, id, mid, true); return;
+            }
+            if (dry) { res.mandaria = texto; return; }
+            // a IA levou alguns segundos: confere de novo se alguem da loja respondeu nesse meio-tempo
+            const real2 = await ler();
+            if (!real2 || String(real2.message_id) !== mid) { res.pulou = "a conversa mudou enquanto a IA escrevia"; return; }
+            const cliente = { texto: resumoConteudo(real.message_type, real.content).slice(0, 500), tipo: real.message_type, em: new Date(tsCliente).toISOString() };
+            const { data: linha, error: eI } = await sb.from("shopee_chat_respostas").insert({
+              loja: nome, shop_id: l.shop_id, conversation_id: id, comprador_id: e.b, texto,
+              sugestao_ia: texto, editado: null, ok: false, por: POR_IA,
+              resposta: { estado: "enviando", cliente, cliente_msg: mid, modelo: r.modelo ?? null },
+            }).select("id").single();
+            if (eI || !linha) { res.pulou = `nao gravou o registro: ${eI?.message || ""}`; return; }
+            marcar(nome, id, mid, true);
+            const env = await shopeePost(a, "/api/v2/sellerchat/send_message", { to_id: Number(e.b), message_type: "text", content: { text: texto } });
+            const msgId = env.body?.response?.message_id ?? null;
+            const ok = env.http === 200 && !env.body?.error && !env.body?._raw;
+            const estado = ok ? "enviada" : env.body?.error ? "erro" : "incerto";
+            await sb.from("shopee_chat_respostas").update({
+              ok, message_id: msgId != null ? String(msgId) : null,
+              resposta: { estado, cliente, cliente_msg: mid, modelo: r.modelo ?? null, http: env.http, erro: env.body?.error || null, msg: env.body?.message || null },
+            }).eq("id", linha.id);
+            if (ok) res.enviada = texto; else res.falha = env.body?.error || `http ${env.http}`;
+          } catch (err) { res.falha = (err as Error).message; }
+        }));
+      }
+      if (!dry) for (const nome of Object.keys(LOJAS)) {
+        const limpo = Object.fromEntries(Object.entries(feitos[nome]).filter(([, v]) => v.em > Date.now() - 6 * H24));
+        await sb.from("atendimento_config").upsert({ chave: `auto_ia_feito_${nome}`, valor: JSON.stringify(limpo), atualizado_em: new Date().toISOString() }, { onConflict: "chave" });
+      }
+      const conversas = verTexto ? out : out.map(({ texto: _t, mandaria: _m, enviada, motivo: _mo, ...x }) => ({ ...x, enviada: enviada ? true : undefined }));
+      return json({ modulo, dry, candidatos: cands.length, conversas, tempo_ms: Date.now() - inicio });
+    } finally {
+      if (!dry) await sb.from("atendimento_config").update({ valor: "livre", atualizado_em: new Date().toISOString() }).eq("chave", "auto_lock_ia");
+    }
   }
 
   // ---- v8: mensagem automatica logo apos a compra ----
