@@ -27,6 +27,7 @@
 //    gravada no MESMO arquivo e a tela seguia mostrando a antiga (link guardado pelo caminho). Agora cada
 //    versão vai para {ordem}-{tipo}-{hash}.ext e a anterior deste rascunho é apagada. E o "o que mudar?"
 //    abre o prompt (e é repetido no fim), valendo sobre instrução que conflite com ele.
+// v6 (21/dez/2026): marca Bumi = cena sem texto + textos da arte em <cena>.camada.json (o app aplica a marca).
 // v5 (18/out/2026): capa ambientada LIMPA nunca leva texto — barra/faixa/ícones/selo do prompt salvo
 //    viram "sem" na hora de gerar (prompts antigos mandavam desenhar "8kg 20kg" no rodapé).
 // =============================================================================
@@ -34,6 +35,7 @@ import {
   CORS, json, sb, carregarProduto, fotoReferencia, fotosReaisExtras, ehInstrucaoDoProduto, blocoInstrucoesOperador, templatesAtivos, guardrails, regrasImagem,
   carregarContextos, preencher, extDoMime, sha256hex, deB64, dispararWorker, statusIa, BUCKET, type DB,
 } from "../_shared/ia.ts";
+import { ehBumi, layoutDoTipo, promptModoMarca, gerarCamada } from "../_shared/marca-bumi.ts";
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const OPENAI_EDITS = "https://api.openai.com/v1/images/edits";
@@ -194,12 +196,15 @@ Deno.serve(async (req) => {
     // diziam o contrário (ex.: "Barra inferior: 8kg e 20kg" × "retire o peso de baixo") e o modelo
     // seguia as de cima. Agora abre o prompt e é repetido no fim, valendo sobre qualquer conflito.
     const obs = etapa.observacao ? String(etapa.observacao).trim() : "";
-    const prompt = (obs ? `ALTERACAO PEDIDA PELO OPERADOR PARA ESTA VERSAO (vale mais que qualquer instrucao abaixo que conflite com ela; o resto continua valendo): ${obs}\n\n` : "") +
+    const prompt0 = (obs ? `ALTERACAO PEDIDA PELO OPERADOR PARA ESTA VERSAO (vale mais que qualquer instrucao abaixo que conflite com ela; o resto continua valendo): ${obs}\n\n` : "") +
       base +
       (!feito && brief?.angulo ? `\n\nANGULO DE VENDA: ${brief.angulo}` : "") +
       (regras ? `\n\nREGRAS OBRIGATORIAS:\n${regras}` : "") +
       blocoInstrucoesOperador(ctx.instrucoes, String(img.tipo ?? "")) +
       (obs ? `\n\nLEMBRETE — ALTERACAO PEDIDA PELO OPERADOR (prioridade maxima nesta versao): ${obs}` : "");
+    // v6 (21/dez/2026): marca Bumi = a IA faz só a fotografia; a arte (fontes, logo, selos) é aplicada pelo app.
+    const layout = ehBumi(p.marca) ? layoutDoTipo(String(img.tipo ?? "")) : null;
+    const prompt = layout ? promptModoMarca(prompt0, layout) : prompt0;
 
     let gerada: { bytes: Uint8Array; mime: string };
     if (escolhido.provider === "gemini") {
@@ -253,6 +258,11 @@ Deno.serve(async (req) => {
     const up = await db.storage.from(BUCKET).upload(caminho, gerada.bytes, { contentType: gerada.mime, upsert: true });
     if (up.error) throw new Error(`storage: ${up.error.message}`);
     const anterior = typeof img.storage_path === "string" ? img.storage_path : "";
+    // camada da marca: os textos ficam num JSON ao lado da cena; o app monta a arte e grava <cena>-marca.png
+    if (layout && layout !== "nenhuma") {
+      const camada = await gerarCamada(db, p, String(img.tipo ?? ""), layout, caminho, brief, r.titulo ?? null);
+      await db.storage.from(BUCKET).upload(`${caminho}.camada.json`, new TextEncoder().encode(JSON.stringify(camada)), { contentType: "application/json", upsert: true });
+    }
     await db.from("ia_rascunho_imagem").update({
       storage_path: caminho, prompt_usado: prompt, modelo: escolhido.id, status: "gerada", gerado_em: new Date().toISOString(),
       referencia_path: ref.origem, referencia_bytes: ref.bytes.length, referencia_sha256: refSha,
@@ -264,7 +274,12 @@ Deno.serve(async (req) => {
     // (cópias para outros produtos vivem em compartilhado/, nunca aqui)
     if (anterior && anterior !== caminho && anterior.startsWith(`${r.sku}/${r.id}/`)) {
       const { count } = await db.from("ia_rascunho_imagem").select("id", { count: "exact", head: true }).eq("storage_path", anterior);
-      if (!count) await db.storage.from(BUCKET).remove([anterior]).catch(() => {});
+      if (!count) {
+        // arte da marca: some também a cena e os textos daquela versão
+        const cenaAnt = anterior.replace(/-marca(-[0-9a-z]+)?\.png$/, ".png");
+        const lixo = cenaAnt !== anterior ? [anterior, cenaAnt, `${cenaAnt}.camada.json`] : [anterior, `${anterior}.camada.json`];
+        await db.storage.from(BUCKET).remove(lixo).catch(() => {});
+      }
     }
     const segundos = Math.round((Date.now() - t0) / 1000);
     console.log(JSON.stringify({ evento: "ia_imagem_gerada", etapa: etapa.id, sku: r.sku, tipo: img.tipo, modelo: escolhido.id, contextos: ctx.usados, segundos }));

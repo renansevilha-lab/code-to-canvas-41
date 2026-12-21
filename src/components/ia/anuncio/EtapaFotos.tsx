@@ -14,6 +14,8 @@ import {
 } from "@/lib/iaAnuncio";
 import { SeloEtapa, decidirEtapa } from "./EtapaTexto";
 import { useInstrucoesProduto } from "./InstrucoesIa";
+import { ArteMarca, useArteMarcaAutomatica } from "./ArteMarca";
+import { ehBumi } from "@/lib/marcaBumi";
 
 interface ModeloImg { id: string; label: string; custo_estimado_usd: number; padrao: boolean }
 
@@ -21,10 +23,10 @@ interface ModeloImg { id: string; label: string; custo_estimado_usd: number; pad
  * Etapa 2: plano de fotos → prompts (editáveis) → imagens geradas na fila → revisão.
  * Dá para fazer tudo de uma vez (botões de baixo) ou UMA foto por vez (botões de cada linha).
  */
-export function EtapaFotos({ sku, canal, ehKit, ehPai, nomeProduto, rascunho, briefing, prompts, imagens, etapas, tiposAtivos, planoCanal, modelos }: {
+export function EtapaFotos({ sku, canal, ehKit, ehPai, nomeProduto, marca, rascunho, briefing, prompts, imagens, etapas, tiposAtivos, planoCanal, modelos }: {
   sku: string; canal: string; ehKit: boolean; rascunho: IaRascunho; briefing: IaBriefing | null;
   /** produto com variações (pai): a capa já vem com as variações na barra e a maior quantidade de embalagens */
-  ehPai?: boolean; nomeProduto?: string;
+  ehPai?: boolean; nomeProduto?: string; marca?: string | null;
   prompts: IaPromptImagem[]; imagens: IaRascunhoImagem[]; etapas: IaEtapa[];
   tiposAtivos: string[]; planoCanal: string[]; modelos: ModeloImg[];
 }) {
@@ -242,7 +244,7 @@ export function EtapaFotos({ sku, canal, ehKit, ehPai, nomeProduto, rascunho, br
         </div>
       )}
 
-      <GradeImagens imagens={imagens} etapaPorImagem={etapaPorImagem} onRefazer={(tipo, o) => void gerarImagens([`imagem_${tipo}`], o)} />
+      <GradeImagens sku={sku} marcaBumi={ehBumi(marca)} imagens={imagens} etapaPorImagem={etapaPorImagem} onRefazer={(tipo, o) => void gerarImagens([`imagem_${tipo}`], o)} />
     </CardContent></Card>
   );
 }
@@ -281,10 +283,13 @@ function EditorPrompt({ prompt }: { prompt: IaPromptImagem }) {
   );
 }
 
-function GradeImagens({ imagens, etapaPorImagem, onRefazer }: {
+function GradeImagens({ sku, marcaBumi, imagens, etapaPorImagem, onRefazer }: {
+  sku: string; marcaBumi: boolean;
   imagens: IaRascunhoImagem[]; etapaPorImagem: Map<string | null, IaEtapa>; onRefazer: (tipo: string, obs?: string) => void;
 }) {
   const qc = useQueryClient();
+  // marca Bumi: a cena chega sem texto e o app aplica a arte (fontes e logo oficiais) por cima
+  const montando = useArteMarcaAutomatica(marcaBumi, sku, imagens, etapaPorImagem);
   const paths = imagens.map((i) => i.storage_path).filter(Boolean) as string[];
   const urlsQ = useQuery({
     queryKey: ["ia-anuncio", "urls", paths.join("|")],
@@ -329,13 +334,14 @@ function GradeImagens({ imagens, etapaPorImagem, onRefazer }: {
             <div className="aspect-square bg-muted/30 flex items-center justify-center relative">
               {url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="" className="w-full h-full object-cover" /></a>
                 : ocupada ? <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /> : <ImageOff className="h-6 w-6 text-muted-foreground" />}
-              {url && ocupada && <div className="absolute inset-0 bg-background/60 flex items-center justify-center"><Loader2 className="h-6 w-6 animate-spin" /></div>}
+              {url && (ocupada || montando.has(img.id)) && <div className="absolute inset-0 bg-background/60 flex flex-col gap-1 items-center justify-center text-[11px]"><Loader2 className="h-6 w-6 animate-spin" />{montando.has(img.id) && "aplicando a marca…"}</div>}
             </div>
             <div className="p-2 space-y-1.5 text-xs flex-1 flex flex-col">
               <div className="flex items-center gap-1.5">
                 <span className="capitalize font-medium flex-1 truncate">{img.ordem}. {rotuloFoto(img.tipo ?? "")}</span>
                 <SeloEtapa etapa={et} />
               </div>
+              {marcaBumi && img.storage_path && !ocupada && <ArteMarca sku={sku} imagem={img} />}
               {et?.erro && <p className="text-destructive text-[11px] line-clamp-3" title={et.erro}>{et.erro}</p>}
               {et?.status === "na_fila" && et.proxima_em && <p className="text-[11px] text-muted-foreground">nova tentativa às {new Date(et.proxima_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>}
               <div className="flex-1" />
