@@ -8,13 +8,15 @@ import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { Botao, Campo, Cartao, Entrada, Escolha, Selo, tabela, td, th } from "./ui";
 import { useImpressaoBigBag } from "./EtiquetaBigBag";
 import { EntradaPorNf } from "./EntradaPorNf";
-import { brl, dataBR, erroMsg, hojeSP, int, kg, useBigBags, useEntradas, useEstoqueMp, useInsumos, type BigBag } from "@/lib/producao";
+import { EtiquetasPorTipo } from "./EtiquetaTipoMateria";
+import { brl, dataBR, erroMsg, hojeSP, int, kg, useBigBags, useEntradas, useEstoqueMp, useInsumos, useParametros, type BigBag } from "@/lib/producao";
 
 const ACLASSIFICAR = "farinha:?";
 
 export function Entradas() {
   const qc = useQueryClient();
   const insumos = useInsumos();
+  const parametros = useParametros();
   const bags = useBigBags();
   const estoque = useEstoqueMp();
   const etiqueta = useImpressaoBigBag();
@@ -153,6 +155,8 @@ export function Entradas() {
             onEtiqueta={(b) => etiqueta.imprimir([b])} imprimindo={etiqueta.imprimindo} />
         )}
       </Cartao>
+
+      <EtiquetasPorTipo farinhas={farinhas} parametros={parametros.data ?? []} bags={bags.data ?? []} />
 
       <Cartao titulo="Saldo das matérias-primas">
         <table style={tabela}>
