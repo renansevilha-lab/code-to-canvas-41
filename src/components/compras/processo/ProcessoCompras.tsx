@@ -199,7 +199,7 @@ export function ProcessoCompras(p: ProcessoComprasProps) {
 
 type PropsVisao = { linhas: LinhaProc[]; veValor: boolean; abrir: (l: LinhaProc) => void };
 
-function Fila({ linhas, veValor, abrir, botao, valor }: PropsVisao & { botao: (l: LinhaProc) => React.ReactNode; valor: (l: LinhaProc) => React.ReactNode }) {
+export function Fila({ linhas, veValor, abrir, botao, valor }: PropsVisao & { botao: (l: LinhaProc) => React.ReactNode; valor: (l: LinhaProc) => React.ReactNode }) {
   return (
     <section style={{ ...cartaoR, overflow: "hidden" }}>
       {GRUPOS.map((g) => {
@@ -240,7 +240,7 @@ const COLUNAS5: Array<{ nome: string; grupos: GrupoId[] }> = [
   { nome: "Falta fechar", grupos: ["fechar"] },
 ];
 
-function Esteira({ linhas, veValor, abrir, valor }: PropsVisao & { valor: (l: LinhaProc) => React.ReactNode }) {
+export function Esteira({ linhas, veValor, abrir, valor }: PropsVisao & { valor: (l: LinhaProc) => React.ReactNode }) {
   return (
     <div style={{ overflowX: "auto" }}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(230px, 1fr))", gap: 12, minWidth: 1200, alignItems: "start" }}>
@@ -274,7 +274,7 @@ function Esteira({ linhas, veValor, abrir, valor }: PropsVisao & { valor: (l: Li
   );
 }
 
-function PorFornecedor({ linhas, veValor, abrir }: PropsVisao) {
+export function PorFornecedor({ linhas, veValor, abrir }: PropsVisao) {
   const forns = useMemo(() => {
     const m = new Map<string, LinhaProc[]>();
     for (const l of linhas) m.set(l.fornecedor, [...(m.get(l.fornecedor) ?? []), l]);
