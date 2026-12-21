@@ -8,7 +8,7 @@ export type AbUrgencia = "agora" | "semana" | "programar" | "ok" | "sem_venda";
 export type AbItemCompra = {
   sku: string; nome: string; curva: AbCurva; estrela: boolean; estrategico: boolean; queda: boolean;
   venda_dia: number; galpao: number; confiavel: boolean; saldo_motivo: string | null; fulls: number; a_caminho: number;
-  em_rascunho: number; cobertura_dias: number | null; alvo_dias: number; falta: number; sugestao: number; multiplo: number;
+  em_rascunho: number; cobertura_dias: number | null; alvo_dias: number; queremos_dias: number; queremos_proprio: boolean; falta: number; sugestao: number; multiplo: number;
   custo: number; valor: number; urgencia: AbUrgencia;
 };
 export type AbFornecedor = {
@@ -18,9 +18,14 @@ export type AbFornecedor = {
 export type AbProduzir = {
   sku: string; nome: string; curva: AbCurva; estrela: boolean; estrategico: boolean; queda: boolean; v90: number;
   venda_dia: number; galpao: number; confiavel: boolean; saldo_motivo: string | null; fonte: string | null; fulls: number;
-  ordem_aberta: number; cobertura_dias: number | null; alvo_dias: number; falta: number; sacos: number; urgencia: AbUrgencia;
+  ordem_aberta: number; cobertura_dias: number | null; alvo_dias: number; queremos_dias: number; queremos_proprio: boolean; falta: number; sacos: number; urgencia: AbUrgencia;
   farinha: string | null; farinha_saldo_kg: number; farinha_precisa_kg: number; farinha_ok: boolean;
   farinha2: string | null; farinha2_saldo_kg: number | null; embalagem: string | null; embalagem_saldo: number; embalagem_ok: boolean;
+};
+export type AbMateria = {
+  insumo_id: number; nome: string; tipo: string; unidade: string; saldo: number; saldo_origem: "contagem" | "registro";
+  contado_em: string | null; contado_por: string | null; uso_dia: number; dura_dias: number | null; queremos_dias: number;
+  queremos_proprio: boolean; prazo: number; falta: number; urgencia: AbUrgencia; produtos: { sku: string; nome: string; por_dia: number }[];
 };
 export type AbCobre = "ok" | "sim" | "parcial" | "nao" | "sem_contagem";
 export type AbFull = {
@@ -47,6 +52,7 @@ export type AbPayload = {
   regras: { classe: AbCurva; cobertura_galpao_dias: number; cobertura_full_dias: number; aviso: string; contagem_dias: number; excesso_dias: number }[];
   classes: { curvas: { curva: AbCurva; n: number; receita: number; pct: number; estrelas: number; estrategicos: number; em_queda: number }[]; atualizado_em: string; produtos: AbProdutoClasse[] };
   comprar: AbFornecedor[]; produzir: AbProduzir[]; full: AbFull[]; full_contas: AbConta[];
+  materia?: AbMateria[]; materia_ordens?: { numero: string; fornecedor: string | null; situacao: string; previsto: string | null }[];
   envios_abertos: { mk: string; empresa: string; numero: string; status: string; total_unidades: number; data_envio_agendada: string | null }[];
   contar: AbContar[]; excesso: AbExcesso[];
 };
@@ -164,6 +170,12 @@ ${c.length ? `<tr><td colspan="7" class="sku">Mais ${c.length} produto${c.length
 <table><thead><tr><th>Produto</th><th>Classe</th><th class="d">Vende/dia</th><th class="d">Galpão</th><th class="d">Nos Fulls</th><th class="d">Ordem aberta</th><th class="d">Dura</th><th class="d">Produzir</th><th>Farinha</th><th>Embalagem</th></tr></thead><tbody>
 ${p.produzir.map((x) => `<tr><td><span class="sku">${esc(x.sku)}</span> ${esc(x.nome)}</td><td>${chips(x)}</td><td class="d">${num(x.venda_dia, 1)}</td><td class="d ${x.confiavel ? "" : "a"}">${x.confiavel ? num(x.galpao) : "sem contagem"}</td><td class="d">${num(x.fulls)}</td><td class="d">${num(x.ordem_aberta)}</td><td class="d ${x.urgencia === "agora" ? "r" : x.urgencia === "semana" ? "a" : ""}">${dura(x.cobertura_dias)}</td><td class="d forte">${num(x.sacos)} sacos</td><td class="${x.farinha_ok ? "" : "r"}">${esc((x.farinha ?? "").replace("Farinha de mandioca ", ""))}: tem ${num(x.farinha_saldo_kg)} kg, precisa ${num(x.farinha_precisa_kg)}</td><td class="${x.embalagem_ok ? "" : "r"}">${esc(x.embalagem ?? "")}: ${num(x.embalagem_saldo)}</td></tr>`).join("")}
 </tbody></table><p class="nota">Produto "sem contagem": o número de sacos supõe o galpão zerado. Conte o produto para o sistema acertar a quantidade. Farinha e embalagem são os saldos registrados na Produção.</p></section>` : "";
+  const mp = p.materia ?? [];
+  const materia = mp.length
+    ? `<section><h2>Matéria-prima <small>farinha, sacos e etiquetas · ${mp.filter((m) => m.urgencia === "agora").length} acabam antes de chegar reposição</small></h2>
+<table><thead><tr><th>Matéria-prima</th><th class="d">Saldo</th><th class="d">Usa por dia</th><th class="d">Dura</th><th class="d">Queremos</th><th class="d">Falta comprar</th><th>Usada em</th></tr></thead><tbody>
+${mp.map((m) => `<tr><td>${esc(m.nome)}</td><td class="d ${m.saldo < 0 ? "r" : ""}">${num(m.saldo)} ${esc(m.unidade)}${m.saldo_origem === "contagem" ? "" : ' <span class="sku">(registro)</span>'}</td><td class="d">${num(m.uso_dia, 1)}</td><td class="d ${m.urgencia === "agora" ? "r" : m.urgencia === "semana" ? "a" : ""}">${dura(m.dura_dias)}</td><td class="d">${m.queremos_dias} d</td><td class="d forte">${m.falta > 0 ? `${num(m.falta)} ${esc(m.unidade)}` : "—"}</td><td class="sku">${esc(m.produtos.slice(0, 4).map((x) => x.sku).join(", "))}${m.produtos.length > 4 ? ` e mais ${m.produtos.length - 4}` : ""}</td></tr>`).join("")}
+</tbody></table><p class="nota">Saldo "(registro)" = entradas menos consumo registrados na Produção, sem contagem. Saldo negativo quer dizer entrada que não foi registrada. "Falta comprar" cobre os dias que queremos mais ${mp[0]?.prazo ?? 15} dias de prazo de entrega.${(p.materia_ordens ?? []).length ? ` Pedidos de matéria-prima em aberto: ${(p.materia_ordens ?? []).map((o) => `${o.numero}${o.previsto ? `, previsto ${dataCurta(o.previsto)}` : ""}`).join(" · ")}.` : ""}</p></section>` : "";
   const contar = p.contar.length
     ? `<section><h2>Saldos para contar <small>${p.contar.length} produtos em que o sistema não confia no número</small></h2>
 <table><thead><tr><th>Produto</th><th>Classe</th><th class="d">Saldo no sistema</th><th>Por quê</th><th>Contar a cada</th></tr></thead><tbody>
@@ -181,7 +193,7 @@ ${cabecalho(p, "Abastecimento · Compras e produção", `O que pedir e o que pro
     [num(p.resumo.produzir_sacos), "sacos a produzir"],
     [num(p.resumo.contar_destaque), "produtos principais com saldo para contar"],
   ])}
-${fornecedores || '<p class="nota">Nenhum pedido sugerido hoje.</p>'}${produzir}${contar}${excesso}
+${fornecedores || '<p class="nota">Nenhum pedido sugerido hoje.</p>'}${produzir}${materia}${contar}${excesso}
 ${rodape(p)}
 </body></html>`;
 }

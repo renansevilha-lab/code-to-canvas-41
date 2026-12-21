@@ -11,14 +11,15 @@ import { escreverEImprimir } from "@/components/producao/folhaControle";
 import { usePerfil } from "@/hooks/usePerfil";
 import { useFotos } from "@/components/relatorios/comum";
 import { cn } from "@/lib/utils";
+import { lerReaisBR } from "@/lib/numeroBR";
 import {
   abastecimentoPdfHtml, dataCurta, ehDestaque, nomeConta, num, ordemClasse, passoFull, reais, rotuloUrgencia,
-  type AbCurva, type AbFull, type AbPayload, type AbUrgencia,
+  type AbCurva, type AbFull, type AbMateria, type AbPayload, type AbUrgencia,
 } from "@/components/abastecimento/abastecimentoPdf";
 
-type Aba = "full" | "comprar" | "produzir" | "contar" | "classes";
+type Aba = "full" | "comprar" | "produzir" | "materia" | "contar" | "classes";
 type FiltroClasse = "todas" | "principais" | "B" | "C";
-const ABAS: Aba[] = ["full", "comprar", "produzir", "contar", "classes"];
+const ABAS: Aba[] = ["full", "comprar", "produzir", "materia", "contar", "classes"];
 const FILTROS: FiltroClasse[] = ["todas", "principais", "B", "C"];
 
 export const Route = createFileRoute("/abastecimento")({
@@ -63,6 +64,46 @@ const Produto = ({ sku, nome, foto }: { sku: string; nome: string; foto?: string
   </div>
 );
 const dura = (d: number | null) => (d == null ? "—" : `${num(d)} d`);
+
+/** Número que se edita na própria linha: clique, digite e Enter (ou saia do campo). Esc cancela. Vazio = volta ao padrão, quando permitido. */
+function Editavel({ valor, texto, titulo, cor, inteiro = true, permiteVazio = false, onSalvar }: {
+  valor: number | null; texto: string; titulo: string; cor?: string; inteiro?: boolean; permiteVazio?: boolean;
+  onSalvar: (n: number | null) => Promise<boolean>;
+}) {
+  const [editando, setEditando] = useState(false);
+  const [v, setV] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const [cancelar, setCancelar] = useState(false);
+  async function sair() {
+    if (cancelar) { setCancelar(false); setEditando(false); return; }
+    const t = v.trim();
+    if (t === "") {
+      if (permiteVazio && valor != null) { setSalvando(true); await onSalvar(null); setSalvando(false); }
+      setEditando(false); return;
+    }
+    const n = lerReaisBR(t);
+    if (!Number.isFinite(n) || n < 0 || (inteiro && !Number.isInteger(n))) { toast.error(inteiro ? "Digite um número inteiro, sem letras." : "Digite um número, por exemplo 1250 ou 1250,5."); return; }
+    if (n === valor) { setEditando(false); return; }
+    setSalvando(true);
+    const ok = await onSalvar(n);
+    setSalvando(false);
+    if (ok) setEditando(false);
+  }
+  if (!editando) {
+    return (
+      <button type="button" title={titulo} onClick={() => { setV(valor == null ? "" : String(valor).replace(".", ",")); setEditando(true); }}
+        style={{ border: 0, background: "none", padding: "2px 4px", margin: "-2px -4px", font: "inherit", fontWeight: "inherit", color: cor ?? "inherit", cursor: "pointer", borderBottom: "1px dashed var(--pm-bc)", borderRadius: 0 }}>
+        {texto}
+      </button>
+    );
+  }
+  return (
+    <input autoFocus value={v} disabled={salvando} inputMode="decimal" aria-label={titulo}
+      onChange={(e) => setV(e.target.value)} onBlur={() => void sair()}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") { setCancelar(true); e.currentTarget.blur(); } }}
+      style={{ width: 84, height: 30, padding: "0 8px", textAlign: "right", border: "1px solid var(--pm-a)", borderRadius: 6, background: "var(--pm-s)", color: "var(--pm-t)", font: "inherit" }} />
+  );
+}
 
 function Abastecimento() {
   const { aba = "full", classe = "todas" } = Route.useSearch();
@@ -109,6 +150,28 @@ function Abastecimento() {
     await refazer(true);
   }
 
+  async function gravar(fn: string, args: Record<string, unknown>, ok: string): Promise<boolean> {
+    const { error } = await supabaseExternal.rpc(fn, args);
+    if (error) { toast.error(error.message); return false; }
+    const r = await supabaseExternal.rpc("abast_gerar", { p_classificar: false });
+    if (r.error) { toast.error(`Gravado, mas não consegui refazer a conta: ${r.error.message}`); return true; }
+    qc.setQueryData(["abastecimento"], r.data as AbPayload);
+    toast.success(ok);
+    return true;
+  }
+  const quem = perfil?.nome ?? null;
+  const contarFabricado = (sku: string, n: number | null) => (n == null ? Promise.resolve(false) : gravar("abast_contar_fabricado", { p_sku: sku, p_qtd: n, p_por: quem }, "Contagem gravada. A conta já usa o número novo."));
+  const contarInsumo = (id: number, n: number | null) => (n == null ? Promise.resolve(false) : gravar("abast_contar_insumo", { p_insumo: id, p_qtd: n, p_por: quem }, "Contagem da matéria-prima gravada."));
+  const definirDias = (tipo: "produto" | "insumo", chave: string, n: number | null) =>
+    n != null && (n < 1 || n > 365) ? (toast.error("Use de 1 a 365 dias."), Promise.resolve(false))
+      : gravar("abast_definir_cobertura", { p_tipo: tipo, p_chave: chave, p_dias: n, p_por: quem }, n == null ? "Voltou ao padrão." : `Agora queremos ${n} dias de estoque.`);
+  // função comum (não um componente novo a cada desenho, para o campo não perder o que está sendo digitado)
+  const celulaDias = (tipo: "produto" | "insumo", chave: string, dias: number, proprio: boolean) => (
+    <Editavel valor={dias} texto={`${dias} d`} permiteVazio cor={proprio ? "var(--pm-at)" : undefined}
+      titulo={proprio ? "Dias de estoque escolhidos para este item. Apague o número para voltar ao padrão." : "Dias de estoque que queremos (padrão). Clique para mudar só neste item."}
+      onSalvar={(n) => definirDias(tipo, chave, n)} />
+  );
+
   const termo = semAcento(busca.trim());
   const bate = (sku: string, nome: string) => !termo || semAcento(`${sku} ${nome}`).includes(termo);
 
@@ -125,6 +188,7 @@ function Abastecimento() {
   const comprar = useMemo(() => (p?.comprar ?? []).map((f) => ({ ...f, itens: f.itens.filter((i) => passaClasse(i, classe) && bate(i.sku, i.nome)) })).filter((f) => f.itens.length), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
   const produzir = useMemo(() => (p?.produzir ?? []).filter((x) => passaClasse(x, classe) && bate(x.sku, x.nome)), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
   const contar = useMemo(() => (p?.contar ?? []).filter((x) => passaClasse(x, classe) && bate(x.sku, x.nome)), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const materia = useMemo(() => (p?.materia ?? []).filter((m: AbMateria) => !termo || semAcento(m.nome).includes(termo)), [p, termo]);
   const produtos = useMemo(() => (p?.classes.produtos ?? []).filter((x) => passaClasse(x, classe) && bate(x.sku, x.nome)), [p, classe, termo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // fotos só dos produtos da aba aberta (a view tem milhares de linhas)
@@ -132,13 +196,14 @@ function Abastecimento() {
     aba === "full" ? full.map((x) => x.sku)
       : aba === "comprar" ? comprar.flatMap((f) => f.itens.map((i) => i.sku))
       : aba === "produzir" ? produzir.map((x) => x.sku)
+      : aba === "materia" ? []
       : aba === "contar" ? contar.map((x) => x.sku)
       : produtos.map((x) => x.sku)
   ), [aba, full, comprar, produzir, contar, produtos]);
   const fotos = useFotos(skusDaAba);
 
-  const nAba: Record<Aba, number> = { full: full.length, comprar: comprar.length, produzir: produzir.length, contar: contar.length, classes: produtos.length };
-  const rotAba: Record<Aba, string> = { full: "Enviar ao Full", comprar: "Comprar", produzir: "Produzir", contar: "Contar", classes: "Classes" };
+  const nAba: Record<Aba, number> = { full: full.length, comprar: comprar.length, produzir: produzir.length, materia: materia.length, contar: contar.length, classes: produtos.length };
+  const rotAba: Record<Aba, string> = { full: "Enviar ao Full", comprar: "Comprar", produzir: "Produzir", materia: "Matéria-prima", contar: "Contar", classes: "Classes" };
   const rotFiltro: Record<FiltroClasse, string> = { todas: "Todas as classes", principais: "A, Estrela e Estratégico", B: "Curva B", C: "Curva C" };
   const semFuncao = /does not exist|schema cache|PGRST202/i.test(String((q.error as { message?: string } | null)?.message ?? ""));
   const hora = p ? new Date(p.gerado_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
@@ -260,7 +325,7 @@ function Abastecimento() {
                       </span>
                       <div className="overflow-x-auto">
                         <table className="gz-table" style={{ minWidth: 900 }}>
-                          <thead><tr><th>Produto</th><th>Classe</th><th className="r">Vende/dia</th><th className="r">Galpão</th><th className="r">Nos Fulls</th><th className="r">A caminho</th><th className="r">Dura</th><th className="r">Pedir</th><th className="r">Valor</th></tr></thead>
+                          <thead><tr><th>Produto</th><th>Classe</th><th className="r">Vende/dia</th><th className="r">Galpão</th><th className="r">Nos Fulls</th><th className="r">A caminho</th><th className="r">Dura</th><th className="r" title="Dias de estoque que queremos deste produto, fora o prazo de entrega">Queremos</th><th className="r">Pedir</th><th className="r">Valor</th></tr></thead>
                           <tbody>
                             {linhas.map((i) => (
                               <tr key={i.sku}>
@@ -271,6 +336,7 @@ function Abastecimento() {
                                 <td className="r">{num(i.fulls)}</td>
                                 <td className="r">{num(i.a_caminho)}{i.em_rascunho > 0 && <span className="gz-nota"> (+{num(i.em_rascunho)} em rascunho)</span>}</td>
                                 <td className="r" style={{ color: COR_URG[i.urgencia], fontWeight: i.urgencia === "agora" ? 600 : 400 }}>{dura(i.cobertura_dias)}</td>
+                                <td className="r">{celulaDias("produto", i.sku, i.queremos_dias, i.queremos_proprio)}</td>
                                 <td className="r" style={{ fontWeight: 700 }}>{num(i.sugestao)}</td>
                                 <td className="r">{reais(i.valor)}</td>
                               </tr>
@@ -292,23 +358,27 @@ function Abastecimento() {
             {aba === "produzir" && (
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="gz-nota">Produto "sem contagem": o número de sacos supõe o galpão zerado. Conte o produto para o sistema acertar. Farinha e embalagem são os saldos registrados na Produção.</span>
+                  <span className="gz-nota">Clique no número do Galpão para digitar a contagem, e em Queremos para mudar quantos dias de estoque guardar. Produto "sem contagem": o número de sacos supõe o galpão zerado.</span>
                   <a className="gz-link" href="/producao">Abrir Produção</a>
                 </div>
                 {!produzir.length ? <div className="gz-nota py-4">Nada para produzir com esse filtro.</div> : (
                   <div className="overflow-x-auto">
                     <table className="gz-table" style={{ minWidth: 1040 }}>
-                      <thead><tr><th>Produto</th><th>Classe</th><th className="r">Vende/dia</th><th className="r">Galpão</th><th className="r">Nos Fulls</th><th className="r">Ordem aberta</th><th className="r">Dura</th><th className="r">Produzir</th><th>Farinha</th><th>Embalagem</th></tr></thead>
+                      <thead><tr><th>Produto</th><th>Classe</th><th className="r">Vende/dia</th><th className="r">Galpão</th><th className="r">Nos Fulls</th><th className="r">Ordem aberta</th><th className="r">Dura</th><th className="r" title="Dias de estoque que queremos deste produto, fora o prazo para produzir">Queremos</th><th className="r">Produzir</th><th>Farinha</th><th>Embalagem</th></tr></thead>
                       <tbody>
                         {produzir.map((x) => (
                           <tr key={x.sku}>
                             <td><Produto sku={x.sku} nome={x.nome} foto={fotos.get(x.sku)} /></td>
                             <td><Classe x={x} /></td>
                             <td className="r">{num(x.venda_dia, 1)}</td>
-                            <td className="r" style={x.confiavel ? undefined : { color: "var(--pm-am)" }}>{x.confiavel ? num(x.galpao) : "sem contagem"}</td>
+                            <td className="r">
+                              <Editavel valor={x.confiavel ? x.galpao : null} texto={x.confiavel ? num(x.galpao) : "contar"} cor={x.confiavel ? undefined : "var(--pm-am)"}
+                                titulo="Quantos sacos há no galpão agora. Conte com os pedidos do dia já embalados." onSalvar={(n) => contarFabricado(x.sku, n)} />
+                            </td>
                             <td className="r">{num(x.fulls)}</td>
                             <td className="r">{num(x.ordem_aberta)}</td>
                             <td className="r" style={{ color: COR_URG[x.urgencia], fontWeight: x.urgencia === "agora" ? 600 : 400 }}>{dura(x.cobertura_dias)}</td>
+                            <td className="r">{celulaDias("produto", x.sku, x.queremos_dias, x.queremos_proprio)}</td>
                             <td className="r" style={{ fontWeight: 700 }}>{num(x.sacos)} sacos</td>
                             <td style={x.farinha_ok ? undefined : { color: "var(--pm-r)" }}>{(x.farinha ?? "").replace("Farinha de mandioca ", "")}<div className="gz-nota">tem {num(x.farinha_saldo_kg)} kg, precisa {num(x.farinha_precisa_kg)}</div></td>
                             <td style={x.embalagem_ok ? undefined : { color: "var(--pm-r)" }}>{x.embalagem}<div className="gz-nota">saldo {num(x.embalagem_saldo)}</div></td>
@@ -321,6 +391,44 @@ function Abastecimento() {
               </div>
             )}
 
+            {aba === "materia" && (
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="gz-nota" style={{ maxWidth: 820 }}>
+                    Farinha, sacos e etiquetas. Clique no Saldo para digitar a contagem e em Queremos para escolher quantos dias guardar (padrão 30).
+                    O uso por dia vem da venda dos produtos que usam cada uma.
+                    {(p.materia_ordens ?? []).length > 0 && ` Pedidos de matéria-prima em aberto: ${(p.materia_ordens ?? []).map((o) => `${o.numero}${o.previsto ? `, previsto ${dataCurta(o.previsto)}` : ""}`).join(" · ")}.`}
+                  </span>
+                  <a className="gz-link" href="/producao?aba=entradas">Registrar entrada na Produção</a>
+                </div>
+                {!materia.length ? <div className="gz-nota py-4">Nenhuma matéria-prima com esse filtro.</div> : (
+                  <div className="overflow-x-auto">
+                    <table className="gz-table" style={{ minWidth: 940 }}>
+                      <thead><tr><th>Matéria-prima</th><th className="r">Saldo</th><th className="r">Usa por dia</th><th className="r">Dura</th><th className="r" title="Dias de estoque que queremos, fora o prazo de entrega">Queremos</th><th className="r">Falta comprar</th><th>Usada em</th></tr></thead>
+                      <tbody>
+                        {materia.map((m) => (
+                          <tr key={m.insumo_id}>
+                            <td style={{ minWidth: 240 }}>{m.nome}<div className="gz-nota">{m.tipo === "farinha" ? "Farinha" : m.tipo === "embalagem" ? "Embalagem" : "Etiqueta"}</div></td>
+                            <td className="r">
+                              <Editavel valor={m.saldo_origem === "contagem" ? m.saldo : null} inteiro={m.unidade !== "kg"} texto={`${num(m.saldo)} ${m.unidade}`} cor={m.saldo < 0 ? "var(--pm-r)" : undefined}
+                                titulo={`Quanto há agora, em ${m.unidade}`} onSalvar={(n) => contarInsumo(m.insumo_id, n)} />
+                              <div className="gz-nota">{m.saldo_origem === "contagem" ? `contado${m.contado_em ? ` em ${dataCurta(m.contado_em.slice(0, 10))}` : ""}${m.contado_por ? ` por ${m.contado_por}` : ""}` : m.saldo < 0 ? "entrada sem registro" : "pelo registro, sem contagem"}</div>
+                            </td>
+                            <td className="r">{num(m.uso_dia, 1)} {m.unidade}</td>
+                            <td className="r" style={{ color: COR_URG[m.urgencia], fontWeight: m.urgencia === "agora" ? 600 : 400 }}>{dura(m.dura_dias)}</td>
+                            <td className="r">{celulaDias("insumo", String(m.insumo_id), m.queremos_dias, m.queremos_proprio)}</td>
+                            <td className="r" style={{ fontWeight: 700 }}>{m.falta > 0 ? `${num(m.falta)} ${m.unidade}` : "—"}</td>
+                            <td style={{ minWidth: 220 }}><span className="gz-nota">{m.produtos.length ? m.produtos.slice(0, 4).map((x) => `${x.sku} (${num(x.por_dia, 1)}/dia)`).join(" · ") + (m.produtos.length > 4 ? ` e mais ${m.produtos.length - 4}` : "") : "nenhum produto vendendo"}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <span className="gz-nota">"Falta comprar" cobre os dias que queremos mais {materia[0]?.prazo ?? 15} dias de prazo de entrega, e não desconta os pedidos de matéria-prima em aberto. A contagem daqui vale para o Abastecimento; as telas da Produção continuam mostrando o saldo pelo registro de entradas.</span>
+              </div>
+            )}
+
             {aba === "contar" && (
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -330,13 +438,18 @@ function Abastecimento() {
                 {!contar.length ? <div className="gz-nota py-4">Nenhum saldo duvidoso com esse filtro.</div> : (
                   <div className="overflow-x-auto">
                     <table className="gz-table" style={{ minWidth: 820 }}>
-                      <thead><tr><th>Produto</th><th>Classe</th><th className="r">Saldo no sistema</th><th>Por quê</th><th>Fila</th><th>Contar a cada</th></tr></thead>
+                      <thead><tr><th>Produto</th><th>Classe</th><th className="r">Saldo no sistema</th><th className="r">Contagem</th><th>Por quê</th><th>Fila</th><th>Contar a cada</th></tr></thead>
                       <tbody>
                         {contar.map((x) => (
                           <tr key={x.sku}>
                             <td><Produto sku={x.sku} nome={x.nome} foto={fotos.get(x.sku)} /></td>
                             <td><Classe x={x} /></td>
                             <td className="r">{num(x.saldo_sistema)}</td>
+                            <td className="r">
+                              {x.fila === "produzir"
+                                ? <Editavel valor={null} texto="contar" cor="var(--pm-am)" titulo="Quantos sacos há no galpão agora" onSalvar={(n) => contarFabricado(x.sku, n)} />
+                                : <a className="gz-link" href="/estoque" title="Produto comprado: o saldo é o do Tiny e o ajuste é feito na tela de Estoque">ajustar em Estoque</a>}
+                            </td>
                             <td>{x.motivo}</td>
                             <td>{x.fila === "produzir" ? "Produzir" : "Comprar"}</td>
                             <td>{x.contagem_dias} dias</td>
