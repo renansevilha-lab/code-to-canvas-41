@@ -1,0 +1,17 @@
+-- 23/dez/2026 - Pedido Shopee com reembolso ACEITO que cobre o pedido inteiro sai do "a receber".
+-- Aplicado pelo cron `shopee-a-receber-sem-reembolso` (23/dez 22h37 BRT), que guarda antes/depois em
+-- debug_fulfillment (modulo 'shopee-a-receber-ddl'). O texto executado e o do proprio cron (cron.job).
+--
+-- O que muda em view_shopee_a_receber_acelera: um CTE a mais e um anti-join em sem_ev:
+--   reembolsado as (select distinct d.order_sn from shopee_devolucoes d join pedidos p on p.id = d.order_sn
+--                    where d.status = 'ACCEPTED' and coalesce(d.refund_amount, 0) >= coalesce(p.recebido_estimado, 0))
+--   ... left join reembolsado r on r.order_sn = p.id ... and r.order_sn is null
+-- Colunas, ordem e permissoes iguais. Dependentes: view_carteira_a_receber e view_fluxo_caixa_eventos_live.
+--
+-- View nova: view_shopee_reembolso_sem_repasse (security_invoker; so authenticated/service_role) =
+--   pedidos validos de 60 dias com devolucao ACCEPTED de reembolso total: motivo, reembolsado, compensacao,
+--   liquido_na_carteira (0 = a Shopee nao repassou nem compensou nada).
+--
+-- DESFAZER: recriar view_shopee_a_receber_acelera sem o CTE `reembolsado` e sem o anti-join
+-- (definicao anterior: CLAUDE.md 5.4 / historico do git deste arquivo) e
+--   drop view if exists public.view_shopee_reembolso_sem_repasse;
