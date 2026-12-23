@@ -19,7 +19,8 @@ export function Entradas() {
   const parametros = useParametros();
   const bags = useBigBags();
   const estoque = useEstoqueMp();
-  const etiqueta = useImpressaoBigBag();
+  const etiqueta = useImpressaoBigBag((id) => id == null ? [] : (parametros.data ?? [])
+    .filter((p) => p.ativo !== false && (Number(p.farinha_id) === Number(id) || Number(p.farinha2_id) === Number(id))).map((p) => p.sku).sort());
   const bagsComSaldo = (bags.data ?? []).filter((b) => b.saldo_kg > 0);
 
   const [insumoSel, setInsumoSel] = useState<string>("");

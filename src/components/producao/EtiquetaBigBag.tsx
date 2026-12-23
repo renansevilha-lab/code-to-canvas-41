@@ -23,61 +23,74 @@ function useImpressoras() {
   });
 }
 
-/** "Farinha de mandioca Lotus — grãos médios" → "GRÃOS MÉDIOS". */
-function tipoFarinha(nome: string | null): string | null {
-  if (!nome) return null;
-  const depois = nome.split(/\s+[—–-]\s+/).pop() ?? nome;
-  return depois.toUpperCase();
-}
-
 const kgTexto = (n: number) => `${n.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} kg`;
 
-export function gerarZplBigBag(b: BigBag): string {
-  const codigo = zplSan(b.codigo);
-  const tipo = zplSan(tipoFarinha(b.insumo) ?? "");
-  // Code128: ~11 módulos por caractere + início, verificador e fim. Centraliza na largura da etiqueta.
-  // Barra mais fina (2) quando o código não cabe com 3; o texto grande encolhe com o tamanho do código.
-  const modulo = (11 * (codigo.length + 2) + 13) * 3 <= 772 ? 3 : 2;
-  const largura = (11 * (codigo.length + 2) + 13) * modulo;
-  const xBarra = Math.max(20, Math.round((812 - largura) / 2));
-  const fonte = Math.max(40, Math.min(92, Math.floor(760 / (codigo.length * 0.62))));
-  return [
-    "^XA", "^CI28", "^PW812", "^LL1218", "^LH0,0",
-    // faixa do topo
-    "^FO30,30^GB752,80,80^FS",
-    "^FO30,50^A0N,46,46^FB752,1,0,C,0^FR^FDBIG BAG - MATERIA-PRIMA^FS",
-    // código grande + código de barras
-    `^FO0,${232 - fonte}^A0N,${fonte},${Math.round(fonte * 0.87)}^FB812,1,0,C,0^FD${codigo}^FS`,
-    `^FO${xBarra},250^BY${modulo},2,130^BCN,130,N,N,N^FD${codigo}^FS`,
-    // tipo de farinha (vazio = escrever à mão)
-    "^FO30,420^GB752,190,3^FS",
-    "^FO30,436^A0N,30,30^FB752,1,0,C,0^FDFARINHA^FS",
-    tipo
-      ? `^FO40,480^A0N,84,74^FB732,1,0,C,0^FD${tipo}^FS`
-      : "^FO120,560^GB572,3,3^FS",
-    ...(b.sku ? [`^FO30,566^A0N,32,32^FB752,1,0,C,0^FDPARA O SKU ${zplSan(b.sku)}^FS`] : []),
-    // peso | NF
-    "^FO30,630^GB368,150,3^FS",
-    "^FO30,646^A0N,30,30^FB368,1,0,C,0^FDPESO^FS",
-    `^FO30,690^A0N,70,60^FB368,1,0,C,0^FD${zplSan(kgTexto(b.qtd_inicial_kg))}^FS`,
-    "^FO414,630^GB368,150,3^FS",
-    "^FO414,646^A0N,30,30^FB368,1,0,C,0^FDNOTA FISCAL^FS",
-    `^FO414,690^A0N,70,60^FB368,1,0,C,0^FD${zplSan(b.nf_numero ?? "-")}^FS`,
-    // fornecedor e recebimento
-    `^FO40,805^A0N,36,34^FB732,1,0,L,0^FDFornecedor: ${zplSan(b.fornecedor_nome ?? "-").slice(0, 36)}^FS`,
-    `^FO40,855^A0N,36,34^FB732,1,0,L,0^FDRecebido em: ${zplSan(dataBR(b.recebido_em))}^FS`,
-    // campos para preencher à mão
-    "^FO30,910^GB752,240,3^FS",
-    "^FO50,935^A0N,34,32^FDABERTO EM:^FS", "^FO290,965^GB470,2,2^FS",
-    "^FO50,1010^A0N,34,32^FDFINALIZADO EM:^FS", "^FO350,1040^GB410,2,2^FS",
-    "^FO50,1085^A0N,34,32^FDLOTE:^FS", "^FO170,1115^GB590,2,2^FS",
-    "^FO0,1168^A0N,28,28^FB812,1,0,C,0^FDCONTROLE INTERNO - NAO RETIRAR^FS",
+/** "Farinha de mandioca BRANCA (JAJU) — média" → { material: "MANDIOCA BRANCA", origem: "JAJU", grao: "MÉDIA" }. */
+function partes(nome: string | null) {
+  if (!nome) return null;
+  const [antes, depois] = nome.split(/\s+[—–]\s+|\s+-\s+(?=[^-]+$)/);
+  const origem = antes.match(/\(([^)]+)\)/)?.[1] ?? "";
+  const material = antes.replace(/\([^)]*\)/g, "").replace(/^farinha de\s+/i, "").replace(/\s+/g, " ").trim().toUpperCase();
+  return { material, origem, grao: (depois ?? "").trim().toUpperCase() };
+}
+
+/** Etiqueta do big bag, 2ª versão (23/dez/2026): o tipo se lê de longe (material + grão em faixa preta), os
+ *  produtos que ele vira, o código com Code128 e QR (para bipar ao iniciar a produção), peso/NF/recebimento e os
+ *  campos de abertura e fechamento para preencher à mão. Big bag sem farinha definida sai com o tipo em branco. */
+export function gerarZplBigBag(b: BigBag, skus: string[] = []): string {
+  const codigo = zplSan(b.codigo).toUpperCase();
+  const tipo = partes(b.insumo);
+  const out: string[] = ["^XA", "^CI28", "^PW812", "^LL1218", "^LH0,0"];
+  // faixa do topo
+  out.push("^FO30,30^GB752,70,70^FS", "^FO30,47^A0N,40,40^FB752,1,0,C,0^FR^FDBIG BAG - MATÉRIA-PRIMA^FS");
+  if (tipo) {
+    const m = zplSan(tipo.material);
+    const fm = m.length > 18 ? 58 : m.length > 14 ? 70 : 84;
+    out.push(`^FO30,${172 - Math.round(fm / 2)}^A0N,${fm},${Math.round(fm * 0.85)}^FB752,1,0,C,0^FD${m}^FS`);
+    // grão em faixa preta: é o que se lê de longe
+    const g = zplSan(tipo.grao || "-");
+    const fg = g.length > 8 ? 120 : g.length > 6 ? 150 : 180;
+    out.push("^FO30,230^GB752,230,230^FS", `^FO30,${345 - Math.round(fg / 2)}^A0N,${fg},${Math.round(fg * 0.82)}^FB752,1,0,C,0^FR^FD${g}^FS`);
+  } else {
+    out.push(
+      "^FO30,125^A0N,52,46^FB752,1,0,C,0^FDFARINHA A CLASSIFICAR^FS",
+      "^FO30,230^GB752,230,4^FS",
+      "^FO60,262^A0N,34,32^FDMATERIAL:^FS", "^FO250,292^GB500,3,3^FS",
+      "^FO60,360^A0N,34,32^FDGRÃO:^FS", "^FO190,390^GB560,3,3^FS",
+    );
+  }
+  const vira = skus.length ? skus.join("  ·  ") : b.sku ? zplSan(b.sku) : "";
+  out.push(`^FO30,478^A0N,36,34^FB752,1,0,C,0^FD${vira ? `VIRA: ${zplSan(vira)}` : "VIRA: ________________"}^FS`);
+  // código: texto grande, Code128 e QR (o QR é o mesmo código, para bipar pelo celular)
+  out.push("^FO30,540^GB752,250,3^FS");
+  const fc = Math.max(40, Math.min(76, Math.floor(520 / (codigo.length * 0.6))));
+  out.push(`^FO50,${600 - Math.round(fc / 2)}^A0N,${fc},${Math.round(fc * 0.85)}^FB520,1,0,L,0^FD${codigo}^FS`);
+  const modulo = (11 * (codigo.length + 2) + 13) * 3 <= 520 ? 3 : 2;
+  out.push(`^FO50,650^BY${modulo},2,110^BCN,110,N,N,N^FD${codigo}^FS`);
+  out.push(`^FO596,556^BQN,2,7^FDQA,${codigo}^FS`);
+  // peso | NF | recebido
+  const caixa = (x: number, rot: string, val: string) => [
+    `^FO${x},810^GB240,140,3^FS`,
+    `^FO${x},826^A0N,26,26^FB240,1,0,C,0^FD${rot}^FS`,
+    `^FO${x},870^A0N,54,44^FB240,1,0,C,0^FD${zplSan(val)}^FS`,
+  ];
+  out.push(...caixa(30, "PESO", kgTexto(b.qtd_inicial_kg)), ...caixa(286, "NOTA FISCAL", b.nf_numero ?? "-"), ...caixa(542, "RECEBIDO", ((d) => d.slice(0, 6) + d.slice(8))(dataBR(b.recebido_em))));
+  out.push(`^FO40,966^A0N,32,30^FB732,1,0,L,0^FDFornecedor: ${zplSan(b.fornecedor_nome ?? tipo?.origem ?? "-").slice(0, 34)}^FS`);
+  // à mão: abertura e fechamento
+  out.push(
+    "^FO30,1010^GB752,150,3^FS",
+    "^FO50,1032^A0N,32,30^FDABERTO EM:^FS", "^FO240,1060^GB170,2,2^FS",
+    "^FO430,1032^A0N,32,30^FDLOTE:^FS", "^FO530,1060^GB230,2,2^FS",
+    "^FO50,1102^A0N,32,30^FDFINALIZADO:^FS", "^FO250,1130^GB160,2,2^FS",
+    "^FO430,1102^A0N,32,30^FDSOBRA:^FS", "^FO545,1130^GB150,2,2^FS", "^FO705,1102^A0N,32,30^FDkg^FS",
+    "^FO0,1176^A0N,26,26^FB812,1,0,C,0^FDCONTROLE INTERNO - NÃO RETIRAR^FS",
     "^XZ",
-  ].join("");
+  );
+  return out.join("");
 }
 
 /** Seletor de impressora + cópias e o envio das etiquetas. */
-export function useImpressaoBigBag() {
+export function useImpressaoBigBag(skusDe?: (insumoId: number | null) => string[]) {
   const { data: impressoras, isLoading } = useImpressoras();
   const [printerId, setPrinterId] = useState<number>(() => {
     try { const v = Number(localStorage.getItem(STORAGE_PRINTER)); return Number.isFinite(v) && v > 0 ? v : 0; } catch { return 0; }
@@ -93,10 +106,10 @@ export function useImpressaoBigBag() {
     if (!bags.length) return;
     if (!printerId) return toast.warning("Escolha a impressora primeiro.");
     const semTipo = bags.filter((b) => !b.insumo_id).length;
-    if (semTipo && !window.confirm(`${semTipo} big bag(s) ainda sem a farinha definida: a etiqueta sai com o tipo em branco para escrever à mão. Imprimir assim mesmo?`)) return;
+    if (semTipo && !window.confirm(`${semTipo} big bag(s) ainda sem a farinha definida: a etiqueta sai com "farinha a classificar" e o material e o grão em branco para escrever à mão. Imprimir assim mesmo?`)) return;
     setImprimindo(true);
     try {
-      const zpl = bags.flatMap((b) => Array.from({ length: copias }, () => gerarZplBigBag(b))).join("");
+      const zpl = bags.flatMap((b) => Array.from({ length: copias }, () => gerarZplBigBag(b, skusDe?.(b.insumo_id) ?? []))).join("");
       const titulo = bags.length === 1 ? `Big bag ${bags[0].codigo}` : `Big bags (${bags.length})`;
       const { data: res, error } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
         body: { modulo: "imprimir", zpl, printer_id: printerId, title: titulo },
