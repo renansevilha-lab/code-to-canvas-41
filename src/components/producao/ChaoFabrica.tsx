@@ -85,6 +85,7 @@ export function ChaoFabrica({ id, onVoltar }: { id: number; onVoltar: () => void
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
           {foto && <img src={foto} alt="" width={64} height={64} style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 10, border: "1px solid var(--pm-bs)", background: "#fff", flexShrink: 0 }} />}
           <div style={{ minWidth: 0 }}>
+            {!fechado && <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".06em", color: "var(--pm-t3)" }}>CÓDIGO NA DATADORA</div>}
             <div style={{ fontSize: 30, fontWeight: 800, letterSpacing: 0.5, fontFamily: "'JetBrains Mono', ui-monospace, monospace" }}>{l.codigo}</div>
             <div style={{ fontSize: 13, color: "var(--pm-t2)", marginTop: 2 }}>{l.sku} · {l.produto}</div>
           </div>
@@ -287,6 +288,14 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
   const [pacotes, setPacotes] = useState<string | null>(null);
   const [obs, setObs] = useState("");
   const [salvando, setSalvando] = useState(false);
+  // 23/dez (layout novo): horário real. A equipe costuma abrir e encerrar o lote no sistema depois de pronto (segundos de
+  // diferença), e aí não há ritmo nem horas. "Começou às / terminou às" grava o horário de verdade no lote e nas etapas.
+  const hm = (iso: string) => new Date(iso).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+  const diaLote = new Date(lote.inicio_em).toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
+  const registradoCurto = (Date.now() - new Date(lote.inicio_em).getTime()) / 60_000 < 10;
+  const [dia, setDia] = useState(diaLote);
+  const [hIni, setHIni] = useState("");
+  const [hFim, setHFim] = useState("");
   // Fardos prontos por tamanho (sacos por fardo → quantos fardos). Abre com o que foi marcado no chão de fábrica.
   const [fardos, setFardos] = useState<Record<number, string>>({});
   const tamanhos = [...new Set([2, 3, 5, ...Object.keys(lote.fardos ?? {}).map(Number)])].filter((s) => s > 0).sort((a, b) => a - b);
@@ -298,6 +307,7 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
     setBoas(String(lote.boas)); setRefugo(String(lote.refugo)); setEmbs(String(lote.envasados));
     setEtiq(lote.precisa_etiqueta ? String(lote.envasados) : "0"); setBagAcabou(false); setBag2Acabou(false); setPacotes(null); setObs("");
     setFardos(Object.fromEntries(tamanhos.map((s) => [s, String(lote.fardos?.[String(s)] ?? 0)])));
+    setDia(diaLote); setHIni(registradoCurto ? "" : hm(lote.inicio_em)); setHFim(registradoCurto ? "" : hm(new Date().toISOString()));
   }
   if (!aberto && abriuPara !== null) setAbriuPara(null);
 
@@ -316,7 +326,21 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
   const farinhaKg = mistura ? pacotesN * (lote.mistura_farinha_kg ?? 0) : (n(boas) + n(refugo)) * lote.consumo_padrao_kg * (1 - w2);
   const farinha2Kg = (n(boas) + n(refugo)) * lote.consumo_padrao_kg * w2;
 
+  const isoSP = (d: string, h: string) => new Date(`${d}T${h}:00-03:00`).toISOString();
+  const horario = (() => {
+    if (!hIni && !hFim) return { ok: true as const, ini: null, fim: null };
+    if (!/^\d{2}:\d{2}$/.test(hIni) || !/^\d{2}:\d{2}$/.test(hFim)) return { ok: false as const, erro: "Preencha as duas horas (ex.: 08:10 e 10:40) ou deixe as duas em branco." };
+    const ini = isoSP(dia, hIni);
+    let fim = isoSP(dia, hFim);
+    if (fim <= ini) fim = new Date(new Date(fim).getTime() + 86_400_000).toISOString(); // terminou depois da meia-noite
+    const horas = (new Date(fim).getTime() - new Date(ini).getTime()) / 3_600_000;
+    if (new Date(fim).getTime() > Date.now() + 5 * 60_000) return { ok: false as const, erro: "O horário de término está no futuro." };
+    if (horas > 16) return { ok: false as const, erro: "Mais de 16 horas entre o começo e o fim: confira as horas e o dia." };
+    return { ok: true as const, ini, fim, horas };
+  })();
+
   async function encerrar() {
+    if (!horario.ok) return toast.error(horario.erro);
     if (soltos < 0) return toast.error(`Os fardos somam ${sacosEmFardo} sacos, mais que os ${n(boas)} sacos bons.`);
     const resumoFardos = tamanhos.filter((s) => n(fardos[s]) > 0).map((s) => `${n(fardos[s])} de ${s}`).join(", ");
     if (!window.confirm(
@@ -348,6 +372,14 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
     setSalvando(false);
     if (error) return toast.error(erroMsg(error));
     toast.success(`Lote ${lote.codigo} encerrado.`);
+    if (horario.ini && horario.fim) {
+      const { error: eh } = await supabaseExternal.from("producao_ordem" as never).update({ inicio_em: horario.ini, fim_em: horario.fim } as never).eq("id", lote.id);
+      // lote registrado depois de pronto: as etapas também ficam com o horário real (eram segundos)
+      const { error: ee } = registradoCurto
+        ? await supabaseExternal.from("producao_etapa" as never).update({ inicio_em: horario.ini, fim_em: horario.fim } as never).eq("ordem_id", lote.id)
+        : { error: null };
+      if (eh || ee) toast.error(`Encerrado, mas o horário real não foi gravado: ${erroMsg(eh ?? ee)}`);
+    }
     // produto controlado só pelo sistema: a entrada no estoque do sistema sai agora (para os outros, não faz nada)
     void supabaseExternal.rpc("estoque_sistema_sincronizar" as never, { p_sku: lote.sku } as never)
       .then(() => qc.invalidateQueries({ queryKey: ["producao", "estoque-sistema"] }));
@@ -416,6 +448,17 @@ function Encerrar({ aberto, onFechar, lote, onEncerrado }: { aberto: boolean; on
                 </Campo>
               ))}
             </div>
+          </div>
+          <div style={{ gridColumn: "1 / -1", border: `1.5px solid ${registradoCurto ? "var(--pm-am)" : "var(--pm-bs)"}`, background: registradoCurto ? "var(--pm-ams)" : undefined, borderRadius: 10, padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 650 }}>Horário real da produção</div>
+            {registradoCurto && <div style={{ fontSize: 12, color: "var(--pm-t2)" }}>O lote foi aberto agora há pouco: se ele já estava pronto, diga quando a produção começou e terminou. É daí que saem o ritmo e as horas.</div>}
+            <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr 1fr", gap: 8 }}>
+              <Campo rotulo="Dia"><Entrada type="date" value={dia} onChange={(e) => setDia(e.target.value)} /></Campo>
+              <Campo rotulo="Começou às"><Entrada type="time" value={hIni} onChange={(e) => setHIni(e.target.value)} /></Campo>
+              <Campo rotulo="Terminou às"><Entrada type="time" value={hFim} onChange={(e) => setHFim(e.target.value)} /></Campo>
+            </div>
+            {!horario.ok ? <div style={{ fontSize: 12, color: "var(--pm-r)" }}>{horario.erro}</div>
+              : horario.ini ? <div style={{ fontSize: 12, color: "var(--pm-t3)" }}>{minutos(Math.round((horario.horas ?? 0) * 60))}{n(boas) > 0 && horario.horas ? ` · ≈ ${int(n(boas) / horario.horas)} sacos por hora` : ""}</div> : null}
           </div>
           <div style={{ gridColumn: "1 / -1" }}>
             <Campo rotulo="Observação"><Entrada value={obs} onChange={(e) => setObs(e.target.value)} /></Campo>

@@ -29,6 +29,34 @@ const SITUACAO: Record<OrdemProducao["situacao"], { nome: string; tom: "r" | "a"
   cancelada: { nome: "cancelada", tom: "r" },
 };
 
+/** Concluir ou cancelar uma ordem (pede confirmação / motivo) e avisar no Discord. */
+export async function fecharOrdem(op: OrdemProducao, status: "concluida" | "cancelada", por: string | null, depois: () => void, motivoPronto?: string): Promise<boolean> {
+  let motivo: string | null = motivoPronto ?? null;
+  if (motivoPronto == null) {
+    if (status === "cancelada") {
+      motivo = window.prompt(`Cancelar a ordem #${op.id} (${op.sku}, ${int(op.qtd)} sacos)? Motivo:`);
+      if (motivo == null) return false;
+    } else if (!window.confirm(`Concluir a ordem #${op.id}? Produzido ${int(op.produzido)} de ${int(op.qtd)}.`)) return false;
+  }
+  const { error } = await supabaseExternal.from("producao_op" as never).update({
+    status, fechada_em: new Date().toISOString(), fechada_por: por, motivo: motivo?.trim() || null,
+  } as never).eq("id", op.id);
+  if (error) { toast.error(erroMsg(error)); return false; }
+  toast.success(status === "concluida" ? "Ordem concluída." : "Ordem cancelada.");
+  void avisarProducao({
+    titulo: `Ordem de produção #${op.id} ${status === "concluida" ? "concluída" : "cancelada"}`,
+    descricao: `**${op.sku}** · ${op.produto ?? ""}`,
+    nivel: status === "concluida" ? "ok" : "aviso",
+    campos: [
+      { nome: "Produzido", valor: `${int(op.produzido)} de ${int(op.qtd)} sacos`, inline: true },
+      { nome: "Por", valor: por ?? "—", inline: true },
+      ...(motivo?.trim() ? [{ nome: "Motivo", valor: motivo.trim() }] : []),
+    ],
+  });
+  depois();
+  return true;
+}
+
 export function OrdensProducao({ fotos, onProduzir, onIrLote, novaPara, onNovaFechada }: {
   fotos: Record<string, string>;
   onProduzir: (op: OrdemProducao) => void;
@@ -49,29 +77,7 @@ export function OrdensProducao({ fotos, onProduzir, onIrLote, novaPara, onNovaFe
   const [sobre, setSobre] = useState<number | null>(null);
   const [filaLocal, setFilaLocal] = useState<number[] | null>(null); // ordem otimista até o banco responder
 
-  async function fechar(op: OrdemProducao, status: "concluida" | "cancelada") {
-    let motivo: string | null = null;
-    if (status === "cancelada") {
-      motivo = window.prompt(`Cancelar a ordem #${op.id} (${op.sku}, ${int(op.qtd)} sacos)? Motivo:`);
-      if (motivo == null) return;
-    } else if (!window.confirm(`Concluir a ordem #${op.id}? Produzido ${int(op.produzido)} de ${int(op.qtd)}.`)) return;
-    const { error } = await supabaseExternal.from("producao_op" as never).update({
-      status, fechada_em: new Date().toISOString(), fechada_por: perfil?.nome ?? null, motivo: motivo?.trim() || null,
-    } as never).eq("id", op.id);
-    if (error) return toast.error(erroMsg(error));
-    toast.success(status === "concluida" ? "Ordem concluída." : "Ordem cancelada.");
-    void avisarProducao({
-      titulo: `Ordem de produção #${op.id} ${status === "concluida" ? "concluída" : "cancelada"}`,
-      descricao: `**${op.sku}** · ${op.produto ?? ""}`,
-      nivel: status === "concluida" ? "ok" : "aviso",
-      campos: [
-        { nome: "Produzido", valor: `${int(op.produzido)} de ${int(op.qtd)} sacos`, inline: true },
-        { nome: "Por", valor: perfil?.nome ?? "—", inline: true },
-        ...(motivo?.trim() ? [{ nome: "Motivo", valor: motivo.trim() }] : []),
-      ],
-    });
-    void qc.invalidateQueries({ queryKey: ["producao"] });
-  }
+  const fechar = (op: OrdemProducao, status: "concluida" | "cancelada") => fecharOrdem(op, status, perfil?.nome ?? null, () => void qc.invalidateQueries({ queryKey: ["producao"] }));
 
   const todas = ops.data ?? [];
   const abertasBanco = todas.filter((o) => o.status === "aberta")
@@ -244,7 +250,7 @@ export function OrdensProducao({ fotos, onProduzir, onIrLote, novaPara, onNovaFe
   );
 }
 
-function NovaOrdem({ sku: skuInicial, editar, onFechar }: { sku: string | null; editar?: OrdemProducao | null; onFechar: () => void }) {
+export function NovaOrdem({ sku: skuInicial, editar, onFechar }: { sku: string | null; editar?: OrdemProducao | null; onFechar: () => void }) {
   const qc = useQueryClient();
   const { perfil } = usePerfil();
   const params = useParametros();

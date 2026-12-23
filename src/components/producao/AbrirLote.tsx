@@ -1,6 +1,6 @@
 // Iniciar produção (abre o lote): SKU → big bag (qualquer um com saldo; os da farinha da ficha primeiro) → embalagem → quem está em cada etapa.
 // O código do lote (prefixo-AAAAMMDD-NN) nasce no banco (producao_abrir_lote).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -93,6 +93,49 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
     : 0;
   const etapas = ETAPAS.filter((e) => e.id !== "etiquetagem" || embSel?.precisa_etiqueta);
 
+  // 23/dez (layout novo): bipar a etiqueta do big bag (leitor USB/teclado ou câmera) escolhe o big bag — e o produto,
+  // quando só uma ficha usa aquela farinha. O código fica pendente até o produto estar escolhido.
+  const [bipe, setBipe] = useState("");
+  const [pendente, setPendente] = useState<string | null>(null);
+  const [camera, setCamera] = useState(false);
+  function bipar(texto: string) {
+    const cod = texto.trim().toUpperCase().replace(/^QA,/, "");
+    if (!cod) return;
+    setBipe("");
+    const b = (bags.data ?? []).find((x) => x.codigo.toUpperCase() === cod);
+    if (!b) return toast.error(`Nenhum big bag com o código ${cod}.`);
+    if (b.a_classificar) return toast.error(`${b.codigo} ainda não tem o tipo de farinha: classifique em Matéria-prima.`);
+    if (b.lote_aberto) return toast.error(`${b.codigo} já está no lote aberto ${b.lote_aberto}.`);
+    if (b.saldo_kg <= 0) return toast.error(`${b.codigo} está sem saldo.`);
+    if (!par) {
+      const fichas = (params.data ?? []).filter((p) => Number(p.farinha_id) === Number(b.insumo_id) || Number(p.farinha2_id) === Number(b.insumo_id));
+      if (fichas.length !== 1) {
+        setPendente(b.codigo);
+        return toast.info(`${b.codigo} · ${farinhaCurta(b.insumo)}. ${fichas.length ? `Vira ${fichas.map((f) => f.sku).join(", ")}: escolha o produto.` : "Nenhuma ficha usa esta farinha: escolha o produto."}`);
+      }
+      setPendente(b.codigo);
+      setSku(fichas[0].sku);
+      return;
+    }
+    aplicarBag(b.codigo);
+  }
+  function aplicarBag(codigo: string) {
+    if (!par) return;
+    const b = (bags.data ?? []).find((x) => x.codigo === codigo);
+    if (!b) return;
+    const no2 = duas && Number(b.insumo_id) === Number(par.farinha2_id) && Number(b.insumo_id) !== Number(par.farinha_id);
+    const lista = no2 ? bagsDoSku2 : bagsDoSku;
+    if (!lista.some((x) => x.id === b.id)) return toast.error(`${b.codigo} não tem farinha para 1 saco deste produto.`);
+    if (no2) setBag2(String(b.id)); else setBag(String(b.id));
+    const daFicha = Number(b.insumo_id) === Number(no2 ? par.farinha2_id : par.farinha_id);
+    if (daFicha) toast.success(`${b.codigo} · ${farinhaCurta(b.insumo)}: é a farinha da ficha.`);
+    else toast.warning(`${b.codigo} é de ${farinhaCurta(b.insumo)}; a ficha pede ${farinhaCurta(nomeInsumo(no2 ? par.farinha2_id : par.farinha_id))}. Confira antes de começar.`);
+  }
+  useEffect(() => {
+    // depois do efeito que limpa o big bag quando o produto muda (ele roda mais abaixo, no mesmo ciclo)
+    if (pendente && par) { const c = pendente; setPendente(null); setTimeout(() => aplicarBag(c), 0); }
+  }, [pendente, par?.sku, bagsDoSku.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!sku && params.data?.length === 1) setSku(params.data[0].sku);
   }, [params.data, sku]);
@@ -184,6 +227,15 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
               ))}
             </Escolha>
           </Campo>
+          <Campo rotulo="Bipar o big bag" dica="Leitor de código de barras ou câmera: escolhe o big bag (e o produto, se só uma ficha usa a farinha).">
+            <div style={{ display: "flex", gap: 6 }}>
+              <Entrada value={bipe} onChange={(e) => setBipe(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); bipar(bipe); } }}
+                placeholder="ex.: JAJU-3731-12" style={{ fontFamily: "'JetBrains Mono', ui-monospace, monospace" }} aria-label="Código do big bag" />
+              <Botao onClick={() => bipar(bipe)} disabled={!bipe.trim()}>OK</Botao>
+              {temCamera() && <Botao onClick={() => setCamera(true)}>Câmera</Botao>}
+            </div>
+          </Campo>
+          {camera && <LeitorCamera onLido={(t) => { setCamera(false); bipar(t); }} onFechar={() => setCamera(false)} />}
           {sku && (opsDoSku.length > 0 || opSel) && (
             <Campo rotulo="Ordem de produção" dica={opSel?.obs ? `Obs.: ${opSel.obs}` : undefined}>
               <Escolha value={opId} onChange={(e) => setOpId(e.target.value)}>
@@ -294,5 +346,49 @@ export function AbrirLote({ aberto, op, onFechar, onAberto }: {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// Leitura do QR / Code128 da etiqueta pela câmera (BarcodeDetector do navegador: Chrome no Android e no Windows).
+type Detector = { detect: (src: CanvasImageSource) => Promise<Array<{ rawValue: string }>> };
+const temCamera = () => typeof window !== "undefined" && "BarcodeDetector" in window && !!navigator.mediaDevices?.getUserMedia;
+
+function LeitorCamera({ onLido, onFechar }: { onLido: (t: string) => void; onFechar: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  useEffect(() => {
+    let parar = false;
+    let stream: MediaStream | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        if (parar) return;
+        const v = video.current!;
+        v.srcObject = stream;
+        await v.play();
+        const Ctor = (window as unknown as { BarcodeDetector: new (o: { formats: string[] }) => Detector }).BarcodeDetector;
+        const det = new Ctor({ formats: ["qr_code", "code_128"] });
+        const ler = async () => {
+          if (parar) return;
+          try {
+            const r = await det.detect(v);
+            if (r[0]?.rawValue) { onLido(r[0].rawValue); return; }
+          } catch { /* quadro ainda não pronto */ }
+          timer = setTimeout(ler, 250);
+        };
+        void ler();
+      } catch (e) {
+        setErro(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => { parar = true; if (timer) clearTimeout(timer); stream?.getTracks().forEach((t) => t.stop()); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "center" }}>
+      {erro ? <p style={{ margin: 0, color: "var(--pm-r)", fontSize: 13 }}>Não deu para abrir a câmera ({erro}). Digite o código.</p>
+        : <video ref={video} muted playsInline style={{ width: "100%", maxHeight: 260, borderRadius: 12, background: "#000", objectFit: "cover" }} />}
+      <Botao tom="fantasma" onClick={onFechar}>Fechar a câmera</Botao>
+    </div>
   );
 }

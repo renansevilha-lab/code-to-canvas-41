@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Botao, Cartao, Numero, Selo, tabela, td, th } from "./ui";
 import { FichaProducao } from "./FichaProducao";
 import { ContagemAcabado } from "./ContagemAcabado";
-import { OrdensProducao } from "./OrdensProducao";
+import { NovaOrdem, OrdensProducao } from "./OrdensProducao";
 import { AdicionarProduto } from "./AdicionarProduto";
 import { EtiquetaProduto, temEtiquetaProduto } from "./EtiquetaProduto";
 import { ManualProcessos } from "./ManualProcessos";
@@ -15,8 +15,10 @@ import {
 const quandoBR = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 
-export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir }: {
+export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir, soFichas }: {
   onAbrirLote: () => void; onIrLote: (id: number) => void; onIrEntradas: () => void; onProduzir: (op: OrdemProducao) => void;
+  /** 23/dez: layout novo — a área "Fichas" mostra só os produtos (estoque, ficha, contar, etiqueta, ordem) */
+  soFichas?: boolean;
 }) {
   const abertos = useLotes("aberta");
   const todos = useLotes("todas", 30);
@@ -54,7 +56,7 @@ export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir }: {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {(aClassificar > 0 || semDensidade > 0) && (
+      {!soFichas && (aClassificar > 0 || semDensidade > 0) && (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {aClassificar > 0 && (
             <button type="button" onClick={onIrEntradas} className="pm-hv"
@@ -66,7 +68,7 @@ export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir }: {
         </div>
       )}
 
-      <Cartao titulo="Rodando agora" direita={
+      {!soFichas && <Cartao titulo="Rodando agora" direita={
         <div style={{ display: "flex", gap: 8 }}>
           <Botao onClick={() => setManual(true)} title="Procedimentos de limpeza, conferência, envase, selagem… — ler, editar e imprimir para treinamento">Manual de processos</Botao>
           <Botao tom="primario" onClick={onAbrirLote}>Iniciar produção</Botao>
@@ -79,12 +81,15 @@ export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir }: {
             {(abertos.data ?? []).map((l) => <CartaoLote key={l.id} l={l} foto={fotos[l.sku]} onClick={() => onIrLote(l.id)} />)}
           </div>
         )}
-      </Cartao>
+      </Cartao>}
 
-      <OrdensProducao fotos={fotos} onProduzir={onProduzir} onIrLote={onIrLote} novaPara={ordemPara} onNovaFechada={() => setOrdemPara(null)} />
+      {soFichas
+        ? <NovaOrdem sku={ordemPara} onFechar={() => setOrdemPara(null)} />
+        : <OrdensProducao fotos={fotos} onProduzir={onProduzir} onIrLote={onIrLote} novaPara={ordemPara} onNovaFechada={() => setOrdemPara(null)} />}
 
-      <Cartao titulo="O que produzir" direita={
-        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+      <Cartao titulo={soFichas ? "Produtos fabricados" : "O que produzir"} direita={
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          {soFichas && <Botao onClick={() => setManual(true)}>Manual de processos</Botao>}
           <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>farinha disponível: {kg(kgDisp, 0)}</span>
           {podeAdicionar && <Botao onClick={() => setAdicionar(true)}>+ Adicionar produto</Botao>}
         </div>
@@ -175,7 +180,7 @@ export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir }: {
       <AdicionarProduto aberto={adicionar} onFechar={() => setAdicionar(false)}
         onCriado={(sku) => { setAdicionar(false); setFichaEditar(true); setFicha(sku); }} />
 
-      <Cartao titulo="Lotes encerrados">
+      {!soFichas && <Cartao titulo="Lotes encerrados">
         {!encerrados.length ? (
           <p style={{ margin: 0, fontSize: 13, color: "var(--pm-t3)" }}>Nenhum lote encerrado ainda.</p>
         ) : (
@@ -217,7 +222,7 @@ export function Painel({ onAbrirLote, onIrLote, onIrEntradas, onProduzir }: {
             </table>
           </div>
         )}
-      </Cartao>
+      </Cartao>}
     </div>
   );
 }
@@ -242,7 +247,7 @@ export function Produto({ foto, sku, nome, pequeno }: { foto?: string; sku: stri
   );
 }
 
-function CartaoLote({ l, foto, onClick }: { l: Lote; foto?: string; onClick: () => void }) {
+export function CartaoLote({ l, foto, onClick }: { l: Lote; foto?: string; onClick: () => void }) {
   const pct = l.qtd_planejada ? Math.min(100, (l.envasados / l.qtd_planejada) * 100) : null;
   return (
     <button type="button" onClick={onClick} className="pm-linha-hv"
