@@ -7,6 +7,16 @@ import { supabase } from "@/integrations/supabase/client";
 const BUCKET = "fulfillment-docs";
 const LADO = 160;
 const chave = (userId: string) => `avatar.${userId}`;
+/** Disparado nesta aba quando a foto de alguém muda (detail = id do usuário). */
+export const EV_AVATAR_MUDOU = "avatar-mudou";
+const avisar = (userId: string) => window.dispatchEvent(new CustomEvent(EV_AVATAR_MUDOU, { detail: userId }));
+
+/** Caminho da foto de OUTRO usuário (o próprio vem do login): o arquivo mais novo da pasta dele. */
+export async function caminhoDoAvatar(userId: string): Promise<string | null> {
+  const { data } = await supabase.storage.from(BUCKET).list(`avatares/${userId}`, { limit: 10 });
+  const nomes = (data ?? []).map((a) => a.name).filter((n) => /^\d+\.jpg$/.test(n)).sort((a, b) => parseInt(b) - parseInt(a));
+  return nomes.length ? `avatares/${userId}/${nomes[0]}` : null;
+}
 
 async function reduzir(arquivo: File): Promise<Blob> {
   const url = URL.createObjectURL(arquivo);
@@ -69,6 +79,7 @@ export async function salvarAvatar(userId: string, arquivo: File, anterior: stri
   if (anterior) await supabase.storage.from(BUCKET).remove([anterior]);
   const dados = await paraDataUrl(blob);
   guardar(userId, caminho, dados);
+  avisar(userId);
   return { caminho, dados };
 }
 
@@ -77,4 +88,5 @@ export async function tirarAvatar(userId: string, caminho: string): Promise<void
   if (error) throw new Error(`Não consegui tirar a foto: ${error.message}`);
   try { localStorage.removeItem(chave(userId)); } catch { /* noop */ }
   await supabase.storage.from(BUCKET).remove([caminho]);
+  avisar(userId);
 }

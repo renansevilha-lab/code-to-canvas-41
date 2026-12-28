@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, ChevronDown, Loader2, LogOut, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { AvatarImagem } from "@/components/AvatarUsuario";
 import { lerAvatar, salvarAvatar, tirarAvatar } from "@/lib/avatar";
 import {
   DropdownMenu,
@@ -12,13 +13,6 @@ import {
 
 // Quem está usando o sistema neste computador (28/dez/2026, pedido do dono): nome sempre visível no topo, com uma
 // cor fixa por pessoa, porque os computadores da bancada são compartilhados e o crédito do que é feito vai para o login.
-const CORES = ["#6E56CF", "#1D7A4F", "#B4540A", "#1F6FB2", "#B0306A", "#54616F"];
-function corDe(id: string): string {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return CORES[h % CORES.length];
-}
-
 export function UsuarioLogado({ id, nome, email, administrador, avatarPath, onSair }: {
   id: string; nome: string | null; email: string; administrador: boolean; avatarPath: string | null; onSair: () => void;
 }) {
@@ -61,13 +55,7 @@ export function UsuarioLogado({ id, nome, email, administrador, avatarPath, onSa
 
   const avatar = (tam: string) => ocupado ? (
     <span className={`flex shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground ${tam}`}><Loader2 className="h-4 w-4 animate-spin" /></span>
-  ) : foto ? (
-    <img src={foto} alt="" className={`shrink-0 rounded-full object-cover ${tam}`} />
-  ) : (
-    <span className={`flex shrink-0 items-center justify-center rounded-full font-bold ${tam}`} style={{ background: corDe(id), color: "#fff" }} aria-hidden>
-      {exibido.charAt(0)}
-    </span>
-  );
+  ) : <AvatarImagem id={id} nome={exibido} foto={foto} tam={tam} />;
   return (
     <>
     {/* fora do menu: o menu fecha ao escolher "Trocar foto" e levaria o campo junto */}

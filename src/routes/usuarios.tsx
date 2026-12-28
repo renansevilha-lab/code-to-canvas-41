@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { MODULOS } from "@/hooks/usePerfil";
+import { AvatarDe } from "@/components/AvatarUsuario";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/usuarios")({
@@ -199,8 +200,10 @@ function UsuariosPage() {
             return (
               <Card key={u.user_id} className={cn("p-5 flex flex-col gap-4", semAcesso && "border-dashed")}>
                 <div className="flex items-start justify-between gap-4 flex-wrap">
+                  <div className="flex min-w-0 items-center gap-3">
+                  <AvatarDe id={u.user_id} nome={u.nome || u.email || ""} tam="h-12 w-12 text-[19px]" />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="text-[14.5px] font-semibold truncate">{u.email ?? "(sem e-mail)"}</span>
                       {semAcesso ? (
                         <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Sem acesso</span>
@@ -218,6 +221,7 @@ function UsuariosPage() {
                     <div className="text-[11.5px] text-muted-foreground mt-0.5 tabular-nums">
                       {u.ultimo_login ? `Último acesso ${format(parseISO(u.ultimo_login), "dd/MM/yyyy HH:mm")}` : "Nunca acessou"}
                     </div>
+                  </div>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
                     <Input
