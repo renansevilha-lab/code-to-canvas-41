@@ -18,6 +18,7 @@ import {
 import { usePerfil } from "@/hooks/usePerfil";
 import { registrarSeparacaoLog } from "@/lib/separacaoLog";
 import { acharLoteDaTag, imprimirIdentificadorApi, type TagLoteRow } from "@/lib/identificador";
+import { type Vez, comVez, pegarVez } from "@/lib/vezImpressora";
 import { listarImpressoras } from "@/lib/impressoras";
 import { Package as PackageIcon, MessageSquare } from "lucide-react";
 import { MensagemLoteDialog, type AlvoMensagem } from "@/components/separacao/MensagemLoteDialog";
@@ -349,6 +350,7 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
     if (!window.confirm(AVISO(1))) return;
     setImprimindo(r.order_sn);
     try {
+      await comVez(printerId, `Pedido ${r.order_sn}`, async () => {
       const ok = await reimprimirShopee(lojaParam(r.shop_id), r.order_sn, printerId);
       if (ok) {
         toast.success(`Etiqueta ${r.order_sn} enviada`, { description: impressora?.nome ?? "" });
@@ -361,6 +363,7 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
         setReimpressos((prev) => new Set(prev).add(r.order_sn));
         if (sairAoImprimir) await registrarImpressos([r.order_sn]);
       }
+      });
     } finally {
       setImprimindo(null);
     }
@@ -386,14 +389,18 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
     let linhaAberta: RiscoRow | null = null;
     let okNaTag = 0;
     const feitos = new Set<string>();
+    let vez: Vez | null = null; // a impressora fica reservada por grupo (TAG ou SKU)
+    const soltar = () => { vez?.soltar(); vez = null; };
     const fecharGrupo = async () => {
-      if (!linhaAberta || okNaTag === 0) return;
+      if (!linhaAberta || okNaTag === 0) { soltar(); return; }
       if (linhaAberta.tag_lote) await identificadoraDaTag(linhaAberta.tag_lote);
       else await identificadoraReimpressao(skusDe(linhaAberta.itens)[0] ?? "?", linhaAberta.loja, okNaTag);
+      soltar();
     };
     try {
       for (let i = 0; i < alvo.length; i++) {
         // pausa: segura ANTES do próximo pedido (nunca no meio de uma etiqueta)
+        if (pausaRef.current) soltar(); // pausado não segura a impressora dos outros
         while (pausaRef.current && !cancelarRef.current) await sleep(400);
         if (cancelarRef.current) break;
         setMassa({ atual: i + 1, total: alvo.length });
@@ -403,6 +410,8 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
           await fecharGrupo();
           chaveAberta = chaveDe(r); linhaAberta = r; okNaTag = 0;
         }
+        if (!vez) vez = await pegarVez(printerId, r.tag_lote ? `TAG ${r.tag_lote}` : `Reimpressão ${skusDe(r.itens)[0] ?? ""}`.trim());
+        if (!vez) { cancelarRef.current = true; break; }
         if (await reimprimirShopee(lojaParam(r.shop_id), r.order_sn, printerId)) {
           ok++; okNaTag++; feitos.add(r.order_sn);
           void registrarSeparacaoLog({
@@ -413,6 +422,7 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
       }
       await fecharGrupo();
     } finally {
+      soltar();
       setMassa(null);
       setPausado(false);
       pausaRef.current = false;

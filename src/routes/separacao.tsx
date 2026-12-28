@@ -68,6 +68,7 @@ import { formatNumber, formatBRL } from "@/lib/format";
 import { usePerfil } from "@/hooks/usePerfil";
 import { registrarSeparacaoLog } from "@/lib/separacaoLog";
 import { type TagLoteRow, diasAtePrazo, acharLoteDaTag, imprimirIdentificadorApi } from "@/lib/identificador";
+import { comVez } from "@/lib/vezImpressora";
 import { listarImpressoras } from "@/lib/impressoras";
 import {
   DropdownMenu,
@@ -1926,6 +1927,14 @@ function LotesDoDia({
     }
   }
 
+  /** Só a identificadora, pelo botão: também espera a vez na impressora. */
+  async function imprimirIdentificadorAvulsa(lote: TagLoteRow) {
+    if (!printerId) { toast.warning("Escolha a impressora primeiro."); return; }
+    setImprimindoIdent(lote.tag);
+    try { await comVez(printerId, `Identificadora ${lote.tag}`, () => imprimirIdentificador(lote)); }
+    finally { setImprimindoIdent(null); }
+  }
+
   function lojaDoLote(lote: TagLoteRow): "ottz" | "svl" {
     if (lojaPorTag[lote.tag]) return lojaPorTag[lote.tag];
     const g = (lote.grupo_origem ?? "").toLowerCase();
@@ -1959,8 +1968,15 @@ function LotesDoDia({
     return ok;
   }
 
+  // A TAG inteira (ML, lojas da Shopee e identificadora) sai com a impressora reservada.
   async function imprimirLote(lote: TagLoteRow, forcar = false) {
     if (imprimindo) return;
+    setImprimindo(lote.tag);
+    try { await comVez(printerId, `TAG ${lote.tag}`, () => imprimirLoteNaVez(lote, forcar)); }
+    finally { setImprimindo(null); }
+  }
+
+  async function imprimirLoteNaVez(lote: TagLoteRow, forcar: boolean) {
     setImprimindo(lote.tag);
     try {
       // Um lote pode ter pedidos do ML (a fila mistura os canais). Descobrimos a
@@ -2314,7 +2330,7 @@ function LotesDoDia({
                     { t: "Imprimir as etiquetas do lote", sub: "a que já saiu não sai de novo", disabled: imprimindo !== null, onClick: () => void imprimirLote(l) },
                     { t: "Marcar embalado", sub: "só pedidos com etiqueta confirmada", disabled: embalando !== null, onClick: () => setConfirmar(l) },
                   ] : []),
-                  { t: l.impresso_em ? "Reimprimir identificadora" : "Imprimir identificadora", sub: `sai na ${impressoraSelecionada?.nome ?? "impressora"}`, disabled: imprimindoIdent !== null, onClick: () => void imprimirIdentificador(l) },
+                  { t: l.impresso_em ? "Reimprimir identificadora" : "Imprimir identificadora", sub: `sai na ${impressoraSelecionada?.nome ?? "impressora"}`, disabled: imprimindoIdent !== null, onClick: () => void imprimirIdentificadorAvulsa(l) },
                   { t: "Mensagem aos clientes", sub: "pelo chat da Shopee", onClick: () => setMsgLote(l.tag) },
                   { t: obs ? "Editar observação…" : "Observação…", onClick: () => { void editarObsSeparacao("lote", l.tag, obs?.texto, perfil?.nome ?? null).then((mudou) => { if (mudou) void qc.invalidateQueries({ queryKey: ["separacao", "obs"] }); }); } },
                   ...(!embalada ? [{ t: "Reportar falta de estoque (lote)…", disabled: reportandoFalta !== null, onClick: () => reportarFaltaLote(l) }] : []),
@@ -2636,7 +2652,7 @@ function LotesDoDia({
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             disabled={imprimindoIdent !== null}
-                            onClick={() => void imprimirIdentificador(l)}
+                            onClick={() => void imprimirIdentificadorAvulsa(l)}
                           >
                             <TagIcon className="h-3.5 w-3.5 mr-2" />
                             Imprimir etiqueta identificadora
@@ -2799,7 +2815,7 @@ function LotesDoDia({
                             size="sm"
                             variant="outline"
                             disabled={imprimindoIdent === l.tag}
-                            onClick={() => void imprimirIdentificador(l)}
+                            onClick={() => void imprimirIdentificadorAvulsa(l)}
                             title="Imprimir a etiqueta identificadora deste lote"
                           >
                             {imprimindoIdent === l.tag ? (
@@ -3391,6 +3407,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       for (const [tag, peds] of mlPorTag.entries()) entradaTag(tag).ml = peds;
 
       for (const [tag, partes] of porTag.entries()) {
+        // a TAG inteira sai com a impressora reservada: ninguém entra no meio dela
+        const foi = await comVez(printerId, tag ? `TAG ${tag}` : rotulo, async () => {
         let loteImpresso = false; // enviou agora OU já estava todo impresso
         for (const loja of partes.shopee) {
           proximoLote(`${tag} · ${loja === "ottz" ? "Ottz" : "Bumi"}`);
@@ -3454,6 +3472,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           if (loteRow) await imprimirIdentificadorApi(loteRow, printerId, { auto: true });
           else toast.warning(`Identificadora da TAG ${tag} não saiu`, { description: "Lote não encontrado — imprima pelo painel Lotes do dia." });
         }
+        });
+        if (!foi) break;
       }
       if (skTiktok > 0) toast.info(`${skTiktok} pedido(s) sem etiqueta pelo app ignorados`);
       if (skNoLote > 0) toast.warning(`${skNoLote} pedido(s) sem TAG ignorados`);
@@ -3663,15 +3683,19 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     }
     setImprimindoKey(key);
     try {
+      const numero = p.numero_ecommerce;
+      const foi = await comVez(printerId, `Pedido ${numero}`, async () => {
       if (canal === "tiktok") {
-        await imprimirPedidoTiktokApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
+        await imprimirPedidoTiktokApi(numero, printerId, impressoraSelecionada?.nome);
       } else if (canal === "nuvemshop") {
-        await imprimirPedidoNuvemshopApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
+        await imprimirPedidoNuvemshopApi(numero, printerId, impressoraSelecionada?.nome);
       } else if (canal === "mercadolivre") {
-        await imprimirPedidoMlApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
+        await imprimirPedidoMlApi(numero, printerId, impressoraSelecionada?.nome);
       } else {
-        await imprimirPedidoApi(loja as "ottz" | "svl", p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
+        await imprimirPedidoApi(loja as "ottz" | "svl", numero, printerId, impressoraSelecionada?.nome);
       }
+      });
+      if (!foi) return;
       void registrarSeparacaoLog({
         evento: "etiqueta_impressa", usuario: perfil?.nome ?? null,
         order_sn: p.numero_ecommerce, separacao_id: p.separacao_id, sku: p.sku_unico,

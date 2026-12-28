@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY } from "@/integrations/supabase/external-client";
+import { enviarZpl } from "@/lib/vezImpressora";
 import { listarImpressoras } from "@/lib/impressoras";
 import { zplSan } from "@/lib/identificador";
 import { dataBR, type BigBag } from "@/lib/producao";
@@ -111,9 +112,7 @@ export function useImpressaoBigBag(skusDe?: (insumoId: number | null) => string[
     try {
       const zpl = bags.flatMap((b) => Array.from({ length: copias }, () => gerarZplBigBag(b, skusDe?.(b.insumo_id) ?? []))).join("");
       const titulo = bags.length === 1 ? `Big bag ${bags[0].codigo}` : `Big bags (${bags.length})`;
-      const { data: res, error } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
-        body: { modulo: "imprimir", zpl, printer_id: printerId, title: titulo },
-      });
+      const { data: res, error } = await enviarZpl(printerId, zpl, titulo);
       if (error) throw new Error(error.message);
       if (!(res as { ok?: boolean })?.ok) throw new Error(JSON.stringify((res as { resposta?: unknown })?.resposta ?? res));
       toast.success(`${bags.length * copias} etiqueta(s) enviada(s) à impressora.`);

@@ -26,6 +26,7 @@ import { confirmarSep, HostDialogosSep } from "@/components/separacao/ui/dialogo
 import { reimprimirEtiquetasDaTag } from "@/lib/imprimirEtiquetas";
 import { listarImpressoras } from "@/lib/impressoras";
 import { acharLoteDaTag, imprimirIdentificadorApi } from "@/lib/identificador";
+import { comVez } from "@/lib/vezImpressora";
 
 // ============================================================================
 // Monitoramento de Lotes de Separação — painel de bancada ao vivo.
@@ -886,11 +887,15 @@ function MonitoramentoNovo() {
     if (!ok) return;
     setReimprimindo(lote.tag);
     try {
-      const r = await reimprimirEtiquetasDaTag(lote.tag, printerId, nome);
+      let r = { enviadas: 0, semConta: 0, pedidos: 0 };
+      const foi = await comVez(printerId, `TAG ${lote.tag}`, async () => {
+      r = await reimprimirEtiquetasDaTag(lote.tag, printerId, nome);
       // a identificadora sai depois das etiquetas (fica por cima da pilha da TAG)
       const loteRow = await acharLoteDaTag(lote.tag, undefined);
       if (loteRow) await imprimirIdentificadorApi(loteRow, printerId);
       else toast.warning(`Identificadora da TAG ${lote.tag} não saiu`, { description: "TAG não encontrada no registro de lotes." });
+      });
+      if (!foi) return;
       void registrarSeparacaoLog({
         evento: "etiqueta_impressa", usuario: perfil?.nome ?? null, tag: lote.tag,
         detalhe: { via: "monitoramento-reimprimir", forcar: true, enviadas: r.enviadas },
