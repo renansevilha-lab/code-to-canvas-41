@@ -1,5 +1,6 @@
 // Pedido B2B (catálogo de atacado da Bumi): tipos e o PDF no mesmo layout da ordem de compra.
 // Sem imports do React nem do Supabase: o mesmo arquivo roda no Node para conferir o resultado.
+// O PDF que vai por e-mail é desenhado em supabase/functions/pedido-b2b-email/pdf.ts: mudou aqui, mude lá.
 import { COMPRADOR_PADRAO, ordemCompraHtml, type OcParte } from "../compras/ui/ordemCompraHtml.ts";
 
 export type StatusPedidoB2B = "novo" | "confirmado" | "enviado" | "cancelado";
@@ -13,6 +14,7 @@ export interface PedidoB2B {
   condicoes: string[] | null; itens: ItemPedidoB2B[]; total: number; peso_kg: number | null; fardos: number;
   pagamento: string | null; previsao: string | null; observacoes: string | null;
   status: StatusPedidoB2B; envios: number; criado_em: string; atualizado_em: string; atualizado_por: string | null;
+  email_enviado_em?: string | null; email_enviado_por?: string | null;
 }
 
 /** Quem vende: a ACZ com os contatos do atacado (os mesmos do catálogo). */

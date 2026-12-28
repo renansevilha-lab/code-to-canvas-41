@@ -4,10 +4,11 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Fragment, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, FileDown, MessageCircle, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, FileDown, Mail, MessageCircle, RefreshCw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { escreverEImprimir } from "@/components/producao/folhaControle";
+import { EnviarEmail } from "@/components/pedidos-b2b/EnviarEmail";
 import { cidadeUf, fmtCnpjB2B, fmtWhats, pedidoVendaHtml, subtotal, type PedidoB2B, type StatusPedidoB2B } from "@/components/pedidos-b2b/pedidoVenda";
 import { formatBRL } from "@/lib/format";
 import { dataHoraBR } from "@/lib/fiscal";
@@ -133,6 +134,7 @@ function Detalhe({ p }: { p: PedidoB2B }) {
   const inicial = (): Record<Campo, string> => ({ loja: p.loja ?? "", cidade: p.cidade ?? "", uf: p.uf ?? "", frete: p.frete ?? "", pagamento: p.pagamento ?? "", previsao: p.previsao ?? "", observacoes: p.observacoes ?? "" });
   const [f, setF] = useState(inicial);
   const [salvando, setSalvando] = useState(false);
+  const [email, setEmail] = useState(false);
   const mudou = JSON.stringify(f) !== JSON.stringify(inicial());
 
   async function gravar(d: Record<string, string | null>, ok: string) {
@@ -155,6 +157,10 @@ function Detalhe({ p }: { p: PedidoB2B }) {
       <div className="flex flex-wrap items-center gap-2">
         {p.whatsapp && <a className="gz-btn gz-btn--outline" href={`https://wa.me/${p.whatsapp.replace(/\D/g, "")}`} target="_blank" rel="noopener noreferrer"><MessageCircle className="h-4 w-4" />{fmtWhats(p.whatsapp)}</a>}
         {p.email && <a className="gz-link" href={`mailto:${p.email}`}>{p.email}</a>}
+        <button type="button" className="gz-btn gz-btn--outline" disabled={!p.email || mudou || p.status === "cancelado"} onClick={() => setEmail(true)}
+          title={!p.email ? "O pedido não tem e-mail" : mudou ? "Salve os dados antes" : p.status === "cancelado" ? "Pedido cancelado" : undefined}><Mail className="h-4 w-4" />{p.email_enviado_em ? "Enviar de novo por e-mail" : "Enviar por e-mail"}</button>
+        {p.email_enviado_em && <span className="gz-nota">E-mail enviado em {dataHoraBR(p.email_enviado_em)}{p.email_enviado_por ? ` por ${p.email_enviado_por}` : ""}</span>}
+        {email && <EnviarEmail p={p} fechar={() => setEmail(false)} enviado={() => void qc.invalidateQueries({ queryKey: ["pedidos-b2b"] })} />}
         <span className="gz-nota">Tabela {p.tabela}{p.envios > 1 ? ` · o cliente tocou em enviar ${p.envios} vezes` : ""}{p.atualizado_por ? ` · última mudança: ${p.atualizado_por}, ${dataHoraBR(p.atualizado_em)}` : ""}</span>
       </div>
       <table className="gz-table">
