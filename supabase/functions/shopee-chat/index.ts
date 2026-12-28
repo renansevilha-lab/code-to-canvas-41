@@ -681,7 +681,7 @@ async function rascunhoIa(sb: any, a: Auth, loja: string, ctx: any, instrucao: s
     tom,
     REGRA_ENCERRAMENTO,
     REGRA_AGENTE,
-    "FATOS: use SOMENTE os dados fornecidos e o que voce consultar. Nunca invente prazo, rastreio, preco, estoque, medida ou composicao. Se um dado faltar, nao comente a falta.",
+    "FATOS: use SOMENTE os dados fornecidos e o que voce consultar. Compare toda data com 'agora' antes de escrever: prazo ou previsao que ja passou NUNCA e citado como se ainda fosse valer (se o prazo da analise da Shopee ja passou, diga so que a decisao aparece no app). Nunca invente prazo, rastreio, preco, estoque, medida ou composicao. Se um dado faltar, nao comente a falta.",
     "PROIBIDO escrever: 'pelos dados que temos', 'nao tenho essa informacao aqui', 'nao consigo confirmar/garantir', 'ainda nao temos codigo', 'nao encontrei pedido', quantidade de unidades em estoque, ou termo interno (galpao, sistema, status em ingles).",
     "NAO REPITA: se a loja ja deu uma explicacao nesta conversa, nao mande a mesma de novo. Se o cliente insistiu ou esta irritado, reconheca o ponto dele com outras palavras e diga o proximo passo. Marque precisa_humano=true so se o assunto NAO for um destes tres, que voce resolve sozinho mesmo com o cliente irritado: ENTREGA DEMORANDO, CANCELAMENTO e REEMBOLSO JA EM ANALISE (regras abaixo).",
     "DESCULPAS so quando houve problema de verdade (atraso, erro, defeito, item faltando). Em duvida comum, nao peca desculpas.",
