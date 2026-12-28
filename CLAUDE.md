@@ -1740,6 +1740,16 @@ sem NF = pedido (`ancora_tipo` diz qual). Só a base — tela e ciclo de caixa d
 - **Falta:** consumir a fila (pedidos → loja nova em `lojas`, margem com taxas do Nuvem Pago); não duplicar com o
   pedido que vem pelo Tiny/Olist (casar por `numero_ecommerce`).
 
+### 5.8.1.1 Entrega no mesmo dia da loja Nuvemshop: LogManager / SOS (28/dez/2026, pedido do dono)
+
+Só para a loja Nuvemshop. Edge fn **`logmanager`** v4 (commit fixo, verify_jwt off por causa do aviso de status; secret `LOGMANAGER_API_KEY`; docs logmanager.readme.io, limite 10 chamadas/min): POST sem módulo = aviso de status deles (sem assinatura, é só sinal; `debug_fulfillment` modulo `logmanager-status`), `status`, `previa`, `enviar` (`confirmar:true`, uma vez por pedido, registro "enviando" antes da chamada em `debug_fulfillment` modulo `logmanager-envio`, etapa = id do pedido da loja), `consultar`, `etiqueta` (PDF 10×15 em base64), `imprimir` (fila da Zebra + `impressao_etiquetas` loja "Nuvemshop"). Pede login com módulo galpao. `numero=` (nº da loja, o que a Separação conhece) serve no lugar de `pedido=`.
+- **A NF é obrigatória** (chave, número e série; a documentação deles diz opcional, a API devolve 422). Vem do pedido no Tiny da ACZ, ao vivo; sem nota autorizada (6/7) não envia.
+- **O pedido da Nuvemshop chega EM ABERTO no Tiny e ninguém aprova sozinho.** Aprovado (situação 3), o Tiny gera e autoriza a NF em ~1 min e o pedido entra na separação. No 1º pedido (nº 100, Tiny 353823) a aprovação foi feita por aqui com o OK do dono.
+- Peso = o maior entre cadastro, nome do produto e loja, × quantidade (a loja calculou 8 kg num pedido de 16 kg: o 15679 está com 2 kg no cadastro). Trava: pago, em aberto, endereço completo e opção de envio "mesmo dia".
+- Tela: na Separação o canal "Loja Nuvemshop" (`marcaToCanal` = `nuvemshop`) imprime pedido a pedido como o ML (`imprimirPedidoNuvemshopApi`): o 1º clique cria a entrega na SOS, os seguintes só reimprimem. A linha aparece como envio "?" (a view não conhece o canal), rotulada "Site e outros canais". Multi SKU não imprime.
+- 1º envio real 28/12 14h11 (ref LM404046APNS-2164164551; depois do corte das 13h a previsão deles virou o dia seguinte). O botão da tela ainda não foi usado com login.
+- **Margem da Nuvemshop errada, NÃO corrigida:** o frete não vem mais em `shipping_cost_*`; só com `?aggregates=fulfillment_orders` (`fulfillments[].shipping.consumer_cost/merchant_cost`). Sem ele a `view_margem_nuvemshop` conta o frete como receita (pedido 100: 72,1% na tela, 50,7% de verdade).
+
 ## 5.8.2 Pedidos B2B do catálogo de atacado (17/dez/2026, opção A do dono)
 
 O catálogo **catalogo.bumipet.com.br** (Cloudflare Pages, repositório local `C:\Users\Pichau\catalogo-bumi-b2b`, Astro) não passa pela Nuvemshop: até 17/12 ele só montava a mensagem do WhatsApp e o pedido não ficava em lugar nenhum (caso real: 1º pedido, R$ 1.113,55, 16/12). Agora "Enviar no WhatsApp" pede loja, cidade e UF, abre o WhatsApp com um código `B2B-XXXXXX` e chama `functions/api/pedido.ts`, que confere o cookie do cadastro, recalcula preço e peso pelo `produtos.json` (o navegador só manda SKU e quantidade), grava por **`registrar_pedido_catalogo(cadastro, p)`** e avisa por e-mail (o aviso sai mesmo se o banco falhar). Mesmo pedido reenviado em 24 h = mesmo código, só soma em `envios`.
