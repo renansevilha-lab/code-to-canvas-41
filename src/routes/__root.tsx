@@ -218,13 +218,14 @@ function EscolhaMenu({ estilo, onTrocar }: { estilo: EstiloMenu; onTrocar: (e: E
 function AppShell() {
   const { user, signOutLocal } = useAuth();
   // Sessão do Supabase se renova sozinha: sem isto ninguém nunca é desconectado.
-  // Só age fora do expediente (18h–7h) para não derrubar a bancada no meio do dia.
+  // 2 h parado de dia, 1 h à noite (18h–7h). No Monitor da TV, que fica ligado sem ninguém mexer, só à noite.
   // Exceção: login que só tem o módulo "tv" (o da TV da expedição) fica ligado sem interação.
   const { perfil } = usePerfil();
   const soTv = !!perfil && perfil.modulos.length > 0 && perfil.modulos.every((m) => m === "tv");
   // Só depois de ler o perfil: antes disso não dá para saber se é o login da TV.
-  useLogoutInatividade(user && perfil && !soTv ? user.id : null, user?.last_sign_in_at, signOutLocal);
   const pathname = useRouterState({ select: (r) => r.location.pathname });
+  const noMonitor = pathname === "/monitor" || pathname.startsWith("/tv-expedicao");
+  useLogoutInatividade(user && perfil && !soTv ? user.id : null, user?.last_sign_in_at, noMonitor, signOutLocal);
   const { grupo, titulo } = crumbDaRota(pathname);
   // Título da aba = tela atual (várias abas do sistema abertas ficam distinguíveis).
   useEffect(() => {
@@ -268,7 +269,7 @@ function AppShell() {
   }, [estilo]);
 
   const usuarioLogado = user && (
-    <UsuarioLogado id={user.id} nome={perfil?.nome ?? null} email={email} administrador={!!perfil?.modulos.includes("todos")} onSair={() => void signOutLocal()} />
+    <UsuarioLogado key={user.id} id={user.id} avatarPath={(user.user_metadata?.avatar_path as string | undefined) ?? null} nome={perfil?.nome ?? null} email={email} administrador={!!perfil?.modulos.includes("todos")} onSair={() => void signOutLocal()} />
   );
   const conteudo = (
     <main className="flex-1 min-w-0">
@@ -282,7 +283,7 @@ function AppShell() {
   );
 
   // Monitor (TV): tela cheia, sem menu nem cabeçalho. Igualdade exata: "/monitoramento" é outra tela.
-  if (pathname === "/monitor" || pathname.startsWith("/tv-expedicao")) {
+  if (noMonitor) {
     return (
       <PerfilGate>
         <RouteErrorBoundary key={pathname}>

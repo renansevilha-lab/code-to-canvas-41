@@ -1,4 +1,7 @@
-import { ChevronDown, LogOut } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Camera, ChevronDown, Loader2, LogOut, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { lerAvatar, salvarAvatar, tirarAvatar } from "@/lib/avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,17 +19,66 @@ function corDe(id: string): string {
   return CORES[h % CORES.length];
 }
 
-export function UsuarioLogado({ id, nome, email, administrador, onSair }: {
-  id: string; nome: string | null; email: string; administrador: boolean; onSair: () => void;
+export function UsuarioLogado({ id, nome, email, administrador, avatarPath, onSair }: {
+  id: string; nome: string | null; email: string; administrador: boolean; avatarPath: string | null; onSair: () => void;
 }) {
   const bruto = (nome ?? "").trim() || email.split("@")[0] || "Usuário";
   const exibido = bruto.charAt(0).toUpperCase() + bruto.slice(1);
-  const avatar = (tam: string) => (
+  const [caminho, setCaminho] = useState(avatarPath);
+  const [foto, setFoto] = useState<string | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+  const arquivoRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    let vivo = true;
+    void lerAvatar(id, avatarPath).then((f) => { if (vivo && f) setFoto(f); }).catch(() => { /* fica a inicial */ });
+    return () => { vivo = false; };
+  }, [id, avatarPath]);
+
+  async function trocarFoto(arquivo: File | undefined) {
+    if (!arquivo || ocupado) return;
+    setOcupado(true);
+    try {
+      const r = await salvarAvatar(id, arquivo, caminho);
+      setCaminho(r.caminho);
+      setFoto(r.dados);
+      toast.success("Foto atualizada");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não consegui salvar a foto.");
+    } finally { setOcupado(false); }
+  }
+  async function removerFoto() {
+    if (!caminho || ocupado) return;
+    setOcupado(true);
+    try {
+      await tirarAvatar(id, caminho);
+      setCaminho(null);
+      setFoto(null);
+      toast.success("Foto removida");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Não consegui tirar a foto.");
+    } finally { setOcupado(false); }
+  }
+
+  const avatar = (tam: string) => ocupado ? (
+    <span className={`flex shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground ${tam}`}><Loader2 className="h-4 w-4 animate-spin" /></span>
+  ) : foto ? (
+    <img src={foto} alt="" className={`shrink-0 rounded-full object-cover ${tam}`} />
+  ) : (
     <span className={`flex shrink-0 items-center justify-center rounded-full font-bold ${tam}`} style={{ background: corDe(id), color: "#fff" }} aria-hidden>
       {exibido.charAt(0)}
     </span>
   );
   return (
+    <>
+    {/* fora do menu: o menu fecha ao escolher "Trocar foto" e levaria o campo junto */}
+    <input
+      ref={arquivoRef}
+      type="file"
+      accept="image/*"
+      className="hidden"
+      aria-label="Escolher a foto do usuário"
+      onChange={(e) => { const a = e.target.files?.[0]; e.target.value = ""; void trocarFoto(a); }}
+    />
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
@@ -53,6 +105,15 @@ export function UsuarioLogado({ id, nome, email, administrador, onSair }: {
           </div>
         </div>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => arquivoRef.current?.click()} disabled={ocupado} className="gap-2.5 py-2 text-[13.5px] font-medium">
+          <Camera className="h-4 w-4 shrink-0" /> {foto ? "Trocar foto" : "Colocar foto"}
+        </DropdownMenuItem>
+        {foto && (
+          <DropdownMenuItem onSelect={() => void removerFoto()} disabled={ocupado} className="gap-2.5 py-2 text-[13.5px] font-medium">
+            <Trash2 className="h-4 w-4 shrink-0" /> Tirar foto
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onSair} className="gap-2.5 py-2">
           <LogOut className="h-4 w-4 shrink-0" />
           <span>
@@ -62,5 +123,6 @@ export function UsuarioLogado({ id, nome, email, administrador, onSair }: {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    </>
   );
 }

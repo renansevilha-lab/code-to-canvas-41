@@ -2,10 +2,11 @@ import { useEffect, useRef } from "react";
 import { deveSair } from "@/lib/inatividade";
 
 // ============================================================================
-// Logout por inatividade — SÓ FORA DO EXPEDIENTE (18h às 7h, São Paulo), depois de 1 HORA parado.
+// Logout por inatividade: 2 HORAS parado durante o dia, 1 HORA fora do expediente (18h às 7h, São Paulo).
 //
 // Pedido do dono (20/ago/2026): a sessão do Supabase se renova indefinidamente, então quem loga uma vez nunca
-// mais é desconectado. Deslogar durante o dia atrapalharia a bancada no meio do trabalho.
+// mais é desconectado. De ago a dez só valia fora do expediente; em 28/dez/2026 ele pediu também de dia (2 h), porque
+// a bancada divide computador e o que é feito fica no nome de quem está logado.
 //
 // 28/dez/2026: a última atividade passou a ficar guardada no navegador (por usuário), porque o contador só na
 // memória da aba zerava ao fechar o navegador ou quando o computador dormia, e a pessoa seguia logada no dia
@@ -28,9 +29,10 @@ function gravar(userId: string, ms: number) {
 /**
  * @param userId  usuário logado; null = não faz nada (sem login, perfil ainda não lido ou login só da TV)
  * @param entrouEm  hora do login desta sessão: entrar de novo conta como atividade
+ * @param soNoite  tela que fica ligada sem ninguém mexer (Monitor da TV): de dia não desconecta
  * @param sair  encerra a sessão SÓ neste navegador
  */
-export function useLogoutInatividade(userId: string | null, entrouEm: string | undefined, sair: () => Promise<unknown>) {
+export function useLogoutInatividade(userId: string | null, entrouEm: string | undefined, soNoite: boolean, sair: () => Promise<unknown>) {
   const sairRef = useRef(sair);
   sairRef.current = sair;
 
@@ -48,7 +50,7 @@ export function useLogoutInatividade(userId: string | null, entrouEm: string | u
     const venceu = (): boolean => {
       if (saindo) return true;
       ultima = Math.max(ultima, ler(userId)); // atividade em outra aba também conta
-      if (!deveSair(ultima, Date.now())) return false;
+      if (!deveSair(ultima, Date.now(), soNoite)) return false;
       saindo = true;
       try { localStorage.setItem(CHAVE_SAIU_POR_INATIVIDADE, "1"); } catch { /* noop */ }
       void sairRef.current().catch(() => { saindo = false; });
@@ -75,5 +77,5 @@ export function useLogoutInatividade(userId: string | null, entrouEm: string | u
       for (const ev of eventos) window.removeEventListener(ev, marcar);
       window.clearInterval(timer);
     };
-  }, [userId, entrouEm]);
+  }, [userId, entrouEm, soNoite]);
 }

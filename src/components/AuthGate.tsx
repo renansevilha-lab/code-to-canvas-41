@@ -73,7 +73,7 @@ function LoginScreen() {
         {porInatividade && (
           <Alert>
             <AlertCircle className="h-4 w-4" />
-            <AlertDescription>Você foi desconectado por ficar mais de 1 hora sem usar o sistema fora do expediente. Entre de novo com o seu login.</AlertDescription>
+            <AlertDescription>Você foi desconectado por ficar muito tempo sem usar o sistema (2 horas durante o dia, 1 hora à noite). Entre de novo com o seu login.</AlertDescription>
           </Alert>
         )}
 
