@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: logmanager v2 (28/dez/2026)
+// Edge Function: logmanager v3 (28/dez/2026)
 // ----------------------------------------------------------------------------
 // Entrega no mesmo dia pelo LogManager (transportadora SOS Envios Express), SÓ para os pedidos da loja
 // Nuvemshop (decisão do dono). Docs: logmanager.readme.io. Limite deles: 10 chamadas por minuto.
@@ -13,6 +13,10 @@
 //                              antes da chamada; sem resposta clara = "incerto" e não repete sozinho.
 //   ?modulo=consultar&pedido=  situação no LogManager.
 //   ?modulo=etiqueta&pedido=   arquivo da etiqueta em base64 (o navegador converte e imprime).
+//
+// v3: o LogManager EXIGE chave, número e série da NF-e (a documentação diz opcional; 422 em 28/12). A nota vem do
+// pedido no Tiny da ACZ (canal "Loja Nuvemshop"), ao vivo; sem nota AUTORIZADA o envio não sai. Esta função nunca
+// aprova pedido nem emite nota.
 //
 // Acesso: usuário logado com o módulo galpao, ou senha de ensaio (agente_segredos "logmanager_ensaio", 24 h).
 // Registro: debug_fulfillment (modulo "logmanager-envio", etapa = id do pedido da loja), sem dados pessoais.
@@ -74,6 +78,28 @@ async function pedidoDaLoja(id: string) {
   return await r.json();
 }
 
+/** Nota do pedido no Tiny da ACZ. Só serve autorizada (6 = autorizada, 7 = DANFE emitido). */
+async function notaDoTiny(numeroLoja: string): Promise<{ chave: string; numero: string; serie: string } | { falta: string }> {
+  const { data: ped, error } = await sb.from("pedidos_tiny").select("*").eq("numero_ecommerce", numeroLoja).ilike("marca_canal", "%nuvemshop%").order("data_pedido", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw new Error("não consegui ler o pedido no espelho do Tiny");
+  const tinyId = texto((ped as any)?.tiny_pedido_id ?? (ped as any)?.tiny_id ?? (ped as any)?.id_tiny);
+  if (!tinyId) return { falta: "o pedido ainda não chegou ao Tiny" };
+  const { data: tk } = await sb.from("oauth_tokens_tiny").select("access_token").eq("conta", "ottz").order("atualizado_em", { ascending: false }).limit(1).maybeSingle();
+  if (!tk?.access_token) throw new Error("token do Tiny não encontrado");
+  const r = await fetch(`https://api.tiny.com.br/public-api/v3/pedidos/${tinyId}`, { headers: { Authorization: `Bearer ${tk.access_token}` }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`o Tiny respondeu HTTP ${r.status}`);
+  const p = await r.json();
+  if (texto(p?.ecommerce?.numeroPedidoEcommerce) !== numeroLoja) throw new Error("o pedido do Tiny não confere com o da loja");
+  const n = `Tiny ${texto(p.numeroPedido)}`;
+  if (Number(p.situacao) === 2) return { falta: `o pedido está cancelado no Tiny (${n})` };
+  const nf = p.notaFiscal;
+  if (!nf?.id) return { falta: `falta a nota fiscal: aprove e fature o pedido no Tiny (${n}, hoje ${Number(p.situacao) === 0 ? "em aberto" : "sem nota"})` };
+  if (![6, 7].includes(Number(nf.situacao))) return { falta: `a nota do ${n} ainda não está autorizada` };
+  const chave = texto(nf.chaveAcesso).replace(/\D/g, "");
+  if (chave.length !== 44) return { falta: `a nota do ${n} está sem a chave de acesso` };
+  return { chave, numero: texto(nf.numero), serie: texto(nf.serie) || String(Number(chave.slice(22, 25))) };
+}
+
 const pesoDoNome = (nome: string) => {
   const m = [...nome.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|g)\b/gi)].pop();
   if (!m) return 0;
@@ -103,7 +129,10 @@ async function montar(id: string) {
   pesoTotal = r2(pesoTotal);
   const criado = new Date(o.created_at?.date ? `${o.created_at.date}Z` : o.created_at);
   const dt = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "medium" }).format(criado);
+  const nota = await notaDoTiny(String(o.number));
+  if ("falta" in nota) pend.push(nota.falta);
   const corpo = {
+    ...("falta" in nota ? {} : { chaveNFE: nota.chave, numeroNFE: nota.numero, serieNFE: nota.serie }),
     idVenda: `NS-${o.number}`, idEnvio: `NS-${o.id}`, codigointerno: String(o.number), dtCriacao: dt,
     vlFrete: Number(f?.shipping?.consumer_cost?.value) || 0, vlPago: Number(o.total) || 0,
     nomeComprador: texto(e.name || o.contact_name), enderecoEntrega: texto(e.address), enderecoEntregaNumero: texto(e.number) || "S/N",
