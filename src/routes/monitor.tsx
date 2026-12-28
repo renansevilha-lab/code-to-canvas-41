@@ -2,27 +2,29 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { PainelExpedicao } from "@/components/monitor/PainelExpedicao";
 import { PainelCompras } from "@/components/monitor/PainelCompras";
+import { PainelFull } from "@/components/monitor/PainelFull";
 import "@/components/monitor/monitor.css";
 
 // ============================================================================
 // Monitor (10/dez/2026, pedido do dono): tela cheia para a TV do galpão, sem menu (o __root tira
-// o shell nesta rota), com dois painéis — Expedição (relido a cada 15 s) e Compras e recebimento
+// o shell nesta rota), com três painéis — Expedição (relido a cada 15 s), Envios do Full (1 min) e Compras e recebimento
 // (lido ao abrir; sem valores em R$). Aqui fica só a moldura: as abas, a tela cheia e a trava
 // para a TV não apagar. Cada painel lê uma função do banco e só desenha.
 // ============================================================================
 
-type Busca = { painel?: "compras" };
+type Busca = { painel?: "compras" | "full" };
 
 export const Route = createFileRoute("/monitor")({
-  validateSearch: (s: Record<string, unknown>): Busca => ({ painel: s.painel === "compras" ? "compras" : undefined }),
+  validateSearch: (s: Record<string, unknown>): Busca => ({ painel: s.painel === "compras" || s.painel === "full" ? s.painel : undefined }),
   component: Monitor,
 });
 
 function Monitor() {
   const { painel } = Route.useSearch();
   const compras = painel === "compras";
+  const full = painel === "full";
 
-  useEffect(() => { document.title = compras ? "Monitor · Compras" : "Monitor · Expedição"; }, [compras]);
+  useEffect(() => { document.title = compras ? "Monitor · Compras" : full ? "Monitor · Full" : "Monitor · Expedição"; }, [compras, full]);
 
   // a TV não pode apagar a tela sozinha (onde o navegador deixa)
   useEffect(() => {
@@ -67,14 +69,15 @@ function Monitor() {
 
   const abas = (
     <nav className="tvx-abas" aria-label="Painéis do monitor">
-      <Link to="/monitor" search={{}} resetScroll={false} aria-current={compras ? undefined : "page"}>Expedição</Link>
+      <Link to="/monitor" search={{}} resetScroll={false} aria-current={painel ? undefined : "page"}>Expedição</Link>
+      <Link to="/monitor" search={{ painel: "full" }} resetScroll={false} aria-current={full ? "page" : undefined}>Envios do Full</Link>
       <Link to="/monitor" search={{ painel: "compras" }} resetScroll={false} aria-current={compras ? "page" : undefined}>Compras e recebimento</Link>
     </nav>
   );
 
   return (
     <div className="tvx">
-      {compras ? <PainelCompras abas={abas} /> : <PainelExpedicao abas={abas} />}
+      {compras ? <PainelCompras abas={abas} /> : full ? <PainelFull abas={abas} /> : <PainelExpedicao abas={abas} />}
       <div className={"tvx-comandos" + (comandos ? " visivel" : "")}>
         <button type="button" onClick={telaCheia}>Tela cheia</button>
         <Link to="/separacao">Sair do monitor</Link>

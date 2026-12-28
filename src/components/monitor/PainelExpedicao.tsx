@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { CartaoFull } from "./PainelFull";
 
 // ============================================================================
 // Painel da expedição para a TV (10/dez/2026, pedido do dono; proposta aprovada em
@@ -265,7 +266,7 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
           <GraficoHoras d={d} agora={agora} />
         </div>
 
-        <div className="tvx-linha tvx-l3">
+        <div className="tvx-linha tvx-l3 com-full">
           <QuemEmbalou hoje={d.embalados.pessoas} agora={agora} />
 
           <div className="tvx-cx">
@@ -283,6 +284,8 @@ export function PainelExpedicao({ abas }: { abas: ReactNode }) {
               ))}
             </ul>
           </div>
+
+          <CartaoFull agora={agora} />
 
           <div className="tvx-cx">
             <p className="tvx-rot">Pede atenção</p>
