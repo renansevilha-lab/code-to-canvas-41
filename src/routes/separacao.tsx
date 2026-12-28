@@ -169,7 +169,9 @@ function useImpressoras() {
 
 
 // ---- botão único (14/set): reservar TAG → imprimir → aplicar no Tiny ----
-interface ReservarTagResponse { tag: string; grupo: string; pedidos: number; pulados: number; order_sns: string[]; ficaram_para_proxima?: number; limite_por_loja?: number }
+interface ReservarTagResponse { tag: string; grupo: string; pedidos: number; pulados: number; order_sns: string[]; ficaram_para_proxima?: number; limite_por_loja?: number;
+  /** Mercado Livre: cada TAG leva um dia de envio só */
+  dia_envio?: string | null; ml_ate_hoje?: number; ml_outros_dias?: number }
 interface AplicarTagResponse {
   tag: string; pedidos_na_tag: number; impressos: number; ja_aplicados: number; aplicados: number;
   restantes: number; nao_impressos_liberados: number; finalizado: boolean; falhas: string[];
@@ -3323,7 +3325,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     });
   }
 
-  async function imprimirPorSku(item: PriorizadaRow, opts?: { emMassa?: boolean; forcar?: boolean }): Promise<{ impressos: string[] } | undefined> {
+  async function imprimirPorSku(item: PriorizadaRow, opts?: { emMassa?: boolean; forcar?: boolean; soTag?: string }): Promise<{ impressos: string[] } | undefined> {
     const key = `sku:${item.sku}:${item.tipo_envio}`;
     if (!opts?.emMassa && imprimindoKey) return undefined;
     if (!opts?.emMassa && impressoraSelecionada?.estado === "offline") {
@@ -3341,6 +3343,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       // imprimiria também os lotes das outras quantidades
       if (item.tag_sugerida) qImp = qImp.eq("tag_sugerida", item.tag_sugerida);
       else qImp = qImp.eq("sku_unico", item.sku ?? "").eq("tipo_envio", item.tipo_envio ?? "");
+      // TAG recém-criada: só ela. As TAGs anteriores da linha já saíram e só repetiriam a identificadora.
+      if (opts?.soTag) qImp = qImp.eq("tag_lote", opts.soTag);
       const { data, error: e1 } = await qImp;
       if (e1) throw e1;
       const groups = new Map<string, { loja: "ottz" | "svl"; tag: string }>();
@@ -3512,10 +3516,11 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
    *      saiu perde a TAG e volta para a fila.
    * Linha que já tem TAG: só imprime (comportamento antigo).
    */
-  async function imprimirComTag(item: PriorizadaRow, opts?: { emMassa?: boolean; forcar?: boolean }) {
+  async function imprimirComTag(item: PriorizadaRow, opts?: { emMassa?: boolean; forcar?: boolean; apos?: string }) {
     const info = tagsPorLinha?.get(linhaKeyDe(item));
-    const precisaTag = !info || info.estado !== "com_tag";
+    const precisaTag = !!opts?.apos || !info || info.estado !== "com_tag";
     let tagNova: string | null = null;
+    let reserva: ReservarTagResponse | null = null;
     if (precisaTag) {
       if (!item.tag_sugerida || item.tipo_grupo === "multi") {
         toast.warning("Esta linha não gera TAG automática", { description: "Combinação multi-SKU: imprima pedido a pedido." });
@@ -3526,9 +3531,10 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       }
       try {
         const r = await callImprimirFn<ReservarTagResponse>(
-          `modulo=reservar&grupo=${encodeURIComponent(item.tag_sugerida)}&por=${encodeURIComponent(perfil?.nome ?? "")}`,
+          `modulo=reservar&grupo=${encodeURIComponent(item.tag_sugerida)}&por=${encodeURIComponent(perfil?.nome ?? "")}${opts?.apos ? `&apos=${opts.apos}` : ""}`,
         );
         tagNova = r.tag;
+        reserva = r;
         void registrarSeparacaoLog({
           evento: "tag_aplicada", usuario: perfil?.nome ?? null,
           tag: r.tag, detalhe: { grupo: item.tag_sugerida, pedidos_tagueados: r.pedidos, via: "imprimir" },
@@ -3550,7 +3556,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       void qc.invalidateQueries({ queryKey: ["separacao", "tags_lote", "hoje"] });
       void qc.invalidateQueries({ queryKey: ["separacao", "tags_por_linha"] });
     }
-    const res = await imprimirPorSku(item, opts);
+    const res = await imprimirPorSku(item, tagNova ? { ...opts, soTag: tagNova } : opts);
     if (!tagNova) return;
     // 3) marcador no Tiny só para quem saiu — em segundo plano visual (spinner na linha)
     setAplicando(item.tag_sugerida ?? tagNova);
@@ -3595,6 +3601,16 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       void qc.invalidateQueries({ queryKey: ["separacao", "tags_lote", "hoje"] });
       void qc.invalidateQueries({ queryKey: ["separacao"] });
     }
+    // Mercado Livre: um dia de envio por TAG. O que ainda vence até hoje segue no mesmo clique, em
+    // outra TAG; se nada saiu neste dia (envio que o ML não libera), tenta o próximo em vez de travar a linha.
+    const saiu = (res?.impressos.length ?? 0) > 0;
+    const ateHoje = reserva?.ml_ate_hoje ?? 0, outros = reserva?.ml_outros_dias ?? 0;
+    if (!reserva?.dia_envio || ateHoje + outros === 0 || (opts?.emMassa && cancelarMassaRef.current)) return;
+    if (ateHoje > 0 || !saiu) { await imprimirComTag(item, { ...opts, apos: reserva.dia_envio }); return; }
+    toast.info(`${outros} pedido(s) do Mercado Livre são de outro dia de envio`, {
+      description: `A TAG ${tagNova} levou só os de ${reserva.dia_envio.slice(8, 10)}/${reserva.dia_envio.slice(5, 7)}. Os outros ficaram na fila: clique em Imprimir de novo para fazer a TAG do próximo dia.`,
+      duration: 12000,
+    });
   }
 
   async function embalarPorSku(

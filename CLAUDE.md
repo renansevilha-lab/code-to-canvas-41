@@ -1361,6 +1361,8 @@ Bloco de 50 = job de ~830 kB na fila própria, impresso normal. A tela trata `ok
 aviso com a `mensagem` (Separação, Lotes do dia, Multi SKU, A enviar/Risco). Lote pequeno que sai com 0 logo depois da venda = etiqueta
 ainda não gerada pela Shopee (o `pregerar` grava minutos depois); clicar de novo resolve.
 
+**Mercado Livre: um dia de envio por TAG (28/dez/2026, pedido do dono; `separacao-imprimir` v3).** A linha "produto · ML · quantidade" junta Flex e agência de vários dias e a TAG levava tudo. Agora o `reservar` pega só o dia mais urgente (`dia_envio`); o mesmo clique segue com outra TAG enquanto houver pedido vencendo até hoje (`ml_ate_hoje`, parâmetro `&apos=<dia já tentado>`) e avisa quantos ficaram para dias futuros. Dia em que nada saiu não trava a linha: vai ao próximo. TAG recém-criada imprime só ela (`soTag`). Flex e agência do MESMO dia continuam juntos. Shopee não mudou.
+
 ## 5.5.0.1 Impresso = embalado — DESFEITO (14→15/dez/2026, pedido do dono)
 
 Em 14/dez o gatilho `trg_impressao_embalar` marcava embalado sozinho quando a impressora confirmava a etiqueta; em 15/dez o dono
