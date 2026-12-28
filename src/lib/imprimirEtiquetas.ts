@@ -221,7 +221,7 @@ export async function imprimirPedidoTiktokApi(
 /**
  * Loja Nuvemshop (28/dez/2026): entrega no mesmo dia pela SOS, etiqueta do LogManager. O 1º clique
  * cria a entrega na transportadora (a função só cria uma por pedido e exige a NF autorizada no Tiny);
- * os seguintes só reimprimem. A etiqueta vem em PDF 10×15 e vira ZPL aqui, como a do TikTok.
+ * os seguintes só reimprimem. A etiqueta vem em PDF 10×15 (vira ZPL aqui, como a do TikTok) ou direto em ZPL.
  */
 export async function imprimirPedidoNuvemshopApi(
   numero: string,
@@ -252,12 +252,18 @@ export async function imprimirPedidoNuvemshopApi(
     toast.error(`Nuvemshop ${numero}: não consegui baixar a etiqueta`, { description: et.erro, duration: 10000 });
     return false;
   }
-  if (!String(et.tipo ?? "").includes("pdf")) {
+  // vale o conteúdo, não o tipo informado: ZPL vai direto à Zebra, PDF é convertido aqui
+  const bruto = atob(et.b64);
+  let zplB64: string;
+  if (/^\s*[\^~]/.test(bruto) && bruto.includes("^XA")) zplB64 = btoa(bruto.trim());
+  else if (bruto.startsWith("%PDF")) {
+    const { zpl } = await pdfParaZpl(Uint8Array.from(bruto, (c) => c.charCodeAt(0)));
+    zplB64 = btoa(unescape(encodeURIComponent(zpl)));
+  } else {
     toast.error(`Nuvemshop ${numero}: etiqueta em formato inesperado`, { description: et.tipo ?? "sem tipo", duration: 10000 });
     return false;
   }
-  const { zpl } = await pdfParaZpl(Uint8Array.from(atob(et.b64), (c) => c.charCodeAt(0)));
-  const imp = await chamar("imprimir", { printer_id: printerId, zpl_b64: btoa(unescape(encodeURIComponent(zpl))) });
+  const imp = await chamar("imprimir", { printer_id: printerId, zpl_b64: zplB64 });
   if (!imp.ok) {
     toast.error(`Nuvemshop ${numero}: não foi para a impressora`, { description: imp.erro });
     return false;

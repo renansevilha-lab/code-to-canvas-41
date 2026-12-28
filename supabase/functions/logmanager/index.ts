@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: logmanager v4 (28/dez/2026)
+// Edge Function: logmanager v5 (28/dez/2026)
 // ----------------------------------------------------------------------------
 // Entrega no mesmo dia pelo LogManager (transportadora SOS Envios Express), SÓ para os pedidos da loja
 // Nuvemshop (decisão do dono). Docs: logmanager.readme.io. Limite deles: 10 chamadas por minuto.
@@ -18,8 +18,8 @@
 //   Em todos, `numero=` (o nº do pedido na loja, que é o que a Separação conhece) serve no lugar de `pedido=`.
 //
 // v3: o LogManager EXIGE chave, número e série da NF-e (a documentação diz opcional; 422 em 28/12). A nota vem do
-// pedido no Tiny da ACZ (canal "Loja Nuvemshop"), ao vivo; sem nota AUTORIZADA o envio não sai. Esta função nunca
-// aprova pedido nem emite nota.
+// pedido no Tiny da ACZ (canal "Loja Nuvemshop"), ao vivo; sem nota AUTORIZADA o envio não sai.
+// v5: ?modulo=aprovar[&dry=1] (cron logmanager-aprovar) aprova no Tiny o pedido pago da loja; ver aprovarPagos().
 //
 // Acesso: usuário logado com o módulo galpao, ou senha de ensaio (agente_segredos "logmanager_ensaio", 24 h).
 // Registro: debug_fulfillment (modulo "logmanager-envio", etapa = id do pedido da loja), sem dados pessoais.
@@ -81,26 +81,85 @@ async function pedidoDaLoja(id: string) {
   return await r.json();
 }
 
-/** Nota do pedido no Tiny da ACZ. Só serve autorizada (6 = autorizada, 7 = DANFE emitido). */
-async function notaDoTiny(numeroLoja: string): Promise<{ chave: string; numero: string; serie: string } | { falta: string }> {
-  const { data: ped, error } = await sb.from("pedidos_tiny").select("*").eq("numero_ecommerce", numeroLoja).ilike("marca_canal", "%nuvemshop%").order("data_pedido", { ascending: false }).limit(1).maybeSingle();
+/** Pedido da loja no Tiny da ACZ, AO VIVO: pelo espelho e, se ele ainda não trouxe (30 em 30 min), pela busca do Tiny. */
+async function pedidoNoTiny(numeroLoja: string): Promise<{ id: string; p: any; tk: string } | null> {
+  const { data: tok } = await sb.from("oauth_tokens_tiny").select("access_token").eq("conta", "ottz").order("atualizado_em", { ascending: false }).limit(1).maybeSingle();
+  const tk = tok?.access_token; if (!tk) throw new Error("token do Tiny não encontrado");
+  const ler = async (caminho: string) => {
+    const r = await fetch(`https://api.tiny.com.br/public-api/v3${caminho}`, { headers: { Authorization: `Bearer ${tk}`, Accept: "application/json" }, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`o Tiny respondeu HTTP ${r.status}`);
+    return await r.json();
+  };
+  const confere = (p: any) => texto(p?.ecommerce?.numeroPedidoEcommerce) === numeroLoja && /nuvemshop/i.test(texto(p?.ecommerce?.nome));
+  const { data: esp, error } = await sb.from("pedidos_tiny").select("tiny_pedido_id").eq("numero_ecommerce", numeroLoja).ilike("marca_canal", "%nuvemshop%").order("data_pedido", { ascending: false }).limit(1).maybeSingle();
   if (error) throw new Error("não consegui ler o pedido no espelho do Tiny");
-  const tinyId = texto((ped as any)?.tiny_pedido_id ?? (ped as any)?.tiny_id ?? (ped as any)?.id_tiny);
-  if (!tinyId) return { falta: "o pedido ainda não chegou ao Tiny" };
-  const { data: tk } = await sb.from("oauth_tokens_tiny").select("access_token").eq("conta", "ottz").order("atualizado_em", { ascending: false }).limit(1).maybeSingle();
-  if (!tk?.access_token) throw new Error("token do Tiny não encontrado");
-  const r = await fetch(`https://api.tiny.com.br/public-api/v3/pedidos/${tinyId}`, { headers: { Authorization: `Bearer ${tk.access_token}` }, signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`o Tiny respondeu HTTP ${r.status}`);
-  const p = await r.json();
-  if (texto(p?.ecommerce?.numeroPedidoEcommerce) !== numeroLoja) throw new Error("o pedido do Tiny não confere com o da loja");
-  const n = `Tiny ${texto(p.numeroPedido)}`;
+  const ids: string[] = esp?.tiny_pedido_id ? [String(esp.tiny_pedido_id)] : ((await ler(`/pedidos?numeroPedidoEcommerce=${encodeURIComponent(numeroLoja)}&limit=20`))?.itens ?? []).filter((x: any) => !x.ecommerce?.nome || /nuvemshop/i.test(x.ecommerce.nome)).slice(0, 4).map((x: any) => String(x.id));
+  for (const id of ids) { const p = await ler(`/pedidos/${id}`); if (confere(p)) return { id, p, tk }; }
+  return null;
+}
+
+/** Nota do pedido. Só serve autorizada (6 = autorizada, 7 = DANFE emitido). */
+async function notaDoTiny(numeroLoja: string): Promise<{ chave: string; numero: string; serie: string } | { falta: string }> {
+  const t = await pedidoNoTiny(numeroLoja);
+  if (!t) return { falta: "o pedido ainda não chegou ao Tiny" };
+  const p = t.p, n = `Tiny ${texto(p.numeroPedido)}`;
   if (Number(p.situacao) === 2) return { falta: `o pedido está cancelado no Tiny (${n})` };
   const nf = p.notaFiscal;
-  if (!nf?.id) return { falta: `falta a nota fiscal: aprove e fature o pedido no Tiny (${n}, hoje ${Number(p.situacao) === 0 ? "em aberto" : "sem nota"})` };
+  if (!nf?.id) return { falta: `falta a nota fiscal no Tiny (${n}, ${Number(p.situacao) === 0 ? "ainda em aberto" : "nota ainda não gerada"})` };
   if (![6, 7].includes(Number(nf.situacao))) return { falta: `a nota do ${n} ainda não está autorizada` };
   const chave = texto(nf.chaveAcesso).replace(/\D/g, "");
   if (chave.length !== 44) return { falta: `a nota do ${n} está sem a chave de acesso` };
   return { chave, numero: texto(nf.numero), serie: texto(nf.serie) || String(Number(chave.slice(22, 25))) };
+}
+
+/**
+ * Aprovação automática (OK do dono em 28/12/2026): pedido PAGO da loja que está "em aberto" no Tiny → situação 3.
+ * O Tiny gera a NF sozinho e o pedido entra na separação. Não cria entrega: isso é no clique de imprimir.
+ */
+async function aprovarPagos(dry: boolean) {
+  const { data: cand, error } = await sb.from("nuvemshop_pedidos").select("id, numero").eq("store_id", LOJA).eq("status", "open").eq("payment_status", "paid")
+    .gte("pago_em", new Date(Date.now() - 10 * 86400_000).toISOString()).order("pago_em").limit(100);
+  if (error) throw new Error("não consegui ler os pedidos da loja");
+  const ids = (cand || []).map((c: any) => String(c.id));
+  if (!ids.length) return { ok: true, candidatos: 0 };
+  const { data: logs, error: eLog } = await sb.from("debug_fulfillment").select("etapa, status_http, resultado").eq("modulo", "nuvemshop-aprovar").in("etapa", ids).order("id", { ascending: false }).limit(1000);
+  if (eLog) throw new Error("não consegui ler o registro de aprovações");
+  const feitos = new Set((logs || []).filter((l: any) => l.status_http === 200).map((l: any) => l.etapa));
+  const saida: any[] = []; const ini = Date.now();
+  for (const c of (cand || []).filter((x: any) => !feitos.has(String(x.id)))) {
+    if (Date.now() - ini > 25000) break;
+    const id = String(c.id), numero = String(c.numero);
+    const anotar = async (http: number, resultado: Record<string, unknown>) => {
+      saida.push({ numero, ...resultado });
+      if (dry) return;
+      const ultimo = (logs || []).find((l: any) => l.etapa === id);
+      if (http !== 200 && ultimo?.resultado?.motivo === resultado.motivo) return; // mesmo motivo: não repete registro nem aviso
+      await sb.from("debug_fulfillment").insert({ modulo: "nuvemshop-aprovar", etapa: id, status_http: http, resultado: { numero, ...resultado } });
+      if (http !== 200 && http !== 202) await fetch(`${URL_SB}/functions/v1/discord-notify`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+        body: JSON.stringify({ canal: "pedidos", nivel: "aviso", titulo: `Loja Nuvemshop: pedido ${numero} não foi aprovado`, descricao: String(resultado.motivo) }), signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+    };
+    try {
+      const o = await pedidoDaLoja(id); // ao vivo: o espelho pode estar atrasado
+      if (o.status !== "open" || o.payment_status !== "paid") { await anotar(202, { motivo: "na loja não está mais pago e em aberto" }); continue; }
+      const t = await pedidoNoTiny(numero);
+      if (!t) {
+        const pago = Date.parse(o.paid_at || o.created_at) || Date.now();
+        await anotar(Date.now() - pago > 2 * 3600_000 ? 404 : 202, { motivo: Date.now() - pago > 2 * 3600_000 ? "pago há mais de 2 horas e ainda não chegou ao Tiny" : "aguardando chegar ao Tiny" });
+        continue;
+      }
+      const tiny = texto(t.p.numeroPedido), sit = Number(t.p.situacao);
+      if (sit !== 0) { await anotar(200, { tiny, motivo: `já estava na situação ${sit} no Tiny` }); continue; }
+      if (Math.abs(Number(t.p.valorTotalPedido) - Number(o.total)) > 0.05) { await anotar(409, { tiny, motivo: "o valor no Tiny não bate com o da loja: confira e aprove à mão" }); continue; }
+      if (dry) { saida.push({ numero, tiny, faria: "aprovar" }); continue; }
+      const r = await fetch(`https://api.tiny.com.br/public-api/v3/pedidos/${t.id}/situacao`, { method: "PUT", headers: { Authorization: `Bearer ${t.tk}`, "Content-Type": "application/json" }, body: JSON.stringify({ situacao: 3 }), signal: AbortSignal.timeout(15000) });
+      if (!r.ok) { await anotar(r.status === 429 ? 202 : 502, { tiny, motivo: `o Tiny recusou a aprovação (HTTP ${r.status})` }); continue; }
+      await sb.from("pedidos_tiny").update({ situacao: "aprovada" }).eq("tiny_pedido_id", Number(t.id));
+      await anotar(200, { tiny, aprovado: true });
+    } catch (e) { await anotar(202, { motivo: curto((e as Error).message, 200) }); }
+  }
+  return { ok: true, candidatos: ids.length, pendentes: ids.length - feitos.size, resultado: saida };
 }
 
 const pesoDoNome = (nome: string) => {
@@ -185,6 +244,9 @@ Deno.serve(async (req) => {
     if (!modulo) return req.method === "POST" ? await avisoDeStatus(req) : json({ ok: true, servico: "logmanager" });
     const temChave = !!Deno.env.get("LOGMANAGER_API_KEY");
     if (modulo === "status" && !u.searchParams.get("testar")) return json({ ok: true, chave_cadastrada: temChave });
+
+    // só executa a regra fixa; por isso aceita a chave pública do cron
+    if (modulo === "aprovar" && req.headers.get("authorization") === `Bearer ${Deno.env.get("SUPABASE_ANON_KEY")}`) return json(await aprovarPagos(u.searchParams.get("dry") === "1"));
 
     const q = await quem(req);
     if (!q) return json({ ok: false, erro: "entre no sistema com um usuário do galpão" }, 401);
