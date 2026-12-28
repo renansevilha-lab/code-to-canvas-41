@@ -80,7 +80,7 @@ import {
 import { rotuloCanal } from "@/lib/canais";
 import { useObsSeparacao, editarObsSeparacao, ObsLinha } from "@/lib/separacaoObs";
 import { buscarMlFlex } from "@/lib/mlFlex";
-import { type ImprimirResponse, marcaToLoja, marcaToCanal, mlContaIntegrada, tiktokIntegrado, imprimirLoteApi, imprimirPedidoMlApi, imprimirPedidoTiktokApi, imprimirMlPedidos } from "@/lib/imprimirEtiquetas";
+import { type ImprimirResponse, marcaToLoja, marcaToCanal, mlContaIntegrada, tiktokIntegrado, imprimirLoteApi, imprimirPedidoMlApi, imprimirPedidoTiktokApi, imprimirPedidoNuvemshopApi, imprimirMlPedidos } from "@/lib/imprimirEtiquetas";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { idade, int as intBR, LOGO } from "@/components/dashboard/formato";
 import {
@@ -1971,9 +1971,9 @@ function LotesDoDia({
         .eq("tag_lote", lote.tag);
       const lista = (pedsLote ?? []).filter(
         (p): p is { numero_ecommerce: string; marca_canal: string | null } =>
-          typeof p.numero_ecommerce === "string" && p.numero_ecommerce.length > 5,
+          typeof p.numero_ecommerce === "string" && (p.numero_ecommerce.length > 5 || marcaToCanal(p.marca_canal) === "nuvemshop"),
       );
-      const doMl = lista.filter((p) => marcaToCanal(p.marca_canal) === "mercadolivre");
+      const doMl = lista.filter((p) => ["mercadolivre", "nuvemshop"].includes(marcaToCanal(p.marca_canal)));
       const daShopee = lista.filter((p) => marcaToCanal(p.marca_canal) === "shopee");
 
       if (doMl.length > 0) {
@@ -3335,7 +3335,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       let skTiktok = 0, skNoLote = 0;
       for (const p of (data ?? []) as PedidoSepRow[]) {
         const canal = marcaToCanal(p.marca_canal);
-        if (canal === "mercadolivre" || (canal === "tiktok" && tiktokIntegrado(p.marca_canal))) {
+        if (canal === "mercadolivre" || canal === "nuvemshop" || (canal === "tiktok" && tiktokIntegrado(p.marca_canal))) {
           if (!p.numero_ecommerce) { skNoLote++; continue; }
           const chave = p.tag_lote ?? "";
           const atual = mlPorTag.get(chave) ?? [];
@@ -3665,6 +3665,8 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     try {
       if (canal === "tiktok") {
         await imprimirPedidoTiktokApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
+      } else if (canal === "nuvemshop") {
+        await imprimirPedidoNuvemshopApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
       } else if (canal === "mercadolivre") {
         await imprimirPedidoMlApi(p.numero_ecommerce, printerId, impressoraSelecionada?.nome);
       } else {
@@ -4183,10 +4185,10 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       const enviadas = agg?.sent ?? 0;
       const grupo = item.tag_sugerida ?? "";
       const env = envioSep(item.tipo_envio);
-      const canal = item.tipo_envio === "ML" ? "mercadolivre" : item.tipo_envio === "TIKTOK" ? "tiktok" : "shopee";
+      const canal = item.tipo_envio === "ML" ? "mercadolivre" : item.tipo_envio === "TIKTOK" ? "tiktok" : item.tipo_envio === "?" ? "outro" : "shopee";
       const emp = info?.empresas ?? new Set<string>();
       const empTxt = emp.has("ottz") && emp.has("bumi") ? "Ottz e Bumi" : emp.has("bumi") ? "Bumi" : emp.has("ottz") ? "Ottz" : "";
-      const lojaTxt = canal === "mercadolivre" ? `ML ${empTxt}`.trim() : canal === "tiktok" ? "TikTok" : (empTxt || "Shopee");
+      const lojaTxt = canal === "mercadolivre" ? `ML ${empTxt}`.trim() : canal === "tiktok" ? "TikTok" : canal === "outro" ? "Site / outro" : (empTxt || "Shopee");
       const iso = prazoIso(item);
       const dias = diasAtePrazo(iso);
       const prazo: { t: string; tom: Tom } = !iso || dias === null ? { t: "sem prazo", tom: "n" }

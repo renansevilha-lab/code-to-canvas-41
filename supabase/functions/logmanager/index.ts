@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: logmanager v3 (28/dez/2026)
+// Edge Function: logmanager v4 (28/dez/2026)
 // ----------------------------------------------------------------------------
 // Entrega no mesmo dia pelo LogManager (transportadora SOS Envios Express), SÓ para os pedidos da loja
 // Nuvemshop (decisão do dono). Docs: logmanager.readme.io. Limite deles: 10 chamadas por minuto.
@@ -13,6 +13,9 @@
 //                              antes da chamada; sem resposta clara = "incerto" e não repete sozinho.
 //   ?modulo=consultar&pedido=  situação no LogManager.
 //   ?modulo=etiqueta&pedido=   arquivo da etiqueta em base64 (o navegador converte e imprime).
+//   POST ?modulo=imprimir&pedido= {printer_id, zpl_b64}  põe a etiqueta na fila da nossa Zebra e grava o mesmo
+//                              controle de impressão dos outros canais (loja "Nuvemshop").
+//   Em todos, `numero=` (o nº do pedido na loja, que é o que a Separação conhece) serve no lugar de `pedido=`.
 //
 // v3: o LogManager EXIGE chave, número e série da NF-e (a documentação diz opcional; 422 em 28/12). A nota vem do
 // pedido no Tiny da ACZ (canal "Loja Nuvemshop"), ao vivo; sem nota AUTORIZADA o envio não sai. Esta função nunca
@@ -192,7 +195,13 @@ Deno.serve(async (req) => {
       return json({ ok: true, chave_cadastrada: true, http: r.http, chave_aceita: ![401, 403].includes(r.http), resposta: curto(r.j ? JSON.stringify(r.j) : r.txt.replace(/<[^>]*>/g, " "), 200) });
     }
 
-    const id = texto(u.searchParams.get("pedido"));
+    let id = texto(u.searchParams.get("pedido"));
+    const num = texto(u.searchParams.get("numero"));
+    if (!id && /^\d{1,9}$/.test(num)) {
+      const { data: np } = await sb.from("nuvemshop_pedidos").select("id").eq("store_id", LOJA).eq("numero", Number(num)).maybeSingle();
+      if (!np) return json({ ok: false, erro: `pedido nº ${num} não encontrado na loja Nuvemshop` }, 404);
+      id = String(np.id);
+    }
     if (!/^\d{5,15}$/.test(id)) return json({ ok: false, erro: "informe o pedido da loja" }, 400);
     const reg: any = await registro(id);
 
@@ -240,6 +249,23 @@ Deno.serve(async (req) => {
       const by = new Uint8Array(await r.arrayBuffer());
       let s = ""; for (let i = 0; i < by.length; i += 0x8000) s += String.fromCharCode(...by.subarray(i, i + 0x8000));
       return json({ ok: r.ok, http: r.status, tipo: r.headers.get("content-type"), bytes: by.length, b64: btoa(s) });
+    }
+    if (modulo === "imprimir") {
+      if (req.method !== "POST") return json({ ok: false, erro: "use POST" }, 405);
+      const b = await req.json().catch(() => ({}));
+      const impressora = Number(b.printer_id || 0), zpl = texto(b.zpl_b64);
+      if (reg?.resultado?.estado !== "enviado") return json({ ok: false, erro: "este pedido ainda não foi enviado ao LogManager" }, 409);
+      if (!impressora) return json({ ok: false, erro: "escolha a impressora" }, 400);
+      let ehZpl = false; try { ehZpl = !!zpl && zpl.length <= 3_000_000 && atob(zpl.slice(0, 400)).includes("^XA"); } catch { /* não é base64 */ }
+      if (!ehZpl) return json({ ok: false, erro: "a etiqueta não foi convertida para a Zebra" }, 400);
+      const numero = String(reg.resultado.numero);
+      const { data: sep, error: eSep } = await sb.from("separacao_tiny").select("separacao_id, tag_lote").eq("numero_ecommerce", numero).ilike("marca_canal", "%nuvemshop%").order("separacao_id", { ascending: false }).limit(1).maybeSingle();
+      if (eSep) return json({ ok: false, erro: "não consegui ler a separação; nada foi impresso" }, 500);
+      const { data: jobId, error: eJob } = await sb.rpc("print_enfileirar_se_proprio", { p_printnode_id: impressora, p_b64: zpl, p_titulo: `Nuvemshop ${numero}`, p_origem: "logmanager" });
+      if (eJob || !jobId) return json({ ok: false, erro: eJob?.message ?? "a impressora escolhida não está na fila do sistema" }, 409);
+      const agora = new Date().toISOString();
+      const { error: eImp } = await sb.from("impressao_etiquetas").insert({ order_sn: numero, separacao_id: sep?.separacao_id ?? null, tag_lote: sep?.tag_lote ?? null, loja: "Nuvemshop", printnode_job_id: null, print_job_id: jobId, estado: "sent", enviado_em: agora, atualizado_em: agora });
+      return json({ ok: true, print_job_id: jobId, controle: !eImp });
     }
     return json({ ok: false, erro: "módulo desconhecido" }, 400);
   } catch (e) {

@@ -51,10 +51,11 @@ export function mlContaIntegrada(m: string | null): boolean {
   return !(s.includes("svl") || s.includes("sevilla") || s.includes("bumi"));
 }
 
-export function marcaToCanal(m: string | null): "shopee" | "mercadolivre" | "tiktok" | "outro" {
+export function marcaToCanal(m: string | null): "shopee" | "mercadolivre" | "tiktok" | "nuvemshop" | "outro" {
   if (!m) return "outro";
   const s = m.toLowerCase();
   if (s.includes("tiktok")) return "tiktok";
+  if (s.includes("nuvemshop")) return "nuvemshop";
   if (s.includes("mercado livre") || s.includes("mercadolivre") || s.includes("meli")) {
     return "mercadolivre";
   }
@@ -218,6 +219,54 @@ export async function imprimirPedidoTiktokApi(
 }
 
 /**
+ * Loja Nuvemshop (28/dez/2026): entrega no mesmo dia pela SOS, etiqueta do LogManager. O 1º clique
+ * cria a entrega na transportadora (a função só cria uma por pedido e exige a NF autorizada no Tiny);
+ * os seguintes só reimprimem. A etiqueta vem em PDF 10×15 e vira ZPL aqui, como a do TikTok.
+ */
+export async function imprimirPedidoNuvemshopApi(
+  numero: string,
+  printerId: number,
+  printerNome?: string,
+): Promise<boolean> {
+  const { data: s } = await supabaseExternal.auth.getSession();
+  const chamar = async (modulo: string, corpo?: Record<string, unknown>) => {
+    const r = await fetch(`${EXTERNAL_URL}/functions/v1/logmanager?modulo=${modulo}&numero=${encodeURIComponent(numero)}`, {
+      method: corpo ? "POST" : "GET",
+      headers: { Authorization: `Bearer ${s.session?.access_token ?? ""}`, apikey: EXTERNAL_PUBLISHABLE_KEY, ...(corpo ? { "Content-Type": "application/json" } : {}) },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+    });
+    const j = (await r.json().catch(() => ({}))) as { ok?: boolean; erro?: string; tipo?: string; b64?: string };
+    return { ...j, ok: r.ok && j.ok === true, erro: j.erro ?? `HTTP ${r.status}`, http: r.status };
+  };
+  let et = await chamar("etiqueta");
+  if (et.http === 404) {
+    const env = await chamar("enviar", { confirmar: true });
+    if (!env.ok) {
+      toast.error(`Nuvemshop ${numero}: a entrega não foi criada`, { description: env.erro, duration: 15000 });
+      return false;
+    }
+    toast.success(`Nuvemshop ${numero}: entrega criada na SOS`);
+    et = await chamar("etiqueta");
+  }
+  if (!et.ok || !et.b64) {
+    toast.error(`Nuvemshop ${numero}: não consegui baixar a etiqueta`, { description: et.erro, duration: 10000 });
+    return false;
+  }
+  if (!String(et.tipo ?? "").includes("pdf")) {
+    toast.error(`Nuvemshop ${numero}: etiqueta em formato inesperado`, { description: et.tipo ?? "sem tipo", duration: 10000 });
+    return false;
+  }
+  const { zpl } = await pdfParaZpl(Uint8Array.from(atob(et.b64), (c) => c.charCodeAt(0)));
+  const imp = await chamar("imprimir", { printer_id: printerId, zpl_b64: btoa(unescape(encodeURIComponent(zpl))) });
+  if (!imp.ok) {
+    toast.error(`Nuvemshop ${numero}: não foi para a impressora`, { description: imp.erro });
+    return false;
+  }
+  toast.success(`Etiqueta Nuvemshop ${numero} enviada`, { description: printerNome ?? "" });
+  return true;
+}
+
+/**
  * Etiquetas do ML de uma lista de pedidos, uma a uma — o ML nao tem lote na API
  * (cada envio tem a sua etiqueta). Usado pelos dois caminhos da tela: o
  * botao do painel de lotes e o "Imprimir etiqueta" da fila (por SKU).
@@ -232,9 +281,12 @@ export async function imprimirMlPedidos(
   const okSns: string[] = [];
   for (const p of pedidos) {
     const ehTiktok = marcaToCanal(p.marca_canal) === "tiktok";
-    if (ehTiktok ? !tiktokIntegrado(p.marca_canal) : !mlContaIntegrada(p.marca_canal)) { semConta++; continue; }
+    const ehSite = marcaToCanal(p.marca_canal) === "nuvemshop";
+    if (ehSite ? false : ehTiktok ? !tiktokIntegrado(p.marca_canal) : !mlContaIntegrada(p.marca_canal)) { semConta++; continue; }
     try {
-      const foi = ehTiktok
+      const foi = ehSite
+        ? await imprimirPedidoNuvemshopApi(p.numero_ecommerce, printerId, printerNome)
+        : ehTiktok
         ? await imprimirPedidoTiktokApi(p.numero_ecommerce, printerId, printerNome)
         : await imprimirPedidoMlApi(p.numero_ecommerce, printerId, printerNome);
       if (foi) { ok++; okSns.push(p.numero_ecommerce); }
@@ -259,10 +311,10 @@ export async function reimprimirEtiquetasDaTag(
     .from("separacao_tiny").select("numero_ecommerce, marca_canal").eq("tag_lote", tag);
   if (error) throw new Error(error.message);
   const lista = ((data ?? []) as { numero_ecommerce: string | null; marca_canal: string | null }[])
-    .filter((p): p is { numero_ecommerce: string; marca_canal: string | null } => !!p.numero_ecommerce && p.numero_ecommerce.length > 5);
+    .filter((p): p is { numero_ecommerce: string; marca_canal: string | null } => !!p.numero_ecommerce && (p.numero_ecommerce.length > 5 || marcaToCanal(p.marca_canal) === "nuvemshop"));
   const porPedido = lista.filter((p) => {
     const c = marcaToCanal(p.marca_canal);
-    return c === "mercadolivre" || c === "tiktok";
+    return c === "mercadolivre" || c === "tiktok" || c === "nuvemshop";
   });
   const lojas = Array.from(new Set(
     lista.filter((p) => marcaToCanal(p.marca_canal) === "shopee")
