@@ -30,6 +30,7 @@ import { Route as ContasPagarRouteImport } from './routes/contas-pagar'
 import { Route as DecisoesRouteImport } from './routes/decisoes'
 import { Route as DevolucoesRouteImport } from './routes/devolucoes'
 import { Route as DreRouteImport } from './routes/dre'
+import { Route as EmailMarketingRouteImport } from './routes/email-marketing'
 import { Route as EstoqueRouteImport } from './routes/estoque'
 import { Route as FinanceiroRouteImport } from './routes/financeiro'
 import { Route as FiscalConfigRouteImport } from './routes/fiscal-config'
@@ -178,6 +179,11 @@ const DevolucoesRoute = DevolucoesRouteImport.update({
 const DreRoute = DreRouteImport.update({
   id: '/dre',
   path: '/dre',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EmailMarketingRoute = EmailMarketingRouteImport.update({
+  id: '/email-marketing',
+  path: '/email-marketing',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EstoqueRoute = EstoqueRouteImport.update({
@@ -423,6 +429,7 @@ export interface FileRoutesByFullPath {
   '/decisoes': typeof DecisoesRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
+  '/email-marketing': typeof EmailMarketingRoute
   '/estoque': typeof EstoqueRoute
   '/financeiro': typeof FinanceiroRoute
   '/fiscal-config': typeof FiscalConfigRoute
@@ -490,6 +497,7 @@ export interface FileRoutesByTo {
   '/decisoes': typeof DecisoesRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
+  '/email-marketing': typeof EmailMarketingRoute
   '/estoque': typeof EstoqueRoute
   '/financeiro': typeof FinanceiroRoute
   '/fiscal-config': typeof FiscalConfigRoute
@@ -558,6 +566,7 @@ export interface FileRoutesById {
   '/decisoes': typeof DecisoesRoute
   '/devolucoes': typeof DevolucoesRoute
   '/dre': typeof DreRoute
+  '/email-marketing': typeof EmailMarketingRoute
   '/estoque': typeof EstoqueRoute
   '/financeiro': typeof FinanceiroRoute
   '/fiscal-config': typeof FiscalConfigRoute
@@ -627,6 +636,7 @@ export interface FileRouteTypes {
     | '/decisoes'
     | '/devolucoes'
     | '/dre'
+    | '/email-marketing'
     | '/estoque'
     | '/financeiro'
     | '/fiscal-config'
@@ -694,6 +704,7 @@ export interface FileRouteTypes {
     | '/decisoes'
     | '/devolucoes'
     | '/dre'
+    | '/email-marketing'
     | '/estoque'
     | '/financeiro'
     | '/fiscal-config'
@@ -761,6 +772,7 @@ export interface FileRouteTypes {
     | '/decisoes'
     | '/devolucoes'
     | '/dre'
+    | '/email-marketing'
     | '/estoque'
     | '/financeiro'
     | '/fiscal-config'
@@ -829,6 +841,7 @@ export interface RootRouteChildren {
   DecisoesRoute: typeof DecisoesRoute
   DevolucoesRoute: typeof DevolucoesRoute
   DreRoute: typeof DreRoute
+  EmailMarketingRoute: typeof EmailMarketingRoute
   EstoqueRoute: typeof EstoqueRoute
   FinanceiroRoute: typeof FinanceiroRoute
   FiscalConfigRoute: typeof FiscalConfigRoute
@@ -1022,6 +1035,13 @@ declare module '@tanstack/react-router' {
       path: '/dre'
       fullPath: '/dre'
       preLoaderRoute: typeof DreRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/email-marketing': {
+      id: '/email-marketing'
+      path: '/email-marketing'
+      fullPath: '/email-marketing'
+      preLoaderRoute: typeof EmailMarketingRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/estoque': {
@@ -1357,6 +1377,7 @@ const rootRouteChildren: RootRouteChildren = {
   DecisoesRoute: DecisoesRoute,
   DevolucoesRoute: DevolucoesRoute,
   DreRoute: DreRoute,
+  EmailMarketingRoute: EmailMarketingRoute,
   EstoqueRoute: EstoqueRoute,
   FinanceiroRoute: FinanceiroRoute,
   FiscalConfigRoute: FiscalConfigRoute,
