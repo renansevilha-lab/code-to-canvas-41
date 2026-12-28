@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { AlertCircle, Loader2, Sparkles } from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useAuth } from "@/hooks/useAuth";
+import { CHAVE_SAIU_POR_INATIVIDADE } from "@/hooks/useLogoutInatividade";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,6 +33,11 @@ function LoginScreen() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [porInatividade, setPorInatividade] = useState(false);
+  useEffect(() => {
+    try { setPorInatividade(localStorage.getItem(CHAVE_SAIU_POR_INATIVIDADE) === "1"); } catch { /* noop */ }
+  }, []);
+
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -42,6 +48,7 @@ function LoginScreen() {
       setErrorMsg(error.message);
       toast.error("Falha no login", { description: error.message });
     } else {
+      try { localStorage.removeItem(CHAVE_SAIU_POR_INATIVIDADE); } catch { /* noop */ }
       toast.success("Bem-vindo!");
     }
   };
@@ -62,6 +69,13 @@ function LoginScreen() {
             Faça login com o e-mail e senha fornecidos pelo administrador.
           </p>
         </div>
+
+        {porInatividade && (
+          <Alert>
+            <AlertCircle className="h-4 w-4" />
+            <AlertDescription>Você foi desconectado por ficar mais de 1 hora sem usar o sistema fora do expediente. Entre de novo com o seu login.</AlertDescription>
+          </Alert>
+        )}
 
         <Card className="p-6">
           <form onSubmit={handleLogin} className="space-y-4">

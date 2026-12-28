@@ -5904,6 +5904,11 @@ navegador. Tela nova que for aba de outra: só acrescentar em `abas`.
 
 ---
 
+## 9.0.0 Sessão: inatividade e usuário logado (28/dez/2026)
+
+- **Desconexão por inatividade:** 1 hora parado, só fora do expediente (18h às 7h, São Paulo); de dia nunca desconecta (decisão do dono, 20/ago). Regra pura em `src/lib/inatividade.ts` (teste: `node --experimental-strip-types scripts/teste-inatividade.mjs`), aplicada por `useLogoutInatividade`. A última atividade fica no navegador, por usuário (`localStorage sessao.ultimaAtividade.<id>`): vale entre abas e sobrevive a fechar o navegador ou o computador dormir (antes o contador zerava e a pessoa seguia logada por dias). Confere ANTES de contar o 1º movimento como atividade. Sai só neste navegador (`signOutLocal`; o `signOut` comum derruba em todos os computadores). Login só com o módulo `tv` não é desconectado; sem o perfil lido, a regra espera. A tela de login explica quando a queda foi por inatividade.
+- **Usuário logado:** `src/components/UsuarioLogado.tsx` no topo dos três menus (nome, inicial colorida, "Administrador"), com "Sair ou trocar de usuário". O /monitor não mostra.
+
 ## 9.0.1 Visual "Gestão Ottz" — estrutura do Tiny (28/nov/2026, aprovado pelo dono)
 
 Design system em https://claude.ai/artifact/GFNpewLUpxEmXJa2dmngoP (fonte local na pasta scratchpad da sessão; a página

@@ -30,5 +30,10 @@ export function useAuth() {
     return () => subscription.unsubscribe();
   }, []);
 
-  return { session, user, loading, signOut: () => supabase.auth.signOut() };
+  return {
+    session, user, loading,
+    signOut: () => supabase.auth.signOut(),
+    /** Encerra só neste navegador (o signOut comum derruba a pessoa em todos os computadores). */
+    signOutLocal: () => supabase.auth.signOut({ scope: "local" }),
+  };
 }

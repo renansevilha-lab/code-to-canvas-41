@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 
 
-import { Check, LayoutPanelLeft, LogOut, Moon, PanelLeft, PanelTop, PanelsTopLeft, Sun } from "lucide-react";
+import { Check, LayoutPanelLeft, Moon, PanelLeft, PanelTop, PanelsTopLeft, Sun } from "lucide-react";
 import { SCRIPT_TEMA, useTema } from "@/lib/tema";
 import appCss from "../styles.css?url";
 import { AbasDaTela, MenuTopo, crumbDaRota } from "@/components/AppSidebar";
@@ -22,6 +22,7 @@ import { AvisoSiteAntigo } from "@/components/AvisoSiteAntigo";
 import { useLogoutInatividade } from "@/hooks/useLogoutInatividade";
 import { useAuth } from "@/hooks/useAuth";
 import { PerfilProvider, usePerfil } from "@/hooks/usePerfil";
+import { UsuarioLogado } from "@/components/UsuarioLogado";
 import { PerfilGate } from "@/components/PerfilGate";
 import { Button } from "@/components/ui/button";
 
@@ -215,13 +216,14 @@ function EscolhaMenu({ estilo, onTrocar }: { estilo: EstiloMenu; onTrocar: (e: E
 }
 
 function AppShell() {
-  const { user, signOut } = useAuth();
+  const { user, signOutLocal } = useAuth();
   // Sessão do Supabase se renova sozinha: sem isto ninguém nunca é desconectado.
   // Só age fora do expediente (18h–7h) para não derrubar a bancada no meio do dia.
   // Exceção: login que só tem o módulo "tv" (o da TV da expedição) fica ligado sem interação.
   const { perfil } = usePerfil();
   const soTv = !!perfil && perfil.modulos.length > 0 && perfil.modulos.every((m) => m === "tv");
-  useLogoutInatividade(signOut, !soTv);
+  // Só depois de ler o perfil: antes disso não dá para saber se é o login da TV.
+  useLogoutInatividade(user && perfil && !soTv ? user.id : null, user?.last_sign_in_at, signOutLocal);
   const pathname = useRouterState({ select: (r) => r.location.pathname });
   const { grupo, titulo } = crumbDaRota(pathname);
   // Título da aba = tela atual (várias abas do sistema abertas ficam distinguíveis).
@@ -265,11 +267,8 @@ function AppShell() {
     return () => ro.disconnect();
   }, [estilo]);
 
-  const botaoSair = user && (
-    <Button variant="ghost" size="sm" onClick={() => signOut()} title={email ? `Sair (${email})` : "Sair"}>
-      <LogOut className="h-4 w-4" />
-      <span className="ml-1.5 hidden sm:inline">Sair</span>
-    </Button>
+  const usuarioLogado = user && (
+    <UsuarioLogado id={user.id} nome={perfil?.nome ?? null} email={email} administrador={!!perfil?.modulos.includes("todos")} onSair={() => void signOutLocal()} />
   );
   const conteudo = (
     <main className="flex-1 min-w-0">
@@ -319,7 +318,7 @@ function AppShell() {
             </div>
             <EscolhaMenu estilo={estilo} onTrocar={trocarEstilo} />
             <BotaoTema />
-            {botaoSair}
+            {usuarioLogado}
           </header>
           {conteudo}
         </div>
@@ -343,7 +342,7 @@ function AppShell() {
             </div>
             <EscolhaMenu estilo={estilo} onTrocar={trocarEstilo} />
             <BotaoTema />
-            {botaoSair}
+            {usuarioLogado}
           </header>
           {conteudo}
         </div>
@@ -358,7 +357,7 @@ function AppShell() {
           <>
             <EscolhaMenu estilo={estilo} onTrocar={trocarEstilo} />
             <BotaoTema />
-            {botaoSair}
+            {usuarioLogado}
           </>
         }
       />
