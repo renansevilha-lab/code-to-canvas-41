@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { enviarZpl } from "@/lib/vezImpressora";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { listarImpressoras } from "@/lib/impressoras";
 import { Botao, Campo, Entrada, Escolha } from "./ui";
@@ -121,9 +122,7 @@ export function EtiquetaProduto({ sku, nome, onFechar }: { sku: string | null; n
     if (!window.confirm(`Imprimir ${n} etiqueta(s) do ${sku}?${eanDiverge ? `\n\nAtenção: o código de barras da etiqueta (${ean}) é diferente do EAN do produto no Tiny (${gtinTiny}).` : ""}`)) return;
     setImprimindo(true);
     try {
-      const { data: res, error } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
-        body: { modulo: "imprimir", zpl: comQuantidade(arte.data, n), printer_id: printerId, title: `Etiqueta ${sku} ×${n}` },
-      });
+      const { data: res, error } = await enviarZpl(printerId, comQuantidade(arte.data, n), `Etiqueta ${sku} ×${n}`);
       if (error) throw new Error(error.message);
       if (!(res as { ok?: boolean })?.ok) throw new Error(JSON.stringify((res as { resposta?: unknown })?.resposta ?? res));
       toast.success(`${n} etiqueta(s) do ${sku} enviada(s) à impressora.`);

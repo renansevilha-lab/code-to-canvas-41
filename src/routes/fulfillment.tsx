@@ -1,4 +1,5 @@
 import { BotaoSincronizar } from "@/components/BotaoSincronizar";
+import { enviarZpl } from "@/lib/vezImpressora";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2374,9 +2375,7 @@ function PackingEnvio({ envioId, onVoltar }: { envioId: string; onVoltar: () => 
       const ehPdf = new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
       const zpl = ehPdf ? (await pdfParaZpl(bytes)).zpl : new TextDecoder().decode(bytes);
       if (!/\^XA/i.test(zpl)) throw new Error("o arquivo não é PDF nem ZPL");
-      const { data: r, error: e2 } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
-        body: { modulo: "imprimir", zpl, printer_id: printerId, title: d.nome ?? "Documento" },
-      });
+      const { data: r, error: e2 } = await enviarZpl(printerId, zpl, d.nome ?? "Documento");
       if (e2) throw new Error(e2.message);
       if (!(r as { ok?: boolean })?.ok) throw new Error(JSON.stringify((r as { resposta?: unknown })?.resposta ?? r));
       toast.success(`"${d.nome}" enviado à impressora`);
@@ -2447,9 +2446,7 @@ function PackingEnvio({ envioId, onVoltar }: { envioId: string; onVoltar: () => 
     if (!jaConfirmado && !window.confirm(`Imprimir ${qty} etiqueta(s) do SKU ${sku} na ${imp?.nome ?? `impressora ${printerId}`}?`)) return;
     setImprimindoSku(sku);
     try {
-      const { data, error } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
-        body: { modulo: "imprimir", zpl: comQuantidadeZpl(bloco, qty), printer_id: printerId, title: `Etiqueta ${sku}` },
-      });
+      const { data, error } = await enviarZpl(printerId, comQuantidadeZpl(bloco, qty), `Etiqueta ${sku}`);
       if (error) throw new Error(error.message);
       if (!(data as { ok?: boolean })?.ok) throw new Error(JSON.stringify((data as { resposta?: unknown })?.resposta ?? data));
       toast.success(`Enviado à impressora · ${qty} etiqueta(s) do SKU ${sku}`);
@@ -2702,9 +2699,7 @@ function PackingEnvio({ envioId, onVoltar }: { envioId: string; onVoltar: () => 
     let impresso = false;
     setImprimindo(true);
     try {
-      const { data, error } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
-        body: { modulo: "imprimir", zpl, printer_id: printerId, title: `Etiquetas ${envioQ.data?.numero ?? envioId}` },
-      });
+      const { data, error } = await enviarZpl(printerId, zpl, `Etiquetas ${envioQ.data?.numero ?? envioId}`);
       if (error) throw new Error(error.message);
       if (!(data as { ok?: boolean })?.ok) {
         throw new Error(JSON.stringify((data as { resposta?: unknown })?.resposta ?? data));

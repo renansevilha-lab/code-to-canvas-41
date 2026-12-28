@@ -9,6 +9,7 @@
 // ============================================================================
 import { toast } from "sonner";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { nomeDeQuemImprime } from "@/lib/vezImpressora";
 
 export interface TagLoteRow {
   id: number;
@@ -64,6 +65,8 @@ export function gerarZplIdentificador(o: {
   produtos: number | null;
   envio: string;
   prazo?: string | null;
+  /** quem mandou imprimir (login) e quando */
+  por?: string | null;
 }): string {
   const tag = zplSan(o.tag);
   const grupo = zplSan(o.grupo);
@@ -83,16 +86,18 @@ export function gerarZplIdentificador(o: {
     "^FO40,470^GB732,74,3^FS",
     `^FO40,488^A0N,50,50^FB732,1,0,C,0^FD${grupo}^FS`,
     `^FO40,575^A0N,40,40^FB732,3,6,L,0^FD${nome}^FS`,
-    "^FO40,740^GB350,140,3^FS",
-    "^FO40,752^A0N,30,30^FB350,1,0,C,0^FDPEDIDOS^FS",
-    `^FO40,790^A0N,80,80^FB350,1,0,C,0^FD${o.pedidos}^FS`,
-    "^FO422,740^GB350,140,3^FS",
-    "^FO422,752^A0N,30,30^FB350,1,0,C,0^FDPRODUTOS^FS",
-    `^FO422,790^A0N,80,80^FB350,1,0,C,0^FD${prod}^FS`,
-    "^FO40,910^GB732,90,90^FS",
-    `^FO40,930^A0N,50,50^FB732,1,0,C,0^FR^FDENVIO: ${envio}^FS`,
+    "^FO40,712^GB350,140,3^FS",
+    "^FO40,724^A0N,30,30^FB350,1,0,C,0^FDPEDIDOS^FS",
+    `^FO40,762^A0N,80,80^FB350,1,0,C,0^FD${o.pedidos}^FS`,
+    "^FO422,712^GB350,140,3^FS",
+    "^FO422,724^A0N,30,30^FB350,1,0,C,0^FDPRODUTOS^FS",
+    `^FO422,762^A0N,80,80^FB350,1,0,C,0^FD${prod}^FS`,
+    "^FO40,868^GB732,90,90^FS",
+    `^FO40,888^A0N,50,50^FB732,1,0,C,0^FR^FDENVIO: ${envio}^FS`,
     // prazo de despacho mais próximo do lote (min ship_by_date dos pedidos)
-    ...(o.prazo ? [`^FO40,1012^A0N,44,44^FB732,1,0,C,0^FDPRAZO: ${zplSan(o.prazo)}^FS`] : []),
+    ...(o.prazo ? [`^FO40,970^A0N,44,44^FB732,1,0,C,0^FDPRAZO: ${zplSan(o.prazo)}^FS`] : []),
+    // quem imprimiu (pedido do dono, 28/dez/2026)
+    ...(o.por ? [`^FO40,1024^A0N,34,34^FB732,1,0,C,0^FDIMPRESSO POR: ${zplSan(o.por).slice(0, 40)}^FS`] : []),
     // faixa "ETIQUETAS ABAIXO" com setas para baixo: na tira que pende da
     // impressora a identificadora sai POR ÚLTIMO e fica em cima; as etiquetas
     // do lote ficam penduradas ABAIXO dela — a seta evita pegar as de cima.
@@ -177,7 +182,9 @@ export async function imprimirIdentificadorApi(
         }
       }
     } catch { /* sem prazo não impede a identificadora */ }
+    const quem = await nomeDeQuemImprime();
     const zpl = gerarZplIdentificador({
+      por: quem ? `${quem.toUpperCase()} - ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")}` : null,
       tag: lote.tag,
       grupo: lote.grupo_origem ?? "",
       produtoNome,

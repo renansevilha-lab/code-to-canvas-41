@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: separacao-imprimir v2 — botao unico "Imprimir etiqueta"
+// Edge Function: separacao-imprimir v3 — botao unico "Imprimir etiqueta"
 // ----------------------------------------------------------------------------
 // Pedido do dono (14/set/2026): um clique imprime E aplica a TAG, sem que o
 // marcador do Tiny (lento: 1 chamada por pedido) atrase a impressao, e a TAG
@@ -23,6 +23,12 @@
 //   manha toda. Agora o reservar pega os 50 de prazo mais curto por loja; o
 //   resto fica na fila e o proximo clique faz a proxima TAG. ML nao tem limite
 //   (imprime pedido a pedido).
+//
+// v3 (28/dez/2026, pedido do dono): no MERCADO LIVRE cada TAG leva UM dia de
+//   envio so (o Flex de hoje saia no mesmo lote do de amanha). Vai o dia mais
+//   urgente; `ml_ate_hoje` diz quantos ainda vencem ate hoje (a tela segue
+//   sozinha com outra TAG) e `ml_outros_dias` quantos sao de dias futuros.
+//   `&apos=AAAA-MM-DD` = os dias ate esse ja foram tentados neste clique.
 // ============================================================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -98,6 +104,21 @@ function limitarPorLoja(pedidos: any[]): { escolhidos: any[]; ficam: number } {
   return { escolhidos, ficam };
 }
 
+const ehMl = (marca: string | null) => /mercado ?livre|meli/i.test(marca || "");
+/** Dia de envio (Brasilia); "9999-12-31" = sem prazo, vai por ultimo e em TAG propria. */
+function diaEnvio(p: any): string {
+  return p.ship_by_date ? new Date(p.ship_by_date).toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" }) : "9999-12-31";
+}
+// Mercado Livre: fica so o dia mais urgente depois de `apos`. Os outros canais nao mudam.
+function umDiaPorTagMl(pedidos: any[], hoje: string, apos: string): { escolhidos: any[]; dia: string | null; ateHoje: number; outrosDias: number } {
+  const dias = pedidos.filter((p) => ehMl(p.marca_canal)).map(diaEnvio).filter((d) => d > apos).sort();
+  if (dias.length === 0) return { escolhidos: pedidos.filter((p) => !ehMl(p.marca_canal)), dia: null, ateHoje: 0, outrosDias: 0 };
+  const dia = dias[0];
+  const depois = dias.filter((d) => d > dia);
+  const ateHoje = depois.filter((d) => d <= hoje).length;
+  return { escolhidos: pedidos.filter((p) => !ehMl(p.marca_canal) || diaEnvio(p) === dia), dia, ateHoje, outrosDias: depois.length - ateHoje };
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (!SUPABASE_URL || !SRK) return json({ erro: "Secrets Supabase ausentes" }, 500);
@@ -140,8 +161,10 @@ serve(async (req) => {
     const pulados = pedidos.length - semTagHoje.length;
     if (semTagHoje.length === 0) return json({ erro: "todos os pedidos desta linha ja receberam tag de lote hoje", pulados }, 409);
 
-    // v2: no maximo 50 pedidos Shopee por loja nesta TAG.
-    const { escolhidos: pendentes, ficam } = limitarPorLoja(semTagHoje);
+    // v3: Mercado Livre, um dia de envio por TAG. v2: no maximo 50 pedidos Shopee por loja.
+    const ml = umDiaPorTagMl(semTagHoje, hoje, (url.searchParams.get("apos") || "").trim());
+    const { escolhidos: pendentes, ficam } = limitarPorLoja(ml.escolhidos);
+    if (pendentes.length === 0) return json({ erro: "nenhum pedido de outro dia de envio nesta linha" }, 404);
 
     // TAG do dia: ddmm-NN (retenta se outra reserva pegou a mesma sequencia).
     const [, mm, dd] = hoje.split("-");
@@ -175,6 +198,7 @@ serve(async (req) => {
     return json({
       modulo, tag, grupo: grupo || `${sku} · ${envio}`, pedidos: pendentes.length, pulados, por,
       ficaram_para_proxima: ficam, limite_por_loja: MAX_SHOPEE_POR_LOJA,
+      dia_envio: ml.dia, ml_ate_hoje: ml.ateHoje, ml_outros_dias: ml.outrosDias,
       order_sns: pendentes.map((p: any) => p.numero_ecommerce).filter(Boolean),
       proximo_passo: ficam > 0
         ? `imprimir pela TAG e chamar modulo=aplicar; ${ficam} pedido(s) ficaram na fila para a proxima TAG`

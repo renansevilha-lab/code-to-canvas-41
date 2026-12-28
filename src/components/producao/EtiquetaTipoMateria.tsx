@@ -5,6 +5,7 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
+import { enviarZpl } from "@/lib/vezImpressora";
 import { zplSan } from "@/lib/identificador";
 import { kg, type BigBag, type Insumo, type Parametro } from "@/lib/producao";
 import { Botao, Cartao, tabela, td, th } from "./ui";
@@ -63,9 +64,7 @@ export function EtiquetasPorTipo({ farinhas, parametros, bags }: { farinhas: Ins
     setImprimindo(Number(f.id));
     try {
       const zpl = Array.from({ length: Math.max(1, copias) }, () => gerarZplTipoMateria(f, skus)).join("");
-      const { data: res, error } = await supabaseExternal.functions.invoke("fulfillment-inbound", {
-        body: { modulo: "imprimir", zpl, printer_id: printerId, title: `Tipo ${partesMateria(f.nome).material} ${partesMateria(f.nome).grao}` },
-      });
+      const { data: res, error } = await enviarZpl(printerId, zpl, `Tipo ${partesMateria(f.nome).material} ${partesMateria(f.nome).grao}`);
       if (error) throw new Error(error.message);
       if (!(res as { ok?: boolean })?.ok) throw new Error(JSON.stringify((res as { resposta?: unknown })?.resposta ?? res));
       toast.success(`${Math.max(1, copias)} etiqueta(s) enviada(s) à impressora.`);

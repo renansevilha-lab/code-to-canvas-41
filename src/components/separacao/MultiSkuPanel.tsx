@@ -21,6 +21,7 @@ import {
 import { usePerfil } from "@/hooks/usePerfil";
 import { registrarSeparacaoLog } from "@/lib/separacaoLog";
 import { acharLoteDaTag, imprimirIdentificadorApi } from "@/lib/identificador";
+import { comVez } from "@/lib/vezImpressora";
 import { listarImpressoras } from "@/lib/impressoras";
 import { FAIXAS_PRAZO, faixaPrazo, nivelPrazo, PRAZO_ESTILO } from "@/lib/prazo";
 import { useObsSeparacao, editarObsSeparacao, ObsLinha } from "@/lib/separacaoObs";
@@ -396,6 +397,8 @@ export function MultiSkuPanel() {
     for (const p of peds) { if (!p.tag_lote) continue; const l = porTag.get(p.tag_lote) ?? []; l.push(p); porTag.set(p.tag_lote, l); }
     let total = 0;
     for (const [tag, lista] of porTag.entries()) {
+      // a TAG inteira (lojas, ML e identificadora) sai com a impressora reservada
+      const foi = await comVez(printerId, `TAG ${tag}`, async () => {
       let loteImpresso = false;
       const lojas = Array.from(new Set(lista.map((p) => lojaDeMarca(p.marca_canal)).filter((l): l is "ottz" | "svl" => !!l)));
       for (const loja of lojas) {
@@ -428,6 +431,8 @@ export function MultiSkuPanel() {
         if (lote) await imprimirIdentificadorApi(lote, printerId, opts?.forcar ? {} : { auto: true });
         else toast.warning(`Identificadora da TAG ${tag} não saiu`, { description: "Lote não encontrado." });
       }
+      });
+      if (!foi) break;
     }
     return total;
   }

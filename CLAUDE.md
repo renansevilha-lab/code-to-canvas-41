@@ -1361,6 +1361,8 @@ Bloco de 50 = job de ~830 kB na fila própria, impresso normal. A tela trata `ok
 aviso com a `mensagem` (Separação, Lotes do dia, Multi SKU, A enviar/Risco). Lote pequeno que sai com 0 logo depois da venda = etiqueta
 ainda não gerada pela Shopee (o `pregerar` grava minutos depois); clicar de novo resolve.
 
+**Mercado Livre: um dia de envio por TAG (28/dez/2026, pedido do dono; `separacao-imprimir` v3).** A linha "produto · ML · quantidade" junta Flex e agência de vários dias e a TAG levava tudo. Agora o `reservar` pega só o dia mais urgente (`dia_envio`); o mesmo clique segue com outra TAG enquanto houver pedido vencendo até hoje (`ml_ate_hoje`, parâmetro `&apos=<dia já tentado>`) e avisa quantos ficaram para dias futuros. Dia em que nada saiu não trava a linha: vai ao próximo. TAG recém-criada imprime só ela (`soTag`). Flex e agência do MESMO dia continuam juntos. Shopee não mudou.
+
 ## 5.5.0.1 Impresso = embalado — DESFEITO (14→15/dez/2026, pedido do dono)
 
 Em 14/dez o gatilho `trg_impressao_embalar` marcava embalado sozinho quando a impressora confirmava a etiqueta; em 15/dez o dono
@@ -1899,6 +1901,7 @@ com o `config.json` ao lado. A 1ª chamada do agente levou ~30 s (cold start).
   secret `PRINTNODE_API_KEY` antes disso: o `confirmar-impressao` (contador da tela) ainda o lê.
   `impressoras.id 151` (entrada da ZD220 do PC da Tânia que não imprime) ficou `ativa = false`.
 - **Corrida job × linha (27/nov/2026):** o agente conclui o job em 0,5–3 s e às vezes ANTES de a função gravar a linha em `impressao_etiquetas` — o `trg_print_jobs_espelha` não acha a linha e ela fica `sent` para sempre: o pedido não libera o embalar e o `confirmar-impressao` conta 1 pendente, então a barra "Impressora imprimindo" da Separação esperava os 2 min inteiros em TODA impressão (sintoma: "fica carregando e só depois do F5 aparece o embalar"). Gatilho `trg_impressao_job_ja_concluido` (BEFORE INSERT/UPDATE em `impressao_etiquetas`): se o job já está `impresso`/`erro`/`cancelado`, a linha nasce `done`/`error`.
+- **Ordem da fila e vez na impressora (28/dez/2026, pedido do dono; SQL + desfazer em `docs/impressora-vez.sql`):** a `print_jobs_pegar` devolvia fora de ordem quando pegava 2+ trabalhos (UPDATE … RETURNING não respeita o ORDER BY), e a identificadora podia sair antes das etiquetas; agora sai por id. **`print_vez`** (só pelas funções `print_vez_pedir` / `print_vez_soltar`, authenticated): quem pega a vez manda a TAG inteira (Ottz, Bumi, ML, identificadora), os outros esperam na ordem do pedido, com aviso e "Cancelar"; a vez cai 90 s depois do último sinal da tela; banco sem resposta = imprime sem a vez. No front, TODA impressão passa por `src/lib/vezImpressora.ts` (`comVez`, `pegarVez`, `enviarZpl`): tela nova que imprime tem de usar também. Nunca chamar `comVez` dentro de outro `comVez` (espera por si mesmo). A identificadora ganhou "IMPRESSO POR: NOME - dd/mm hh:mm" (nome do login em `perfis_usuario`).
 - **Pendente:** tirar a reserva do PrintNode depois de ~1
   semana; PDFs do Fulfillment → ZPL (pdf.js → ^GFA); seletor de impressora
   próprio no front. 55 linhas `sent` de ago (antes da janela do cron) ficam
