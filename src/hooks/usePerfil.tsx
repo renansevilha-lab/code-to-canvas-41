@@ -105,6 +105,7 @@ const ROTA_MODULO: Array<[string, string]> = [
   ["/abastecimento", "galpao"],
   ["/pedidos-b2b", "financeiro"],
   ["/clientes-b2b", "financeiro"],
+  ["/clientes-b2c", "financeiro"],
   ["/pedidos", "separacao"],
   ["/separacao", "galpao"],
   ["/monitoramento", "galpao"],
