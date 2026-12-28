@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: shopee-chat v20.3 (22/dez: a IA responde sozinha entrega demorando, cancelamento e reembolso ja em analise, sem pedir gente). v20.1 (21/dez: cliente que so agradece de novo recebe um coracao: a loja fica sempre por ultimo). v20 (21/dez: ?modulo=auto-ia = a IA responde e ENVIA sozinha quando nao marca precisa_humano; decisao do dono). v19 (01/dez: `sugerir` virou AGENTE — consulta anuncio, pedidos do cliente, rastreio e mensagens antigas, so leitura — e aprende com as correcoes; ?modulo=aprender; _shared/atendimento-agente.ts). v18 (01/dez: "Ola, td bem sim. Obrigada" depois do pos-compra conta como agradecimento). v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
+// Edge Function: shopee-chat v20.4 (28/dez: o toque do cliente em "Conversar com Vendedor" (faq_liveagent) recebe resposta propria na rodada de 1 minuto — a Shopee contava esses chats como nao respondidos e a taxa de resposta da Ottz caiu a 55,77%; cartao de variacao e imagem com texto passam a contar como mensagem do cliente). v20.3 (22/dez: a IA responde sozinha entrega demorando, cancelamento e reembolso ja em analise, sem pedir gente). v20.1 (21/dez: cliente que so agradece de novo recebe um coracao: a loja fica sempre por ultimo). v20 (21/dez: ?modulo=auto-ia = a IA responde e ENVIA sozinha quando nao marca precisa_humano; decisao do dono). v19 (01/dez: `sugerir` virou AGENTE — consulta anuncio, pedidos do cliente, rastreio e mensagens antigas, so leitura — e aprende com as correcoes; ?modulo=aprender; _shared/atendimento-agente.ts). v18 (01/dez: "Ola, td bem sim. Obrigada" depois do pos-compra conta como agradecimento). v17 (01/dez: cliente que so agradece ou encerra recebe so a frase curta, sem alerta; regra em _shared/agradecimento.ts). v16 (01/dez: quem agradece a compra recebe "Imagina!" e sai da fila). v15 (01/dez: agradecimento a mensagem pos-compra nao recebe a resposta padrao). v14.3 (01/dez: datas em Brasilia, IA sem evento interno de coleta, situacao do envio pronta e regra da data do anuncio x pedido). v13.2 (01/dez: pos-compra nao esconde quem espera - fila anotada por minuto em atendimento_config fila_shopee_<loja>; pos-compra com trava e registro antes do envio). v12 (01/dez: ?modulo=auto-resposta = resposta padrao fixa, sem IA; fila so com N dias e sem conversa vazia; IA ve as fotos e os eventos do rastreio, regras novas e correcoes da equipe como exemplo) · v11 (27/nov: produto do chat lido ao vivo — preco, variacoes, estoque, foto, descricao) · v10 (27/nov: resposta automatica da Shopee nao tira o cliente da fila) · v9 (27/nov: cartao de devolucao no chat acha o pedido; regras de "nao recebi"/entregue) · v8 (27/nov: ?modulo=pos-compra = mensagem automatica apos a compra, tabela shopee_pos_compra) · v7 (26/nov: rascunho pelo Claude Haiku 5.5 + contexto do negocio) · v5 — chat com compradores Shopee
 // v5 (26/nov): ?modulo=sugerir (rascunho pela IA: conversa + pedidos citados + produto
 //   -> OpenAI gpt-5.5, assinatura Equipe Ottz/Equipe Bumi, nunca promete reembolso/troca/
 //   desconto) e ?modulo=responder (send_message numa conversa, confirmar=1, so usuario
@@ -120,7 +120,15 @@ async function shopeeGetIdsTexto(a: Auth, path: string, params: Record<string, s
 const AUTO_POR = "automático";
 const POR_IA = "IA automática"; // v20: resposta escrita e enviada pela IA, sem aprovacao
 const TIPO_GRATO = "agradecimento"; // resposta.tipo da linha de quem agradeceu a compra
-const TIPOS_MSG = new Set(["text", "image", "video", "order", "item", "product", "sticker"]);
+const TIPOS_MSG = new Set(["text", "image", "video", "order", "item", "product", "sticker", "variation_card", "image_with_text"]);
+// v20.4: toque do cliente em "Conversar com Vendedor" no assistente da Shopee. Nao e mensagem para a fila nem para a IA
+// (nao tem texto), mas a Shopee conta o chat como nao respondido ate a loja escrever: a rodada de 1 minuto responde.
+const TIPOS_BOTAO = new Set(["faq_liveagent"]);
+const TIPO_BOTAO = "botao"; // resposta.tipo da linha da resposta ao botao
+const BOTAO_PADRAO: Record<string, string> = {
+  ottz: "Oiii, tudo bem? Aqui é a equipe da Ottz Pet! Como podemos te ajudar? Se for sobre um pedido, conta pra gente o que aconteceu :)\n\nAtenciosamente,\nEquipe Ottz Pet",
+  svl: "Oiii, tudo bem? Aqui é a equipe da Bumi Pet! Como podemos te ajudar? Se for sobre um pedido, conta pra gente o que aconteceu :)\n\nAtenciosamente,\nEquipe Bumi Pet",
+};
 const H24 = 24 * 3600e3;
 
 // cara de resposta automatica de outra loja (o comprador tambem vende na Shopee): confere a origem
@@ -748,6 +756,8 @@ function resumoConteudo(tipo: string, c: any): string {
   if (tipo === "image") return "[imagem]";
   if (tipo === "video") return "[video]";
   if (tipo === "sticker") return "[figurinha]";
+  if (tipo === "faq_liveagent") return '[cliente tocou em "Conversar com Vendedor"]';
+  if (tipo === "variation_card") return `[cliente enviou uma variacao do produto${c.item_id ? " " + c.item_id : ""}]`;
   if (/return|refund/i.test(tipo)) {
     const pt = (c.rr_detail?.translated_detail || []).find((x: any) => x.language === "pt-BR");
     return `[cliente abriu solicitacao de devolucao/reembolso${pt ? `: ${pt.solution} · ${pt.reason}` : ""}]`;
@@ -1043,7 +1053,7 @@ serve(async (req) => {
     const recentes: any[] = [];
     try {
       for (const [nome, l] of Object.entries(LOJAS)) {
-        const res: any = { loja: nome, vistas: 0, enviadas: 0, agradecimentos: 0, receberiam: 0, falhas: [] as any[] };
+        const res: any = { loja: nome, vistas: 0, enviadas: 0, agradecimentos: 0, botoes: 0, receberiam: 0, falhas: [] as any[] };
         out.push(res);
         const texto = cfg(nome);
         try {
@@ -1074,12 +1084,17 @@ serve(async (req) => {
           const gratoDesde = Date.parse((cfgs || []).find((c: any) => c.chave === "auto_resposta_agradecimento")?.atualizado_em || "");
           const gratos = new Set<string>([textoGrato, ...(regs || []).filter((x: any) => x.resposta?.tipo === TIPO_GRATO).map((x: any) => x.texto)].map(enxuto).filter(Boolean));
           const podeEnviar = (rs: any[], grato: boolean) => {
-            const doTipo = rs.filter((x: any) => x.por === AUTO_POR && (x.resposta?.tipo === TIPO_GRATO) === grato);
+            const doTipo = rs.filter((x: any) => x.por === AUTO_POR && x.resposta?.tipo !== TIPO_BOTAO && (x.resposta?.tipo === TIPO_GRATO) === grato);
             return doTipo.length < 3 && !doTipo.some((x: any) => x.ok || x.resposta?.estado !== "erro");
           };
+          // v20.4: resposta ao botao "Conversar com Vendedor": uma por toque, ate 3 por conversa em 24 h
+          const textoBotao = cfg(`botao_${nome}`) || BOTAO_PADRAO[nome] || "";
+          const botoesDe = (rs: any[]) => rs.filter((x: any) => x.por === AUTO_POR && x.resposta?.tipo === TIPO_BOTAO && (x.ok || x.resposta?.estado !== "erro"));
+          const podeBotao = (rs: any[]) => !!textoBotao && botoesDe(rs).length < 3;
           const livres = cands.filter((c: any) => {
             const rs = (regs || []).filter((x: any) => x.conversation_id === String(c.conversation_id));
-            return !rs.some((x: any) => x.por !== AUTO_POR && x.ok) && (podeEnviar(rs, false) || (!!textoGrato && podeEnviar(rs, true)));
+            const botao = TIPOS_BOTAO.has(c.latest_message_type) || c.latest_message_type === "bundle_message";
+            return (botao && podeBotao(rs)) || (!rs.some((x: any) => x.por !== AUTO_POR && x.ok) && (podeEnviar(rs, false) || (!!textoGrato && podeEnviar(rs, true))));
           });
           for (let i = 0; i < livres.length && Date.now() - inicio < 40000; i += 5) {
             await Promise.all(livres.slice(i, i + 5).map(async (c: any) => {
@@ -1088,6 +1103,31 @@ serve(async (req) => {
               if (rm.body?.error) return;
               const ms: any[] = rm.body?.response?.messages || []; // mais nova primeiro
               const doCliente = (m: any) => String(m.from_id) === comprador;
+              // v20.4: a ultima coisa na conversa e o toque no botao, sem nada da loja depois: responde ao botao
+              const ultima = ms.find((m) => m.source !== "server" && (TIPOS_MSG.has(m.message_type) || TIPOS_BOTAO.has(m.message_type)));
+              if (ultima && doCliente(ultima) && TIPOS_BOTAO.has(ultima.message_type)) {
+                const tsB = Number(ultima.created_timestamp) * 1000, midB = String(ultima.message_id);
+                const rsB = (regs || []).filter((x: any) => x.conversation_id === conversa);
+                if (tsB <= min || !podeBotao(rsB) || rsB.some((x: any) => x.resposta?.cliente_msg === midB)) return;
+                if (dry) { res.botoes++; return; }
+                const clienteB = { texto: resumoConteudo(ultima.message_type, ultima.content).slice(0, 200), tipo: ultima.message_type, em: new Date(tsB).toISOString() };
+                const { data: lb, error: eB } = await sb.from("shopee_chat_respostas").insert({
+                  loja: nome, shop_id: l.shop_id, conversation_id: conversa, comprador_id: comprador, texto: textoBotao,
+                  sugestao_ia: null, editado: null, ok: false, por: AUTO_POR, resposta: { estado: "enviando", tipo: TIPO_BOTAO, cliente: clienteB, cliente_msg: midB },
+                }).select("id").single();
+                if (eB || !lb) { res.falhas.push({ erro: eB?.message || "nao gravou o registro" }); return; }
+                const envB = await shopeePost(a, "/api/v2/sellerchat/send_message", { to_id: Number(comprador), message_type: "text", content: { text: textoBotao } });
+                const midEnv = envB.body?.response?.message_id ?? null;
+                const okB = envB.http === 200 && !envB.body?.error && !envB.body?._raw;
+                await sb.from("shopee_chat_respostas").update({
+                  ok: okB, message_id: midEnv != null ? String(midEnv) : null,
+                  resposta: { estado: okB ? "enviada" : envB.body?.error ? "erro" : "incerto", tipo: TIPO_BOTAO, cliente: clienteB, cliente_msg: midB, http: envB.http, erro: envB.body?.error || null, msg: envB.body?.message || null },
+                }).eq("id", lb.id);
+                if (okB) res.botoes++; else res.falhas.push({ erro: envB.body?.error || `http ${envB.http}`, msg: envB.body?.message || null });
+                return;
+              }
+              // a resposta ao botao nao bloqueia a padrao; resposta de gente nas ultimas 24 h bloqueia
+              if ((regs || []).some((x: any) => x.conversation_id === conversa && x.por !== AUTO_POR && x.ok)) return;
               const real = ms.find((m) => m.source !== "server" && TIPOS_MSG.has(m.message_type) && (doCliente(m) || m.source !== "openapi"));
               if (!real || !doCliente(real) || Number(real.created_timestamp) * 1000 <= min) return;
               // alguem da loja falou (celular/computador) nas ultimas 24 h
