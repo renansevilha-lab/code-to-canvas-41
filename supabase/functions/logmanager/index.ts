@@ -245,8 +245,11 @@ Deno.serve(async (req) => {
     const temChave = !!Deno.env.get("LOGMANAGER_API_KEY");
     if (modulo === "status" && !u.searchParams.get("testar")) return json({ ok: true, chave_cadastrada: temChave });
 
-    // só executa a regra fixa; por isso aceita a chave pública do cron
-    if (modulo === "aprovar" && req.headers.get("authorization") === `Bearer ${Deno.env.get("SUPABASE_ANON_KEY")}`) return json(await aprovarPagos(u.searchParams.get("dry") === "1"));
+    // só executa a regra fixa (e nunca repete pedido já aprovado): roda sem login, devolvendo só contagem e motivo
+    if (modulo === "aprovar") {
+      const r: any = await aprovarPagos(u.searchParams.get("dry") === "1");
+      return json({ ...r, resultado: (r.resultado || []).map((x: any) => x.aprovado ? "aprovado" : x.faria ? "aprovaria" : x.motivo) });
+    }
 
     const q = await quem(req);
     if (!q) return json({ ok: false, erro: "entre no sistema com um usuário do galpão" }, 401);
