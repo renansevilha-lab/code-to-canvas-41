@@ -27,6 +27,9 @@
 // A etiqueta sai sozinha depois: o pregerar (3 em 3 min) gera a de quem ganhou rastreio.
 //   ?modulo=previa  → só lê (candidatos + o que faria)        ?modulo=rotina → executa
 //   ?modulo=previa&testar=SN1,SN2 → só lê: o caminho do "sem nota" nesses pedidos (acha a cópia SVL etc.)
+//   ?modulo=nota-pendente[&confirmar=1] (v15, 28/dez/2026, pedido do dono) → Ottz: a nota JÁ existe no Tiny e ficou
+//      PENDENTE (situação 1, criada há 1 h+): transmite ESSA nota UMA vez (nunca cria outra); autorizada → XML + envio;
+//      recusada → não insiste, avisa. Cron de hora em hora, 7h–21h. Sem confirmar = só lê.
 // Chave publicável aceita (cron 1×/dia): só executa a regra fixa acima. Orçamento 22 s/chamada;
 // o cron (174, 07h02–07h22 BRT) chama 5 vezes seguidas e cada chamada continua de onde a outra parou.
 // ============================================================================
@@ -387,6 +390,108 @@ async function tratarSemNota(p: SemNota, executar: boolean): Promise<Resultado &
     detalhe: `${ge.detalhe} no ${onde}; ${r.detalhe}`, nota };
 }
 
+// ---------------------------------------------------------------- v15: nota criada no Tiny e NÃO transmitida (Ottz)
+const LOG_PEND = "shopee-nota-pendente";
+const HORAS_NOTA_PENDENTE = 1;
+const LIMITE_TRANSMISSOES_DIA = 60;
+/** Hora em que o Tiny criou a nota (Brasília). null = sem hora na resposta. */
+function criadaEm(n: any): number | null {
+  const d = String(n?.dataEmissao ?? "").slice(0, 10), h = String(n?.horaEmissao ?? "").match(/\d{2}:\d{2}(:\d{2})?/)?.[0];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !h) return null;
+  const t = Date.parse(`${d}T${h.length === 5 ? h + ":00" : h}-03:00`);
+  return Number.isFinite(t) ? t : null;
+}
+async function notaPendente(executar: boolean): Promise<Response> {
+  const inicio = Date.now(); const ORC = 38_000;
+  const { data: peds, error: e1 } = await db.from("pedidos").select("id, opcao_envio, data_pedido").eq("shop_id", OTTZ).eq("status_pedido", "READY_TO_SHIP")
+    .gte("data_pedido", new Date(inicio - 10 * 86400_000).toISOString()).lte("data_pedido", new Date(inicio - HORAS_NOTA_PENDENTE * 3600_000).toISOString())
+    .order("ship_by_date", { ascending: true }).limit(500);
+  if (e1) return json({ ok: false, erro: e1.message }, 500);
+  const lista = ((peds ?? []) as any[]).filter((p) => !/full|retirada/i.test(String(p.opcao_envio ?? "")));
+  const ids = lista.map((p) => String(p.id));
+  if (!ids.length) return json({ ok: true, modulo: "nota-pendente", candidatos: 0, resultados: [] });
+  const { data: tiny, error: e2 } = await db.from("pedidos_tiny").select("numero_ecommerce, situacao, tiny_pedido_id, marca_canal").in("numero_ecommerce", ids);
+  if (e2) return json({ ok: false, erro: e2.message }, 500);
+  // leitura do que já foi tentado falhou = não transmite nada
+  const { data: logs, error: e3 } = await db.from("debug_fulfillment").select("id, etapa, status_http, resultado").eq("modulo", LOG_PEND).in("etapa", ids);
+  if (e3) return json({ ok: false, erro: e3.message }, 500);
+  const doApp = await comNotaDoApp(ids);
+  if (!doApp) return json({ ok: false, erro: "não consegui ler as notas do app" }, 500);
+  const logDe = new Map(((logs ?? []) as any[]).map((l) => [String(l.etapa), l]));
+  const tinyDe = new Map(((tiny ?? []) as any[]).filter((t) => t.tiny_pedido_id && !["cancelada", "enviada", "entregue"].includes(String(t.situacao)) && !/bumi/i.test(String(t.marca_canal ?? "")))
+    .map((t) => [String(t.numero_ecommerce), String(t.tiny_pedido_id)]));
+  // log 200/409 = encerrado; 102/202 = transmitida e ainda sem resposta final (só confere, não transmite de novo)
+  const cands = lista.filter((p) => tinyDe.has(String(p.id)) && !doApp.has(String(p.id)) && ![200, 409].includes(Number(logDe.get(String(p.id))?.status_http ?? 0)));
+  const hoje = new Date(inicio - 3 * 3600_000).toISOString().slice(0, 10);
+  const { count, error: e4 } = await db.from("debug_fulfillment").select("id", { count: "exact", head: true }).eq("modulo", LOG_PEND).gte("criado_em", `${hoje}T03:00:00Z`);
+  if (e4) return json({ ok: false, erro: e4.message }, 500);
+  let transmitidas = count ?? 0;
+  const res: Resultado[] = [];
+  let parou: string | null = null; let vistos = 0;
+  const tk = cands.length ? await tinyToken() : "";
+  const c = cands.length ? await ctxShopee(OTTZ) : null;
+  for (const p of cands) {
+    if (parou || Date.now() - inicio > ORC - 14_000) break;
+    vistos++;
+    const sn = String(p.id); const base = { order_sn: sn, loja: "Ottz" };
+    let logId: number | null = logDe.get(sn)?.id ?? null;
+    const fechar = async (status: number, r: Resultado, nota: any) => {
+      res.push(r);
+      if (logId != null) await db.from("debug_fulfillment").update({ status_http: status, resultado: { ...r, nota } }).eq("id", logId);
+    };
+    try {
+      const ped = await tinyFetch(tk, `/pedidos/${tinyDe.get(sn)}`);
+      if (!ped?.id) { res.push({ ...base, resultado: "leitura", detalhe: "não consegui ler o pedido no Tiny; tento na próxima hora" }); continue; }
+      const nf = ped.notaFiscal; let sit = String(nf?.situacao ?? "");
+      const nota = { id: nf?.id ?? null, numero: nf?.numero ?? null, serie: nf?.serie ?? null };
+      const rot = `NF ${nota.numero}/${nota.serie ?? ""}`;
+      if (!nf?.id || cancelado(ped)) continue;
+      const jaTransmitida = logId != null;
+      if (!jaTransmitida) {
+        if (sit !== "1") continue; // só a pendente; autorizada segue pelas outras rotinas, rejeitada é com gente
+        const criada = criadaEm(nf) ?? Date.parse(String(p.data_pedido)) + 3600_000; // sem hora: conta da venda, com 1 h a mais
+        if (Date.now() - criada < HORAS_NOTA_PENDENTE * 3600_000) continue;
+        const det = await sGet(c!, "/api/v2/order/get_order_detail", { order_sn_list: sn, response_optional_fields: "order_status" });
+        const st = String(det?.response?.order_list?.[0]?.order_status ?? "");
+        if (st !== "READY_TO_SHIP") { res.push({ ...base, resultado: "fora", detalhe: `na Shopee o pedido está ${st || "sem leitura"}` }); continue; }
+        if (!executar) { res.push({ ...base, resultado: "transmitiria", detalhe: `${rot} pendente desde ${new Date(criada).toISOString()}` }); continue; }
+        if (transmitidas >= LIMITE_TRANSMISSOES_DIA) { parou = `teto de ${LIMITE_TRANSMISSOES_DIA} transmissões por dia`; break; }
+        const { data: ins, error: eIns } = await db.from("debug_fulfillment").insert({ modulo: LOG_PEND, etapa: sn, status_http: 102, resultado: { nota, detalhe: "transmitindo" } }).select("id").single();
+        if (eIns || !ins) { parou = "não consegui registrar a tentativa"; break; }
+        logId = ins.id; transmitidas++;
+        // UMA chamada, sem tinyPost: ele repete no 429
+        const r = await fetch(`${TINY_HOST}/notas/${nf.id}/emitir`, { method: "POST", headers: { Authorization: `Bearer ${tk}`, Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ enviarEmail: false }) });
+        const j = await r.json().catch(() => null);
+        if (r.status === 429) { // limite de chamadas: o Tiny não processou; libera para a próxima hora
+          await db.from("debug_fulfillment").delete().eq("id", logId);
+          parou = "limite de chamadas do Tiny"; break;
+        }
+        const msg = msgTiny(j);
+        await pausa(3500);
+        const rec = await tinyFetch(tk, `/notas/${nf.id}`);
+        sit = String(rec?.situacao ?? "");
+        if (!["6", "7"].includes(sit)) {
+          if (/656|consumo indevido/i.test(msg)) parou = "SEFAZ 656 (consumo indevido)";
+          if (r.status >= 400 || sit === "5" || sit === "10") { await fechar(409, { ...base, resultado: "nota_recusada", detalhe: `${rot} não autorizada: ${msg}` }, nota); continue; }
+          await fechar(202, { ...base, resultado: "aguardando", detalhe: `${rot} transmitida, situação ${sit || "?"} no Tiny; confiro na próxima hora` }, nota); continue;
+        }
+      } else if (!["6", "7"].includes(sit)) {
+        if (!executar) { res.push({ ...base, resultado: "aguardando", detalhe: `${rot} já transmitida, situação ${sit}` }); continue; }
+        await fechar(409, { ...base, resultado: "nota_recusada", detalhe: `${rot} transmitida e não autorizada (situação ${sit} no Tiny): abrir a nota e ver o motivo` }, nota); continue;
+      }
+      if (!executar) { res.push({ ...base, resultado: "confirmaria", detalhe: `${rot} autorizada` }); continue; }
+      const xj = await tinyFetch(tk, `/notas/${nf.id}/xml`);
+      const xml = String(xj?.xmlNfe ?? "");
+      const r = await tratar({ order_sn: sn, shop_id: OTTZ }, true, xml.includes("<nfeProc") ? { xml, rotulo: rot } : undefined);
+      const ok = ["confirmado", "ja_confirmado"].includes(r.resultado);
+      // nota autorizada e envio ainda não: fica 202 e volta na próxima hora (o shopee-xml-lote também tenta)
+      await fechar(ok ? 200 : 202, ok ? { ...r, resultado: "nota_emitida", detalhe: `${rot} transmitida e autorizada; ${r.detalhe}` } : { ...r, resultado: "aguardando", detalhe: `${rot} autorizada; envio: ${r.detalhe}` }, nota);
+    } catch (e) { res.push({ ...base, resultado: "erro", detalhe: String(e instanceof Error ? e.message : e).slice(0, 200) }); }
+  }
+  if (executar) await avisar(res, `nota criada no Tiny e parada há ${HORAS_NOTA_PENDENTE} h+`, "shopee-destravar · notas pendentes, de hora em hora");
+  return json({ ok: true, modulo: "nota-pendente", executar, candidatos: cands.length, vistos, faltam: cands.length - vistos, parou, resultados: res });
+}
+
 type Resultado = { order_sn: string; loja: string; resultado: string; detalhe: string };
 
 async function candidatos(): Promise<{ order_sn: string; shop_id: number; envio: string }[]> {
@@ -438,19 +543,19 @@ async function tratar(p: { order_sn: string; shop_id: number }, executar: boolea
   return { order_sn: p.order_sn, loja, resultado: "recusado", detalhe: `${x.detalhe}; confirmação recusada: ${so.error} ${so.message ?? ""}`.trim() };
 }
 
-async function avisar(res: Resultado[]) {
+async function avisar(res: Resultado[], motivo = `pedido aprovado e sem nota há ${HORAS_SEM_NOTA} h+`, rodape = "shopee-destravar · rotina diária") {
   const ok = res.filter((r) => r.resultado === "confirmado");
   const emit = res.filter((r) => r.resultado.startsWith("nota_emitida"));
   const gente = res.filter((r) => ["nota_invalida", "recusado", "sem_coleta", "erro_leitura", "sem_nota_gente", "nota_recusada"].includes(r.resultado));
   if (!ok.length && !emit.length && !gente.length) return;
   const linhas: string[] = [];
-  if (emit.length) linhas.push(`**${emit.length} nota(s) emitida(s) automaticamente** — pedido aprovado e sem nota há ${HORAS_SEM_NOTA} h+:\n${emit.map((r) => `• ${r.loja} ${r.order_sn} — ${r.detalhe.slice(0, 140)}`).join("\n")}`);
+  if (emit.length) linhas.push(`**${emit.length} nota(s) emitida(s) automaticamente** — ${motivo}:\n${emit.map((r) => `• ${r.loja} ${r.order_sn} — ${r.detalhe.slice(0, 140)}`).join("\n")}`);
   if (ok.length) linhas.push(`**${ok.length} destravado(s)** — envio confirmado na Shopee; a etiqueta sai em minutos pela Separação:\n${ok.map((r) => `• ${r.loja} ${r.order_sn}`).join("\n")}`);
   if (gente.length) linhas.push(`**${gente.length} precisa(m) de gente:**\n${gente.map((r) => `• ${r.loja} ${r.order_sn} — ${r.detalhe.slice(0, 160)}`).join("\n")}`);
   try {
     await fetch(`${SB_URL}/functions/v1/discord-notify`, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SRK}` },
-      body: JSON.stringify({ canal: "pedidos", nivel: gente.length ? "aviso" : "ok", rodape: "shopee-destravar · rotina diária",
+      body: JSON.stringify({ canal: "pedidos", nivel: gente.length ? "aviso" : "ok", rodape,
         titulo: "Shopee: pedidos travados (sem nota / sem envio confirmado)", descricao: linhas.join("\n\n").slice(0, 3900) }),
     });
   } catch { /* melhor-esforço */ }
@@ -535,6 +640,10 @@ Deno.serve(async (req) => {
     const conta = (k: string) => res.filter((r) => r.resultado === k).length;
     return json({ ok: true, modulo, candidatos: cands.length, tratados: res.length, confirmados: conta("confirmado"), ja: conta("ja_confirmado"),
       sem_coleta: conta("sem_coleta"), recusados_envio: conta("recusado"), nota_recusada: conta("nota_invalida"), erros: conta("erro") + conta("erro_leitura"), resultados: res });
+  }
+  if (modulo === "nota-pendente") {
+    try { return await notaPendente(url.searchParams.get("confirmar") === "1"); }
+    catch (e) { return json({ ok: false, erro: String(e instanceof Error ? e.message : e) }, 500); }
   }
   if (modulo !== "previa" && modulo !== "rotina") return json({ ok: false, erro: "use ?modulo=previa ou rotina" }, 400);
   const inicio = Date.now();
