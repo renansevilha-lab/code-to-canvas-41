@@ -18,6 +18,8 @@ const ALIASES: Array<{ de: RegExp; para: string }> = [
   // evita pegar "Sevilla Store" da loja própria (site), que não é Shopee.
   { de: /^sevilla store \[shopee\]$/i, para: "Bumi Pet [Shopee]" },
   { de: /^\[svl\] shopee$/i, para: "Bumi Pet [Shopee]" },
+  // Loja própria: "Loja Nuvemshop" no Tiny (28/dez/2026, nome pedido pelo dono)
+  { de: /^(loja )?nuvemshop$/i, para: "NuvemShop" },
 ];
 
 /** Nome do canal como deve aparecer na tela. Nunca use para filtrar/consultar. */

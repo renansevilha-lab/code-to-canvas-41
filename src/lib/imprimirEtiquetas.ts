@@ -242,14 +242,14 @@ export async function imprimirPedidoNuvemshopApi(
   if (et.http === 404) {
     const env = await chamar("enviar", { confirmar: true });
     if (!env.ok) {
-      toast.error(`Nuvemshop ${numero}: a entrega não foi criada`, { description: env.erro, duration: 15000 });
+      toast.error(`NuvemShop ${numero}: a entrega não foi criada`, { description: env.erro, duration: 15000 });
       return false;
     }
-    toast.success(`Nuvemshop ${numero}: entrega criada na SOS`);
+    toast.success(`NuvemShop ${numero}: entrega criada na SOS`);
     et = await chamar("etiqueta");
   }
   if (!et.ok || !et.b64) {
-    toast.error(`Nuvemshop ${numero}: não consegui baixar a etiqueta`, { description: et.erro, duration: 10000 });
+    toast.error(`NuvemShop ${numero}: não consegui baixar a etiqueta`, { description: et.erro, duration: 10000 });
     return false;
   }
   // vale o conteúdo, não o tipo informado: ZPL vai direto à Zebra, PDF é convertido aqui
@@ -260,15 +260,15 @@ export async function imprimirPedidoNuvemshopApi(
     const { zpl } = await pdfParaZpl(Uint8Array.from(bruto, (c) => c.charCodeAt(0)));
     zplB64 = btoa(unescape(encodeURIComponent(zpl)));
   } else {
-    toast.error(`Nuvemshop ${numero}: etiqueta em formato inesperado`, { description: et.tipo ?? "sem tipo", duration: 10000 });
+    toast.error(`NuvemShop ${numero}: etiqueta em formato inesperado`, { description: et.tipo ?? "sem tipo", duration: 10000 });
     return false;
   }
   const imp = await chamar("imprimir", { printer_id: printerId, zpl_b64: zplB64 });
   if (!imp.ok) {
-    toast.error(`Nuvemshop ${numero}: não foi para a impressora`, { description: imp.erro });
+    toast.error(`NuvemShop ${numero}: não foi para a impressora`, { description: imp.erro });
     return false;
   }
-  toast.success(`Etiqueta Nuvemshop ${numero} enviada`, { description: printerNome ?? "" });
+  toast.success(`Etiqueta NuvemShop ${numero} enviada`, { description: printerNome ?? "" });
   return true;
 }
 

@@ -84,7 +84,7 @@ import { type ImprimirResponse, marcaToLoja, marcaToCanal, mlContaIntegrada, tik
 import { useIsMobile } from "@/hooks/use-mobile";
 import { idade, int as intBR, LOGO } from "@/components/dashboard/formato";
 import {
-  MONO, envioSep, MenuItens, ImpressoesHoje, type ImpressaoHoje, EscolhaImpressora, BotaoAtualizar, FaixaPedeAcao, BarraAbas, Segmento,
+  MONO, envioSep, nomeEnvioSep, MenuItens, ImpressoesHoje, type ImpressaoHoje, EscolhaImpressora, BotaoAtualizar, FaixaPedeAcao, BarraAbas, Segmento,
   FiltrosAtivos, CabecalhoGrupo, LinhaFila, PainelImpressao, BarraSelecao,
   CortesDoDia, ColunaFiltros, SecaoFiltro, OpcaoFiltro, type CorteDia,
   type CartaoAcao, type Alerta, type AcaoLinha, type ItemMenu, type Tom, type PainelImpressaoProps,
@@ -3134,7 +3134,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
     setReportandoLinha(chave);
     setAlvoFalta({
       filtro,
-      rotulo: `Linha ${item.sku ?? "?"} · ${item.tipo_envio ?? ""} — ${item.qtd_pedidos ?? "?"} pedido(s)`,
+      rotulo: `Linha ${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)} — ${item.qtd_pedidos ?? "?"} pedido(s)`,
       sku: item.sku ?? null,
       via: "menu_linha",
       log: { grupo: item.tag_sugerida },
@@ -3144,7 +3144,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
   /** Excesso de peso da LINHA: os mesmos pedidos que o drill-down mostra (grupo exato). */
   function reportarExcessoLinha(item: PriorizadaRow) {
     setAlvoPeso({
-      rotulo: `${item.sku ?? "?"} · ${item.tipo_envio ?? ""} (${item.qtd_pedidos ?? "?"} pedido${item.qtd_pedidos === 1 ? "" : "s"})`,
+      rotulo: `${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)} (${item.qtd_pedidos ?? "?"} pedido${item.qtd_pedidos === 1 ? "" : "s"})`,
       ids: async () => {
         const base = supabaseExternal.from("view_separacao_pedidos").select("separacao_id");
         const { data: d, error: e } = await (item.tag_sugerida
@@ -3195,7 +3195,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
         }
         if (cancelarMassaRef.current) break;
         const item = alvo[i];
-        setMassa({ atual: i + 1, total: alvo.length, linha: `${item.sku ?? "?"} · ${item.tipo_envio ?? ""}`, modo: "embalar" });
+        setMassa({ atual: i + 1, total: alvo.length, linha: `${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)}`, modo: "embalar" });
         try { await embalarPorSku(item); feitas++; } catch { /* embalarPorSku já avisa */ }
       }
     } finally {
@@ -3269,7 +3269,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
         }
         if (cancelarMassaRef.current) break;
         const item = linhas[i];
-        setMassa((m) => ({ atual: i + 1, total: linhas.length, linha: `${item.sku ?? "?"} · ${item.tipo_envio ?? ""}`, etiquetas: m?.etiquetas ?? 0, previstas: totalPedidos }));
+        setMassa((m) => ({ atual: i + 1, total: linhas.length, linha: `${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)}`, etiquetas: m?.etiquetas ?? 0, previstas: totalPedidos }));
         try {
           await imprimirComTag(item, { emMassa: true, forcar: !!opts?.forcar });
           feitas++;
@@ -3362,7 +3362,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       let identOn = false;
       try { identOn = localStorage.getItem(STORAGE_IDENT) === "1"; } catch { /* noop */ }
       // contador visível: lote k/n desta linha e etiquetas enviadas (acumula na massa)
-      const rotulo = `${item.sku ?? "?"} · ${item.tipo_envio ?? ""}`;
+      const rotulo = `${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)}`;
       const lotesTotal = groups.size + mlPorTag.size;
       let loteAtual = 0, etiq = 0;
       // etapa = TAG · loja (a mesma TAG pode ter pedidos da Ottz E da Bumi — a
@@ -3972,7 +3972,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
         const dias = diasAtePrazo(p.ship_by_date);
         if (prazoFiltro.length > 0 && !prazoFiltro.includes(faixaPrazo(dias))) continue;
         peds.push({
-          _o: l.i, numero: p.numero_ecommerce, tiny: p.venda_numero, envio: p.tipo_envio ?? l.r.tipo_envio,
+          _o: l.i, numero: p.numero_ecommerce, tiny: p.venda_numero, envio: nomeEnvioSep(p.tipo_envio ?? l.r.tipo_envio),
           loja: emp === "ottz" ? "Ottz" : emp === "bumi" ? "Bumi" : rotuloCanal(p.marca_canal),
           prazo: p.ship_by_date, diasPrazo: dias, tag: p.tag_lote, chave: linhaKeyDe(p),
           itens: [{ sku: l.r.sku ?? p.sku_unico ?? "", nome: l.r.nome_produto, qtd: Number(p.qtd_unidades ?? l.r.qtd_unidades ?? 0), foto: l.r.foto_capa }],
@@ -4188,7 +4188,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
       const canal = item.tipo_envio === "ML" ? "mercadolivre" : item.tipo_envio === "TIKTOK" ? "tiktok" : item.tipo_envio === "?" ? "outro" : "shopee";
       const emp = info?.empresas ?? new Set<string>();
       const empTxt = emp.has("ottz") && emp.has("bumi") ? "Ottz e Bumi" : emp.has("bumi") ? "Bumi" : emp.has("ottz") ? "Ottz" : "";
-      const lojaTxt = canal === "mercadolivre" ? `ML ${empTxt}`.trim() : canal === "tiktok" ? "TikTok" : canal === "outro" ? "Site / outro" : (empTxt || "Shopee");
+      const lojaTxt = canal === "mercadolivre" ? `ML ${empTxt}`.trim() : canal === "tiktok" ? "TikTok" : canal === "outro" ? "NuvemShop" : (empTxt || "Shopee");
       const iso = prazoIso(item);
       const dias = diasAtePrazo(iso);
       const prazo: { t: string; tom: Tom } = !iso || dias === null ? { t: "sem prazo", tom: "n" }
@@ -4282,7 +4282,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
         }] : []),
         {
           t: "Mensagem aos clientes", sub: canal === "shopee" ? "pelo chat da Shopee" : "só pedidos da Shopee",
-          onClick: () => setMsgLinha({ tipo: "linha", sku: item.sku ?? null, tipoEnvio: item.tipo_envio ?? null, tagSugerida: item.tag_sugerida ?? null, rotulo: `${item.sku ?? "?"} · ${item.tipo_envio ?? ""} (${formatNumber(Number(item.qtd_pedidos ?? 0))} pedidos)` }),
+          onClick: () => setMsgLinha({ tipo: "linha", sku: item.sku ?? null, tipoEnvio: item.tipo_envio ?? null, tagSugerida: item.tag_sugerida ?? null, rotulo: `${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)} (${formatNumber(Number(item.qtd_pedidos ?? 0))} pedidos)` }),
         },
         ...((info?.estado ?? "sem_tag") !== "sem_tag" ? [{
           t: "Reimprimir (forçar)…", sub: "gera etiqueta em dobro", perigo: true, disabled: imprimindoKey !== null,
@@ -5183,7 +5183,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
                             sku: item.sku ?? null,
                             tipoEnvio: item.tipo_envio ?? null,
                             tagSugerida: item.tag_sugerida ?? null,
-                            rotulo: `${item.sku ?? "?"} · ${item.tipo_envio ?? ""} (${formatNumber(item.qtd_pedidos ?? 0)} pedidos)`,
+                            rotulo: `${item.sku ?? "?"} · ${nomeEnvioSep(item.tipo_envio)} (${formatNumber(item.qtd_pedidos ?? 0)} pedidos)`,
                           })}
                         >
                           <MessageSquare className="h-4 w-4 mr-2" />
@@ -5226,7 +5226,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
                             // Reimpressão FORÇADA: ignora a proteção contra etiqueta
                             // em dobro. Só para etiqueta perdida/rasgada.
                             if (!window.confirm(
-                              `ATENÇÃO — reimprimir ${item.sku ?? ""} · ${item.tipo_envio ?? ""}
+                              `ATENÇÃO — reimprimir ${item.sku ?? ""} · ${nomeEnvioSep(item.tipo_envio)}
 
 ` +
                               `Vai sair DE NOVO etiqueta que JÁ FOI IMPRESSA. Se a anterior ainda existir, ` +
@@ -5436,7 +5436,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
                               title="Imprime DE NOVO etiquetas já impressas desta linha (fura a proteção contra duplicata)"
                               onClick={() => {
                                 if (!window.confirm(
-                                  `ATENÇÃO — reimprimir ${item.sku ?? ""} · ${item.tipo_envio ?? ""}
+                                  `ATENÇÃO — reimprimir ${item.sku ?? ""} · ${nomeEnvioSep(item.tipo_envio)}
 
 ` +
                                   `Vai sair DE NOVO etiqueta que JÁ FOI IMPRESSA. Se a anterior ainda existir, ` +

@@ -29,7 +29,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  MONO, envioSep, Segmento, ChipEnvioSep, BotaoFiltros, FiltrosAtivos, MenuItens, PainelImpressao, BarraSelecao, Foto,
+  MONO, envioSep, nomeEnvioSep, Segmento, ChipEnvioSep, BotaoFiltros, FiltrosAtivos, MenuItens, PainelImpressao, BarraSelecao, Foto,
   type ItemMenu,
 } from "@/components/separacao/ui/kit";
 import { VisualNovoSep, confirmarSep, BotaoPm } from "@/components/separacao/ui/dialogos";
@@ -588,7 +588,7 @@ export function MultiSkuPanel() {
       observacao: fora > 0 ? `${fora} pedido(s) com TAG ficaram de fora (já impressos). Para incluí-los, filtre Situação › Com TAG.` : null,
       separado: pdfComTag ? {} : Object.fromEntries(pickingBase.map((r) => [r.sku, Number(r.qtd_separada ?? 0)])),
       pedidos: [...peds].sort(porPrioridade).map((p) => ({
-        numero: p.numero_ecommerce, tiny: p.venda_numero, envio: p.tipo_envio, loja: p.loja,
+        numero: p.numero_ecommerce, tiny: p.venda_numero, envio: nomeEnvioSep(p.tipo_envio), loja: p.loja,
         prazo: p.ship_by_date, diasPrazo: p.dias_para_prazo, tag: p.tag_lote, chave: p.chave_combo,
         itens: p.itens.map((i) => ({ sku: i.sku, nome: i.nome, qtd: Number(i.qtd), foto: i.foto })),
       })),
@@ -728,7 +728,7 @@ export function MultiSkuPanel() {
               <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                 <ChipEnvioSep nome="Todos" n={pedidos.length} on={!envioUnico} onClick={() => setEnvios(null)} />
                 {enviosDisponiveis.map((e) => (
-                  <ChipEnvioSep key={e} nome={e} cor={corEnv(e)} n={pedidos.filter((p) => (p.tipo_envio ?? "?") === e).length} on={envioUnico === e} onClick={() => setEnvios(envioUnico === e ? null : [e])} />
+                  <ChipEnvioSep key={e} nome={nomeEnvioSep(e)} cor={corEnv(e)} n={pedidos.filter((p) => (p.tipo_envio ?? "?") === e).length} on={envioUnico === e} onClick={() => setEnvios(envioUnico === e ? null : [e])} />
                 ))}
               </div>
               <Segmento<"todas" | "Ottz" | "Bumi" | "ML"> valor={empresa} onValor={setEmpresa} ops={[{ id: "todas", nome: "Todas" }, { id: "Ottz", nome: "Ottz" }, { id: "Bumi", nome: "Bumi" }, { id: "ML", nome: "ML" }]} />
@@ -766,7 +766,7 @@ export function MultiSkuPanel() {
                       <input type="checkbox" aria-label="Selecionar combinação" checked={marcado}
                         onChange={(e) => setSel((s) => { const n = new Set(s); if (e.target.checked) n.add(g.chave); else n.delete(g.chave); return n; })}
                         style={{ width: 18, height: 18, accentColor: "var(--pm-a)" }} />
-                      <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--pm-t2)" }}>{envs.join(" · ")}</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--pm-t2)" }}>{envs.map(nomeEnvioSep).join(" · ")}</span>
                       <span style={{ fontSize: 12, color: "var(--pm-t2)" }}>{lojas.join(", ")}</span>
                       {pill(tomPrazo(maisUrgente.dias_para_prazo, maisUrgente.ship_by_date))}
                       <div style={{ flex: 1 }} />
@@ -1007,7 +1007,7 @@ export function MultiSkuPanel() {
                     else setEnvios(envios && envios.length === 1 && envios[0] === e ? null : [e]);
                   }}
                   className={cn("px-2.5 py-1.5 text-xs font-semibold rounded-md transition", on ? (e === "ER" ? "bg-red-600 text-white" : e === "ML Flex" ? "bg-yellow-400 text-yellow-950" : "bg-accent text-accent-foreground") : "text-muted-foreground hover:text-foreground")}>
-                  {e} <span className="opacity-70">{n}</span>
+                  {nomeEnvioSep(e)} <span className="opacity-70">{n}</span>
                 </button>
               );
             })}

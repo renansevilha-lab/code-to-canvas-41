@@ -19,10 +19,13 @@ export const ENVIOS_SEP: Record<string, { nome: string; curto: string; cor: stri
   ML: { nome: "Mercado Livre · ML", curto: "ML", cor: "var(--pm-ml)", prio: "prioridade 3 · Flex, agência e coleta" },
   TIKTOK: { nome: "TikTok", curto: "TikTok", cor: "var(--pm-tt)", prio: "prioridade 4 · etiqueta pelo TikTok" },
   // "?" = canal que a view da fila não reconhece; hoje é só a loja Nuvemshop
-  "?": { nome: "Site e outros canais", curto: "Site", cor: "var(--pm-t2)", prio: "loja Nuvemshop: entrega pela SOS" },
+  "?": { nome: "NuvemShop", curto: "NuvemShop", cor: "var(--pm-t2)", prio: "entrega no mesmo dia pela SOS" },
 };
 export const envioSep = (t: string | null) =>
   ENVIOS_SEP[t ?? ""] ?? { nome: t ?? "Sem envio", curto: t ?? "—", cor: "var(--pm-t3)", prio: "" };
+
+/** Nome do envio para a tela: a view manda "?" no canal que não conhece (hoje, só a NuvemShop). */
+export const nomeEnvioSep = (t: string | null | undefined) => (t === "?" ? "NuvemShop" : t ?? "");
 
 export type Tom = "r" | "a" | "g" | "n";
 
