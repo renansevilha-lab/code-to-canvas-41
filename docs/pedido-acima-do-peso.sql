@@ -18,7 +18,7 @@ language sql stable security definer set search_path = public as $f$
 create or replace function public.pedido_acima_peso(p_pedido text) returns jsonb
 language plpgsql stable security definer set search_path = public as $f$
 declare p record; r record; v_lim numeric; v_max numeric; v_kg numeric := 0; v_un int := 0; v_lin int := 0; v_skus text[] := '{}'; v_resta numeric; v_ok boolean := true;
-  v_env int; v_envia text := ''; v_fora text := ''; v_kge numeric := 0; v_motivo text; v_cheio boolean := false; v_promo boolean := false; v_itens jsonb := '[]'; v_nome text;
+  v_env int; v_envia text := ''; v_fora text := ''; v_kge numeric := 0; v_motivo text; v_cheio boolean := false; v_promo boolean := false; v_itens jsonb := '[]'; v_nome text; v_kit boolean := false;
 begin
   select id, shop_id, marketplace, opcao_envio, logistica_tipo, data_pedido into p from pedidos where id = p_pedido;
   if p.id is null then select id, shop_id, marketplace, opcao_envio, logistica_tipo, data_pedido into p from pedidos where pack_id::text = p_pedido limit 1; end if;
@@ -27,7 +27,7 @@ begin
   v_max := v_lim + case when v_lim = 30 then 1 else 0.5 end; -- a mesma folga do aviso por e-mail
   v_resta := v_max;
   for r in
-    select x.sku, max(x.pai) pai, sum(x.q)::int q, sum(x.val) / nullif(sum(x.q), 0) un, sku_peso_real(x.sku) kg, coalesce(max(pr.nome), max(x.nome), x.sku) nome
+    select x.sku, max(x.pai) pai, sum(x.q)::int q, sum(x.val) / nullif(sum(x.q), 0) un, sku_peso_real(x.sku) kg, coalesce(max(pr.nome), max(x.nome), x.sku) nome, bool_or(pr.tipo = 'K') kit
       from (select coalesce(nullif(i.sku_filho,''), i.sku_pai) sku, i.sku_pai pai, i.quantidade q, i.subtotal_produto val, i.nome_produto nome
               from pedido_itens i join pedidos o on o.id = i.pedido_id
              where i.pedido_id = p.id or (p.marketplace = 'mercadolivre' and o.pack_id::text = p_pedido)) x
@@ -37,7 +37,8 @@ begin
     if r.kg is null then v_ok := false; continue; end if;
     v_kg := v_kg + r.q * r.kg;
     v_env := least(r.q, floor(v_resta / nullif(r.kg, 0))::int); v_resta := v_resta - v_env * r.kg; v_kge := v_kge + v_env * r.kg;
-    v_nome := left(r.nome, 60) || case when length(r.nome) > 60 then '…' else '' end;
+    v_kit := v_kit or coalesce(r.kit, false);
+    v_nome := 'SKU ' || r.sku || ' de ' || replace(trim_scale(round(r.kg, 1))::text, '.', ',') || ' kg';
     if v_env > 0 then v_envia := v_envia || case when v_envia = '' then '' else ' + ' end || v_env || ' × ' || v_nome; end if;
     if v_env < r.q then v_fora := v_fora || case when v_fora = '' then '' else ' + ' end || (r.q - v_env) || ' × ' || v_nome; end if;
     v_itens := v_itens || jsonb_build_object('sku', r.sku, 'nome', r.nome, 'pediu', r.q, 'enviar', v_env, 'kg_un', round(r.kg, 2));
@@ -59,7 +60,7 @@ begin
     else 'O anúncio aceitou ' || v_un || ' unidades. Não deu para saber se foi no preço cheio ou na promoção.' end;
   return jsonb_build_object('pedido', p.id, 'peso_kg', round(v_kg, 1), 'peso_completo', v_ok, 'limite_kg', v_lim, 'limite_oficial', p.marketplace = 'shopee', 'envio', p.opcao_envio,
     'pode_enviar', v_kge > 0, 'enviar', nullif(v_envia, ''), 'enviar_kg', round(v_kge, 1), 'fora', nullif(v_fora, ''), 'itens', v_itens, 'motivo', v_motivo,
-    'instrucao', case when v_kge > 0 then 'Enviar só ' || v_envia || ' (' || replace(round(v_kge, 1)::text, '.', ',') || ' kg). Não abrir o kit para completar o peso.'
+    'instrucao', case when v_kge > 0 then 'Enviar só ' || v_envia || '. Fica de fora: ' || v_fora || '.' || case when v_kit then ' Não abra o kit para completar o peso.' else '' end
                       else 'Nada deste pedido cabe no limite de ' || v_lim || ' kg. Não embale: chame o Nikolas.' end);
 end $f$;
 
