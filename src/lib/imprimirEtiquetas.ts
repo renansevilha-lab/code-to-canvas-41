@@ -111,6 +111,34 @@ export async function imprimirLoteApi(
   return { enviadas: data.etiquetas_enviadas ?? 0, jaPulados: data.ja_impressos_pulados ?? 0, impressos: data.pedidos_impressos ?? [] };
 }
 
+/** Etiqueta Shopee de UM pedido (sem dedup no servidor = reimprime sempre). */
+export async function imprimirPedidoShopeeApi(loja: "ottz" | "svl", orderSn: string, printerId: number): Promise<boolean> {
+  const url = `${EXTERNAL_URL}/functions/v1/shopee-sync-ads` +
+    `?modulo=imprimir&loja=${loja}&order_sn=${encodeURIComponent(orderSn)}&printer_id=${printerId}`;
+  const resp = await fetch(url, { headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } });
+  const data = (await resp.json().catch(() => ({}))) as {
+    erro?: string; etiquetas_prontas?: number; pedidos_no_lote?: number; aviso?: string | null;
+    ok?: boolean; mensagem?: string;
+  };
+  if (!resp.ok || data.erro) {
+    toast.error(`Falha ao imprimir ${orderSn}`, { description: data.erro ?? `HTTP ${resp.status}` });
+    return false;
+  }
+  if (data.ok === false) {
+    toast.warning(`${orderSn}: nenhuma etiqueta impressa`, {
+      description: data.mensagem ?? "O servidor não informou o motivo.", duration: 12000,
+    });
+    return false;
+  }
+  if ((data.etiquetas_prontas ?? 0) < (data.pedidos_no_lote ?? 1)) {
+    toast.warning(`${orderSn}: etiqueta não está pronta na Shopee`, {
+      description: data.aviso ?? "Pedido sem envio arranjado — nada para imprimir.", duration: 10000,
+    });
+    return false;
+  }
+  return true;
+}
+
 /**
  * Etiqueta do Mercado Livre. Rota separada da Shopee de propósito: o ML entrega
  * PDF (o PrintNode imprime nativamente) e a Shopee entrega ZPL. Não há lote —

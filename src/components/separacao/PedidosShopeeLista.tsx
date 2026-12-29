@@ -13,12 +13,13 @@ import {
 import { cn } from "@/lib/utils";
 import { formatBRL, formatNumber } from "@/lib/format";
 import {
-  supabaseExternal, EXTERNAL_URL, EXTERNAL_PUBLISHABLE_KEY,
+  supabaseExternal,
 } from "@/integrations/supabase/external-client";
 import { usePerfil } from "@/hooks/usePerfil";
 import { registrarSeparacaoLog } from "@/lib/separacaoLog";
 import { acharLoteDaTag, imprimirIdentificadorApi, type TagLoteRow } from "@/lib/identificador";
 import { type Vez, comVez, pegarVez } from "@/lib/vezImpressora";
+import { imprimirPedidoShopeeApi } from "@/lib/imprimirEtiquetas";
 import { listarImpressoras } from "@/lib/impressoras";
 import { Package as PackageIcon, MessageSquare } from "lucide-react";
 import { MensagemLoteDialog, type AlvoMensagem } from "@/components/separacao/MensagemLoteDialog";
@@ -144,34 +145,6 @@ function useImpressoras() {
     queryFn: listarImpressoras,
     refetchInterval: 60_000,
   });
-}
-
-/** Etiqueta Shopee de UM pedido (sem dedup no servidor = reimprime sempre). */
-async function reimprimirShopee(loja: "ottz" | "svl", orderSn: string, printerId: number): Promise<boolean> {
-  const url = `${EXTERNAL_URL}/functions/v1/shopee-sync-ads` +
-    `?modulo=imprimir&loja=${loja}&order_sn=${encodeURIComponent(orderSn)}&printer_id=${printerId}`;
-  const resp = await fetch(url, { headers: { Authorization: `Bearer ${EXTERNAL_PUBLISHABLE_KEY}` } });
-  const data = (await resp.json().catch(() => ({}))) as {
-    erro?: string; etiquetas_prontas?: number; pedidos_no_lote?: number; aviso?: string | null;
-    ok?: boolean; mensagem?: string;
-  };
-  if (!resp.ok || data.erro) {
-    toast.error(`Falha ao imprimir ${orderSn}`, { description: data.erro ?? `HTTP ${resp.status}` });
-    return false;
-  }
-  if (data.ok === false) {
-    toast.warning(`${orderSn}: nenhuma etiqueta impressa`, {
-      description: data.mensagem ?? "O servidor não informou o motivo.", duration: 12000,
-    });
-    return false;
-  }
-  if ((data.etiquetas_prontas ?? 0) < (data.pedidos_no_lote ?? 1)) {
-    toast.warning(`${orderSn}: etiqueta não está pronta na Shopee`, {
-      description: data.aviso ?? "Pedido sem envio arranjado — nada para imprimir.", duration: 10000,
-    });
-    return false;
-  }
-  return true;
 }
 
 /** Marca UMA separação como embalada no Tiny (mesmo endpoint da Separação). */
@@ -351,7 +324,7 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
     setImprimindo(r.order_sn);
     try {
       await comVez(printerId, `Pedido ${r.order_sn}`, async () => {
-      const ok = await reimprimirShopee(lojaParam(r.shop_id), r.order_sn, printerId);
+      const ok = await imprimirPedidoShopeeApi(lojaParam(r.shop_id), r.order_sn, printerId);
       if (ok) {
         toast.success(`Etiqueta ${r.order_sn} enviada`, { description: impressora?.nome ?? "" });
         void registrarSeparacaoLog({
@@ -412,7 +385,7 @@ export function PedidosShopeeLista({ modo }: { modo: ModoLista }) {
         }
         if (!vez) vez = await pegarVez(printerId, r.tag_lote ? `TAG ${r.tag_lote}` : `Reimpressão ${skusDe(r.itens)[0] ?? ""}`.trim());
         if (!vez) { cancelarRef.current = true; break; }
-        if (await reimprimirShopee(lojaParam(r.shop_id), r.order_sn, printerId)) {
+        if (await imprimirPedidoShopeeApi(lojaParam(r.shop_id), r.order_sn, printerId)) {
           ok++; okNaTag++; feitos.add(r.order_sn);
           void registrarSeparacaoLog({
             evento: "etiqueta_impressa", usuario: perfil?.nome ?? null,

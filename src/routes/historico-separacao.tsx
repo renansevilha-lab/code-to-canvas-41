@@ -5,6 +5,7 @@ import { ChevronDown, Loader2, PackageSearch, Search } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { LotesOuAnterior } from "@/components/separacao/LotesSeparacao";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import { rotuloCanal } from "@/lib/canais";
 
@@ -1010,7 +1011,7 @@ function PainelEmbalados({ e, multi, pessoaFiltro, onPessoa }: {
 }
 
 function HistoricoPage() {
-  return <ProtecaoHistorico><HistoricoNovo /></ProtecaoHistorico>;
+  return <ProtecaoHistorico><LotesOuAnterior modo="historico" anterior={<HistoricoNovo />} /></ProtecaoHistorico>;
 }
 
 function MostrarMais({ total, limite, onMais }: { total: number; limite: number; onMais: () => void }) {

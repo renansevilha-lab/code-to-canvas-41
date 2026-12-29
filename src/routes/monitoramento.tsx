@@ -26,6 +26,7 @@ import { confirmarSep, HostDialogosSep } from "@/components/separacao/ui/dialogo
 import { reimprimirEtiquetasDaTag } from "@/lib/imprimirEtiquetas";
 import { listarImpressoras } from "@/lib/impressoras";
 import { acharLoteDaTag, imprimirIdentificadorApi } from "@/lib/identificador";
+import { LotesOuAnterior } from "@/components/separacao/LotesSeparacao";
 import { comVez } from "@/lib/vezImpressora";
 
 // ============================================================================
@@ -1148,7 +1149,7 @@ class ProtecaoMonitor extends Component<{ children: ReactNode }, { erro: string 
 }
 
 function MonitoramentoPage() {
-  return <ProtecaoMonitor><MonitoramentoNovo /></ProtecaoMonitor>;
+  return <ProtecaoMonitor><LotesOuAnterior modo="monitoramento" anterior={<MonitoramentoNovo />} /></ProtecaoMonitor>;
 }
 
 export const Route = createFileRoute("/monitoramento")({
