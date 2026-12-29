@@ -2139,6 +2139,7 @@ Antes: rota **`/promocoes-shopee`** (menu "Promoções Shopee", módulo ads; `?a
   preço de hoje" / "Pôr na repetição" (1ª chamada com `propagar=1`, o resto dia a dia, SÓ a variação). Isso é preciso porque o
   `recorrente-sincronizar` compara com a LISTA: dia que a Shopee recusou fica para trás depois que a lista já mudou. Testado com a
   Shopee simulada; "Igualar" e "Pôr na repetição" ainda sem uso real.
+- **Limite de compra pelo peso (29/dez/2026, pedido do dono):** 44 pedidos acima do peso levaram 2+ kits no preço promocional porque o limite não segurou ("Adicionar produtos" mandava `purchase_limit: 0`). Agora `limitesPeloPeso` (`promocoes/limitePeso.ts`) = piso(30 kg ÷ opção mais pesada do ANÚNCIO); areia sem peso = 1; tudo abaixo de 1 kg = sem limite. Só no `AdicionarAoDesconto`: o envio de anúncio (`PromocaoNoEnvio`, `EnvioLote`) e os cadastros da Relâmpago ainda entram com 0. Na Relâmpago a função usa o limite da PRIMEIRA linha do anúncio: manter igual em todas. Programação dos 17 anúncios corrigida (antes em `debug_fulfillment` modulo `limite-relampago`).
 - **Teto da relâmpago** (`tetoRelampago` em `promocoes/comum.tsx`): `get_item_criteria` da loja =
   `min_discount 1`, `need_lowest_price false`, mas o erro **10014** (acima do menor preço de 7 dias)
   existe e a API não expõe esse piso → teto = min(1% abaixo do preço atual, menor preço vendido
