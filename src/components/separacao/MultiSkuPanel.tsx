@@ -30,9 +30,10 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  MONO, envioSep, nomeEnvioSep, Segmento, ChipEnvioSep, BotaoFiltros, FiltrosAtivos, MenuItens, PainelImpressao, BarraSelecao, Foto,
+  MONO, envioSep, nomeEnvioSep, Segmento, ChipEnvioSep, BotaoFiltros, FiltrosAtivos, MenuItens, PainelImpressao, BarraSelecao, Foto, FaixaAcimaPeso,
   type ItemMenu,
 } from "@/components/separacao/ui/kit";
+import { useAcimaPeso } from "@/components/separacao/acimaPeso";
 import { VisualNovoSep, confirmarSep, BotaoPm } from "@/components/separacao/ui/dialogos";
 import { FaltaEstoqueDialog, type AlvoFalta } from "@/components/separacao/FaltaEstoqueDialog";
 import { ExcessoPesoDialog, type AlvoExcesso } from "@/components/separacao/ExcessoPeso";
@@ -240,6 +241,7 @@ export function MultiSkuPanel() {
   const novo = useContext(VisualNovoSep);
   const { perfil } = usePerfil();
   const { data: impressoras } = useImpressoras();
+  const acima = useAcimaPeso().data?.porSep;
   const [printerId, setPrinterId] = useState<number>(() => {
     try { const v = Number(localStorage.getItem(STORAGE_PRINTER)); return Number.isFinite(v) && v > 0 ? v : 0; } catch { return 0; }
   });
@@ -765,6 +767,7 @@ export function MultiSkuPanel() {
                 const obsG = obsQ.data?.get(`linha|${chaveObs}`);
                 const nObsPed = g.peds.filter((p) => obsQ.data?.has(`pedido|${p.separacao_id}`)).length;
                 const marcado = sel.has(g.chave);
+                const pesados = g.peds.filter((p) => acima?.has(p.separacao_id));
                 return (
                   <div key={g.chave} style={{ ...cartao, border: `1px solid ${marcado ? "var(--pm-a)" : "var(--pm-b)"}`, borderLeft: `4px solid ${corEnv(envs[0])}`, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px" }}>
@@ -786,6 +789,7 @@ export function MultiSkuPanel() {
                         ]} />
                       </DropdownMenu>
                     </div>
+                    {pesados.length > 0 && <FaixaAcimaPeso a={acima!.get(pesados[0].separacao_id)!} quantos={pesados.length} />}
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       {g.itens.map((i) => (
                         <div key={i.sku} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 10px 6px 6px", borderRadius: 10, background: "var(--pm-s2)", minWidth: 0 }}>

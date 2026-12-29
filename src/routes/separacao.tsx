@@ -89,7 +89,9 @@ import {
   FiltrosAtivos, CabecalhoGrupo, LinhaFila, PainelImpressao, BarraSelecao,
   CortesDoDia, ColunaFiltros, SecaoFiltro, OpcaoFiltro, type CorteDia,
   type CartaoAcao, type Alerta, type AcaoLinha, type ItemMenu, type Tom, type PainelImpressaoProps,
+  FaixaAcimaPeso,
 } from "@/components/separacao/ui/kit";
+import { useAcimaPeso } from "@/components/separacao/acimaPeso";
 import { VisualNovoSep, HostDialogosSep, confirmarSep, ForcarEmbalarPm, DialogoPm, BotaoPm, CaixaPm } from "@/components/separacao/ui/dialogos";
 
 // ============ Edge function helpers ============
@@ -3020,6 +3022,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
   // até 4 kg · 4 a 8 kg · acima de 8 kg · sem peso (limites vêm do banco).
   const [bandasPeso, setBandasPeso] = useState<Set<string>>(new Set());
   const pesoPorLinha = usePesoPorLinha().data;
+  const acimaPeso = useAcimaPeso().data;
   const [aplicando, setAplicando] = useState<string | null>(null);
   const [bloqueados, setBloqueados] = useState<Set<string>>(new Set());
   const [selGrupos, setSelGrupos] = useState<Set<string>>(new Set());
@@ -4361,6 +4364,7 @@ function FilaPriorizada({ visual = "antigo", onVisual }: { visual?: VisualSep; o
           passos={passos}
           acao={acao}
           nota={nota}
+          acimaPeso={item.tag_sugerida && acimaPeso?.porLinha.has(item.tag_sugerida) ? <FaixaAcimaPeso a={acimaPeso.porLinha.get(item.tag_sugerida)!.a} quantos={acimaPeso.porLinha.get(item.tag_sugerida)!.n} /> : null}
           sel={!!grupo && selGrupos.has(grupo)}
           selDisabled={!grupo || bloqueados.has(grupo)}
           onSel={() => toggleGrupo(grupo, !selGrupos.has(grupo))}

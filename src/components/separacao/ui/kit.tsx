@@ -376,6 +376,8 @@ export type AcaoLinha =
   | { tipo: "progresso"; texto: string; pct: number };
 
 export interface LinhaFilaProps {
+  /** faixa vermelha de pedido acima do peso do envio */
+  acimaPeso?: ReactNode;
   n: number;
   cor: string;
   foto: string | null;
@@ -413,6 +415,17 @@ export function Foto({ src, alt, tam = 52 }: { src: string | null; alt: string; 
     return <span style={{ ...caixa, fontSize: 12, fontWeight: 600, color: "var(--pm-t3)" }}>{ab || "—"}</span>;
   }
   return <span style={{ ...caixa, background: "#fff" }}><img src={src} alt={alt} loading="lazy" onError={() => setErro(true)} style={{ width: "100%", height: "100%", objectFit: "contain" }} /></span>;
+}
+
+/** Pedido acima do peso do envio: quanto embalar (docs/pedido-acima-do-peso.sql). */
+export interface AcimaPeso { peso_kg: number; limite_kg: number; limite_oficial: boolean; instrucao: string; motivo: string }
+export function FaixaAcimaPeso({ a, quantos }: { a: AcimaPeso; quantos?: number }) {
+  const k = (x: number) => Number(x).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+  return (
+    <div role="note" title={a.motivo} style={{ margin: "0 10px 10px", padding: "9px 12px", borderRadius: 9, background: "var(--pm-rs)", color: "var(--pm-t)", fontSize: 14, lineHeight: 1.4 }}>
+      <b style={{ color: "var(--pm-r)" }}>Acima do peso{quantos && quantos > 1 ? ` em ${quantos} pedidos` : ""}: {k(a.peso_kg)} kg, o limite é {k(a.limite_kg)} kg.</b> {a.instrucao}
+    </div>
+  );
 }
 
 export function LinhaFila(p: LinhaFilaProps) {
@@ -523,6 +536,7 @@ export function LinhaFila(p: LinhaFilaProps) {
           <Svg size={16} sw={2} d={<path d="m6 9 6 6 6-6" />} style={{ transform: p.aberto ? "rotate(180deg)" : "none" }} />
         </button>
       </div>
+      {p.acimaPeso}
       {p.aberto && <div style={{ borderTop: "1px solid var(--pm-b)", padding: 8 }}>{p.children}</div>}
     </div>
   );
