@@ -1503,6 +1503,10 @@ em seções, aba Fotos como galeria única com "Adicionar fotos" e revisão foto
   Conferido no site com login: menu da linha, conferência (16581 ×10: 40,1 kg × 24,02 no anúncio) e a aba vazia; não conferidos: reportar de
   verdade, os menus do pedido/lote/Multi SKU, a tela de pesos e o celular. **Nenhuma correção real feita:** o 1º uso confirma se a Shopee e o ML aceitam o peso novo (podem recusar com um envio ligado acima do limite).
 
+### 5.5.1.1.1 Acima do peso: quanto enviar e motivo (29/dez/2026, pedido do dono)
+
+Regra do dono: manda a quantidade INTEIRA de kits que cabe no limite (2 kits de 20 kg = vai 1), nunca abre kit. `pedido_acima_peso(pedido)` (jsonb: peso, limite, enviar, fora, instrucao, motivo; peso por `sku_peso_real`, a mesma regra do aviso por e-mail) e `separacao_acima_peso()` (fila, módulo galpao) em `docs/pedido-acima-do-peso.sql`, aplicadas pelo cron 273 (29/dez 22h52 BRT, resultado em `debug_fulfillment` modulo `pedido-acima-peso-ddl`). Tela: faixa vermelha na linha da Fila e no Multi SKU (`FaixaAcimaPeso`, `acimaPeso.ts`; sem a função não aparece nada). A tarefa local `monitor-excesso-peso-email` leva o motivo e o que enviar. 82 pedidos desde 30/11: 43 levaram mais de um no preço PROMOCIONAL (limite da promoção alto), 15 uma unidade só já passa, 12 misturaram anúncios, 11 no preço cheio (acima do limite a Shopee vende tudo sem desconto). Nota de devolução: já sai sozinha quando a Shopee reembolsa (30 de 32); emitir no envio, sem reembolso, estornaria venda paga (37 enviados sem reclamação).
+
 ## 5.5.2 Produção — envase da areia Bumi a partir do big bag (28/out/2026)
 
 A ACZ passou a FABRICAR: farinha de mandioca em big bag de 1.000 kg (Lotus, NF 19532, 4 bags, R$ 2,548/kg) envasada em
