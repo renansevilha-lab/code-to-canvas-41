@@ -14,7 +14,7 @@
 --   = estimativa de flex_frete_regra: venda ≥ 79 → 14,99; comprador pagou frete → 14,99; senão 10,99 (medido em 26/nov: 557 de 599
 --   pedidos padrão = 10,99; 158 de 170 com frete do comprador = 14,99; 52 de 61 acima de 79 = 14,99).
 -- CUSTO da transportadora: fatura importada (flex_frete_fatura, ligada ao pedido pelo shipping_id do extrato) ÷ pedidos do envio;
---   sem fatura = tabela por peso (produtos.peso_bruto, kit pelos componentes): ≤ 8,05 kg P, ≤ 20 kg G1, acima G2.
+--   sem fatura = tabela por peso (produtos.peso_bruto, kit pelos componentes): ≤ 8,05 kg P, ≤ 12,05 kg G1, acima G2 (tabela da SOS informada pelo dono em 29/dez/2026; antes 20).
 --   Envio cancelado antes da coleta também é cobrado pela SOS, mas o pedido cancelado não está na view (fica fora da margem).
 --
 -- Efeito (margem do Flex, pedidos válidos): set 2.698 → 2.432 · out 3.401 → 3.239 · nov (até 26) 3.119 → 3.191. Resto idêntico (md5).
@@ -28,7 +28,7 @@ create table if not exists public.flex_frete_fatura (
   id_envio text primary key, fatura date, data_bipe date, tamanho text, valor numeric(12,2),
   status_canal text, canal text, order_ids text[], importado_em timestamptz default now());
 create index if not exists flex_frete_fatura_orders on public.flex_frete_fatura using gin (order_ids);
--- flex_frete_regra (id=1): preco_p 10,99 · preco_g1 21,98 · preco_g2 32,97 · limite_p_kg 8,05 · limite_g1_kg 20 ·
+-- flex_frete_regra (id=1): preco_p 10,99 · preco_g1 21,98 · preco_g2 32,97 · limite_p_kg 8,05 · limite_g1_kg 12,05 (era 20) ·
 --   credito_ml_padrao 10,99 · credito_ml_acima_79 14,99 · credito_ml_comprador_pagou 14,99
 -- RLS: leitura authenticated; sem anon. flex_frete_importar/ligar: security definer, só service_role.
 

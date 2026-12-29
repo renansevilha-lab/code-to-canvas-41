@@ -398,7 +398,7 @@ Crédito real = o que o extrato do Mercado Pago liberou (`payment` + `shipping`)
 frete, os 10,99 vêm DENTRO do `payment` (e o `shipping` soma mais 4,00); só olhar o `shipping` subestima. Sem extrato (antes de
 24/09 ou ainda não liberado) = estimativa `flex_frete_regra` (10,99; 14,99 se venda ≥ 79 ou frete pago pelo comprador). Custo real =
 `flex_frete_fatura` (importada à mão: `select flex_frete_importar('<linhas>')`, ligada ao pedido pelo `shipping_id` do extrato);
-sem fatura = tabela por peso (≤ 8,05 kg P, ≤ 20 kg G1). Flex set/out/nov: 2.698 → 2.432 · 3.401 → 3.239 · 3.119 → 3.191; o resto
+sem fatura = tabela por peso (≤ 8,05 kg P, ≤ 12,05 kg G1, acima G2). **Tabela da SOS POR PACOTE (dono, 29/dez/2026):** até 8 kg e 35×35×40 cm = 1 frete; até 12 kg e 60×60×60 = 2; até 20 kg e 80×80×80 = 3; passou da medida ou do peso, pode cobrar 3×. `flex_frete_regra.limite_g1_kg` foi de 20 para 12,05 (a folga é o peso da embalagem). Na prática a SOS cobrou menos nos pesados: de set a dez, dos 36 envios de 12 a 20 kg só 2 saíram a 3 fretes (28 a 2, 6 a 1). Flex set/out/nov: 2.698 → 2.432 · 3.401 → 3.239 · 3.119 → 3.191; o resto
 idêntico (md5). Cancelado antes da coleta é cobrado pela SOS mas não entra (pedido fora da view). A SOS não está no contas a pagar.
 SQL + rollback em `docs/margem-flex-transportadora.sql`; definição anterior em `_bkp_view_margem_v2_flex`.
 **28/nov — a lista do Pedidos Integrados voltava vazia (500, statement timeout):** a `flex_frete_pedido` rodava com as

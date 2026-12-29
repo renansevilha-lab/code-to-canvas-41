@@ -93,7 +93,7 @@ const notas = [
   ["Cancelado antes do envio: o comprador cancelou (buyer_cancel_express) e a SOS cobrou a coleta. Contestar o valor inteiro."],
   ["Cancelado sem devolução: pedido cancelado, a SOS diz ENTREGUE e não há entrada em Devoluções › Recebidas nem devolução do ML entregue. O custo do produto é o prejuízo: cobrar a SOS (entregou pedido cancelado) ou abrir reclamação no ML."],
   ["Avulso: envio na fatura sem pedido do Mercado Livre. Confirmar com a equipe se foi envio nosso; se não foi, contestar."],
-  ["Tamanho acima do peso: peso real do pedido (cadastro do Tiny ou peso do nome; kit pela composição) cabe num tamanho menor. Até 8,05 kg = P (R$ 10,99), até 20 kg = G1 (R$ 21,98), acima = G2 (R$ 32,97). Contestar a diferença."],
+  ["Tamanho acima do peso: peso real do pedido (cadastro do Tiny ou peso do nome; kit pela composição) cabe num tamanho menor. Até 8,05 kg = P (R$ 10,99), até 12,05 kg = G1 (R$ 21,98), acima = G2 (R$ 32,97). Contestar a diferença."],
   ["Não ligado a pedido: envios do ML das faturas de 16/09 e 02/10 que não dá para ligar a pedido (o extrato do Mercado Pago só começa em 24/09/2026). Não entram na contestação."],
   ["Crédito ML: frete que o ML pagou no Flex, pelo extrato do Mercado Pago (pedidos válidos)."],
 ];

@@ -116,7 +116,7 @@ ${grupo("Pedidos cancelados antes do envio", "O comprador cancelou e a SOS cobro
 ${grupo("Envios avulsos", "Envios na fatura sem pedido do Mercado Livre. Confirmar com a equipe se foram nossos; se não, contestar.", avul,
   [cEnvio, cColeta, cTam, cStatus, cValor], "Total", soma(avul, "valor"))}
 
-${grupo("Tamanho cobrado acima do peso", "Peso real do pedido (cadastro; kit pela composição): até 8,05 kg = P (R$ 10,99), até 20 kg = G1 (R$ 21,98), acima = G2 (R$ 32,97). Contestar a diferença.", tam,
+${grupo("Tamanho cobrado acima do peso", "Peso real do pedido (cadastro; kit pela composição): até 8,05 kg = P (R$ 10,99), até 12,05 kg = G1 (R$ 21,98), acima = G2 (R$ 32,97). Contestar a diferença.", tam,
   [cEnvio, cColeta, cItens, { t: "Peso", num: true, v: (l) => (l.peso_kg != null ? `${brl(l.peso_kg)} kg` : "—") }, { t: "Cobrado", v: (l) => `${esc(l.tamanho)} ${brl(l.valor)}` }, { t: "Pelo peso", v: (l) => `${esc(l.tamanho_pelo_peso ?? "")} ${brl(l.valor_pelo_peso)}` }, { t: "Diferença", num: true, v: (l) => brl(l.contestar_sos) }],
   "Total", soma(tam, "contestar_sos"))}
 
