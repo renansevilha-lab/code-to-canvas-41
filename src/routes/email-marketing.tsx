@@ -1,10 +1,11 @@
 // E-mail marketing da loja Bumi: escreve, vê a prévia, manda teste e envia pelo Resend (edge fn bumi-email, docs/bumi-email.sql).
 // O e-mail é montado pela edge function; a tela só guarda os campos. Recebe quem está na view_b2c_email_marketing
 // (Clientes B2C › Recebem promoção). Enviar é só para administrador e a quantidade confirmada precisa bater com a lista.
+// Automáticos (gatilho preenchido) saem sozinhos pela fila do banco; aqui se escreve, testa, liga e desliga.
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Monitor, Plus, RefreshCw, Send, Smartphone, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Monitor, Plus, Power, RefreshCw, Send, Smartphone, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabaseExternal } from "@/integrations/supabase/external-client";
 import {
@@ -20,22 +21,28 @@ interface Conteudo {
   pontos_titulo: string; pontos: Ponto[]; fecho: string; botao_texto: string; botao_link: string;
 }
 interface Campanha {
-  slug: string; nome: string; assunto: string; conteudo: Conteudo | null; situacao: "rascunho" | "conferir" | "enviada"; no_resend: boolean;
+  slug: string; nome: string; assunto: string; conteudo: Conteudo | null; situacao: "rascunho" | "conferir" | "enviada" | "ligada" | "desligada"; no_resend: boolean;
   criado_em: string; atualizado_em: string; enviado_em: string | null; enviados: number | null; enviado_por: string | null;
+  gatilho: string | null; fila?: { enviados: number; na_fila: number; com_erro: number; ultimo_envio: string | null } | null;
 }
 interface Painel {
   aviso: string | null; recebem: number; com_nome: number; clientes: number; sem_nome_texto: string; admin: boolean; meu_email: string; campanhas: Campanha[];
 }
 const VAZIO: Conteudo = {
-  assunto: "", previa: "", arte: "tamojunto", titulo: "", texto: "Oi, {nome}!\n\n", pontos_titulo: "", pontos: [], fecho: "",
+  assunto: "", previa: "", arte: "cachorro", titulo: "", texto: "Olá, {nome}!\n\n", pontos_titulo: "", pontos: [], fecho: "",
   botao_texto: "Conhecer a Bumi", botao_link: "https://www.bumipet.com.br/",
 };
-const ARTES = [{ id: "tamojunto", nome: "Cachorro" }, { id: "miau", nome: "Gato" }, { id: "", nome: "Só o logo" }];
+const ARTES = [{ id: "cachorro", nome: "Cachorro" }, { id: "gato", nome: "Gato" }, { id: "", nome: "Só o logo" }];
 const SITUACAO = {
   rascunho: { texto: "Rascunho", cor: "#6B7280", dica: "Ainda não foi enviada" },
   conferir: { texto: "Conferindo o envio", cor: "#D97706", dica: "O Resend ainda não confirmou. Atualize em alguns minutos; não envie outra igual." },
   enviada: { texto: "Enviada", cor: "#16A34A", dica: "Já foi para os clientes" },
+  ligada: { texto: "Ligado", cor: "#16A34A", dica: "Sai sozinho quando o gatilho acontece" },
+  desligada: { texto: "Desligado", cor: "#6B7280", dica: "Não sai para ninguém" },
 } as const;
+const GATILHO: Record<string, { quando: string; quem: string }> = {
+  b2b_cadastro: { quando: "Cadastro novo no catálogo de atacado", quem: "quem se cadastrar no catálogo de atacado" },
+};
 const caixa = { width: "100%", minHeight: 34, padding: "6px 10px", border: "1px solid var(--pm-bc)", borderRadius: 8, background: "var(--pm-bg)", color: "var(--pm-t)", font: "inherit" } as const;
 const pessoas = (n: number) => `${n} cliente${n === 1 ? "" : "s"}`;
 
@@ -62,6 +69,8 @@ function EmailMarketing() {
   const q = useQuery({ queryKey: ["email-marketing"], queryFn: () => chamar<Painel>("painel"), retry: false, refetchOnWindowFocus: false });
   const p = q.data;
   const atual = p?.campanhas.find((x) => x.slug === slug);
+  const comuns = p?.campanhas.filter((x) => !x.gatilho) ?? [];
+  const automaticos = p?.campanhas.filter((x) => x.gatilho) ?? [];
 
   return (
     <div className="pm-ui gz-ui w-full flex flex-col gap-5 px-4 md:px-10 py-5" style={{ fontSize: 14 }}>
@@ -83,12 +92,35 @@ function EmailMarketing() {
                 <button type="button" className="gz-btn gz-btn--primary" onClick={() => abrir("nova")}><Plus className="h-4 w-4" /> Nova campanha</button>
               </span>
             </div>
-            {!p.campanhas.length ? <div className="gz-nota py-6">Nenhuma campanha ainda.</div> : (
+            {!!automaticos.length && (
+              <section className="flex flex-col gap-2">
+                <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Automáticos</h2>
+                <div className="overflow-x-auto">
+                  <table className="gz-table" style={{ minWidth: 680 }}>
+                    <thead><tr><th>E-mail</th><th>Situação</th><th>Quando sai</th><th className="r">Enviado para</th></tr></thead>
+                    <tbody>
+                      {automaticos.map((c) => (
+                        <tr key={c.slug}>
+                          <td><button type="button" className="gz-link" style={{ fontWeight: 600, textAlign: "left" }} onClick={() => abrir(c.slug)}>{c.nome}</button><div className="gz-nota">{c.assunto || "Sem assunto"}</div></td>
+                          <td><Situacao s={c.situacao} /></td>
+                          <td>{GATILHO[c.gatilho!]?.quando}{c.fila?.ultimo_envio && <div className="gz-nota">último em {dataHoraBR(c.fila.ultimo_envio)}</div>}</td>
+                          <td className="r">{c.fila?.enviados ? pessoas(c.fila.enviados) : <span className="gz-nota">—</span>}
+                            {!!c.fila?.na_fila && <div className="gz-nota">{c.fila.na_fila} na fila</div>}
+                            {!!c.fila?.com_erro && <div className="gz-nota" style={{ color: "#DC2626" }}>{c.fila.com_erro} não {c.fila.com_erro === 1 ? "saiu" : "saíram"}</div>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+            {!!automaticos.length && <h2 style={{ fontSize: 16, fontWeight: 600, margin: "4px 0 -12px" }}>Campanhas</h2>}
+            {!comuns.length ? <div className="gz-nota py-6">Nenhuma campanha ainda.</div> : (
               <div className="overflow-x-auto">
                 <table className="gz-table" style={{ minWidth: 680 }}>
                   <thead><tr><th>Campanha</th><th>Situação</th><th>Última mudança</th><th className="r">Enviada para</th></tr></thead>
                   <tbody>
-                    {p.campanhas.map((c) => (
+                    {comuns.map((c) => (
                       <tr key={c.slug}>
                         <td><button type="button" className="gz-link" style={{ fontWeight: 600, textAlign: "left" }} onClick={() => abrir(c.slug)}>{c.nome}</button><div className="gz-nota">{c.assunto || "Sem assunto"}</div></td>
                         <td><Situacao s={c.situacao} /></td>
@@ -122,7 +154,10 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
   const [ocupado, setOcupado] = useState<string | null>(null);
   const [confirmar, setConfirmar] = useState<{ nome: string | null; email: string }[] | null>(null);
   const [excluindo, setExcluindo] = useState(false);
-  const travada = !!campanha && (campanha.situacao !== "rascunho" || campanha.no_resend);
+  const auto = campanha?.gatilho ? GATILHO[campanha.gatilho] : undefined;
+  const ligado = campanha?.situacao === "ligada";
+  const [virando, setVirando] = useState(false);
+  const travada = !!campanha && !campanha.gatilho && (campanha.situacao !== "rascunho" || campanha.no_resend);
   const mudou = nome !== salvo.nome || JSON.stringify(c) !== JSON.stringify(salvo.c);
   const set = (d: Partial<Conteudo>) => setC((a) => ({ ...a, ...d }));
   const setPonto = (i: number, d: Partial<Ponto>) => set({ pontos: c.pontos.map((x, j) => (j === i ? { ...x, ...d } : x)) });
@@ -173,6 +208,12 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
     await recarregar();
     toast.success("Campanha excluída.");
   });
+  const virar = () => fazer("ligar", async () => {
+    try {
+      await chamar("ligar", { slug: campanha!.slug, ligar: !ligado });
+      toast.success(ligado ? "E-mail automático desligado." : "E-mail automático ligado.");
+    } finally { setVirando(false); await recarregar(); }
+  });
   const antesSalve = mudou && !travada ? "Salve antes" : undefined;
 
   return (
@@ -182,17 +223,19 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
         {campanha && <Situacao s={campanha.situacao} />}
         {campanha?.enviado_em && <span className="gz-nota">{dataHoraBR(campanha.enviado_em)}{campanha.enviados != null && `, para ${pessoas(campanha.enviados)}`}</span>}
         <span style={{ flex: 1 }} />
-        {campanha && !travada && <button type="button" className="gz-btn gz-btn--text" disabled={!!ocupado} onClick={() => setExcluindo(true)}><Trash2 className="h-4 w-4" /> Excluir</button>}
-        {campanha && <button type="button" className="gz-btn gz-btn--text" disabled={!!ocupado || !!antesSalve} title={antesSalve} onClick={() => void duplicar()}><Copy className="h-4 w-4" /> Duplicar</button>}
+        {campanha && !travada && !auto && <button type="button" className="gz-btn gz-btn--text" disabled={!!ocupado} onClick={() => setExcluindo(true)}><Trash2 className="h-4 w-4" /> Excluir</button>}
+        {campanha && !auto && <button type="button" className="gz-btn gz-btn--text" disabled={!!ocupado || !!antesSalve} title={antesSalve} onClick={() => void duplicar()}><Copy className="h-4 w-4" /> Duplicar</button>}
         {campanha && <button type="button" className="gz-btn gz-btn--outline" disabled={!!ocupado || !!antesSalve} title={antesSalve ?? `Vai só para ${p.meu_email}`} onClick={() => void teste()}>{ocupado === "teste" ? "Enviando…" : "Mandar teste para mim"}</button>}
         {!travada && <button type="button" className={cn("gz-btn", mudou || !campanha ? "gz-btn--primary" : "gz-btn--outline")} disabled={!!ocupado || !mudou || !nome.trim()} title={nome.trim() ? undefined : "Dê um nome para a campanha"} onClick={() => void salvar()}>{ocupado === "salvar" ? "Salvando…" : mudou || !campanha ? "Salvar" : "Salva"}</button>}
         {campanha?.situacao === "rascunho" && p.admin && <button type="button" className="gz-btn gz-btn--primary" disabled={!!ocupado || !!antesSalve || !p.recebem} title={antesSalve ?? (p.recebem ? undefined : "Ninguém aceitou receber ainda")} onClick={() => void conferirLista()}><Send className="h-4 w-4" /> Enviar para {pessoas(p.recebem)}</button>}
+        {auto && p.admin && <button type="button" className={cn("gz-btn", ligado ? "gz-btn--outline" : "gz-btn--primary")} disabled={!!ocupado || !!antesSalve} title={antesSalve} onClick={() => setVirando(true)}><Power className="h-4 w-4" /> {ligado ? "Desligar" : "Ligar"}</button>}
       </div>
+      {auto && <div className="gz-nota">Sai sozinho em até 2 minutos para {auto.quem}, uma vez por e-mail.{ligado && " Mudou o texto? Vale para os próximos assim que salvar."}</div>}
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <fieldset disabled={travada || ocupado === "salvar"} className="flex flex-col gap-4" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           {travada && <span className="gz-nota">Campanha enviada não muda. Para fazer outra parecida, use Duplicar.</span>}
-          <Campo rotulo="Nome da campanha" dica="Só a equipe vê."><input style={caixa} value={nome} maxLength={80} onChange={(e) => setNome(e.target.value)} /></Campo>
+          <Campo rotulo={auto ? "Nome" : "Nome da campanha"} dica="Só a equipe vê."><input style={caixa} value={nome} maxLength={80} onChange={(e) => setNome(e.target.value)} /></Campo>
           <Campo rotulo="Assunto"><input style={caixa} value={c.assunto} maxLength={120} onChange={(e) => set({ assunto: e.target.value })} /></Campo>
           <Campo rotulo="Frase de prévia" dica="Aparece ao lado do assunto na caixa de entrada."><input style={caixa} value={c.previa} maxLength={160} onChange={(e) => set({ previa: e.target.value })} /></Campo>
           <div className="flex flex-col gap-1" role="group" aria-label="Imagem do topo">
@@ -220,7 +263,7 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
             <Campo rotulo="Link do botão"><input style={caixa} type="url" value={c.botao_link} maxLength={400} onChange={(e) => set({ botao_link: e.target.value })} /></Campo>
           </div>
         </fieldset>
-        <Previa c={c} />
+        <Previa c={c} gatilho={campanha?.gatilho ?? null} />
       </div>
 
       <AlertDialog open={!!confirmar} onOpenChange={(o) => { if (!o && ocupado !== "enviar") setConfirmar(null); }}>
@@ -238,6 +281,18 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <AlertDialog open={virando} onOpenChange={(o) => { if (ocupado !== "ligar") setVirando(o); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{ligado ? "Desligar" : "Ligar"} “{campanha?.nome}”?</AlertDialogTitle>
+            <AlertDialogDescription>{ligado ? "Ninguém mais recebe este e-mail até você ligar de novo." : `A partir de agora, ${auto?.quem} recebe este e-mail. Quem já estava cadastrado não recebe. As respostas chegam no e-mail do Renan.`}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={ocupado === "ligar"}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction disabled={ocupado === "ligar"} onClick={(e) => { e.preventDefault(); void virar(); }}>{ligado ? "Desligar" : "Ligar"}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={excluindo} onOpenChange={setExcluindo}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>Excluir “{campanha?.nome}”?</AlertDialogTitle><AlertDialogDescription>O texto se perde. Nada foi enviado aos clientes.</AlertDialogDescription></AlertDialogHeader>
@@ -249,13 +304,13 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
 }
 
 /** E-mail como o cliente vê, montado pela edge function com o que está digitado (salvo ou não). */
-function Previa({ c }: { c: Conteudo }) {
+function Previa({ c, gatilho }: { c: Conteudo; gatilho: string | null }) {
   const [celular, setCelular] = useState(false);
   const [semNome, setSemNome] = useState(false);
   const [alvo, setAlvo] = useState(c);
   useEffect(() => { const t = setTimeout(() => setAlvo(c), 600); return () => clearTimeout(t); }, [c]);
   const q = useQuery({
-    queryKey: ["email-marketing-previa", alvo, semNome], queryFn: () => chamar<{ html: string }>("previa", { conteudo: alvo, sem_nome: semNome }),
+    queryKey: ["email-marketing-previa", alvo, semNome, gatilho], queryFn: () => chamar<{ html: string }>("previa", { conteudo: alvo, sem_nome: semNome, gatilho }),
     retry: false, staleTime: Infinity, gcTime: 60_000, refetchOnWindowFocus: false, placeholderData: (a) => a,
   });
   return (

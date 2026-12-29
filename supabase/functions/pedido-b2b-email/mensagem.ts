@@ -7,13 +7,13 @@ const primeiro = (n: string) => { const p = (n ?? "").trim().split(/\s+/)[0] ?? 
 
 export function mensagem(p: Pedido) {
   const novo = p.status === "novo";
-  const oi = primeiro(p.nome) ? `Oi, ${primeiro(p.nome)}!` : "Oi, tudo bem?";
+  const oi = primeiro(p.nome) ? `Olá, ${primeiro(p.nome)}!` : "Olá!";
   const abre = novo
     ? "Recebemos o seu pedido pelo catálogo de atacado. Confira o resumo abaixo e o PDF em anexo."
     : "Seu pedido está confirmado. O resumo está abaixo e a cópia completa vai no PDF em anexo.";
   const pede = novo
-    ? "Está tudo certo? Responda este e-mail com \"Confirmo\" e a gente segue com o seu pedido. Se quiser mudar algum item ou combinar pagamento e entrega, é só responder também."
-    : "Ficou alguma dúvida? É só responder este e-mail.";
+    ? "Está tudo certo? Responda este e-mail com \"Confirmo\" e seguiremos com o seu pedido. Se quiser mudar algum item ou combinar pagamento e entrega, responda também por aqui."
+    : "Ficou alguma dúvida? Responda este e-mail.";
   const qtd = (i: Pedido["itens"][number]) => emFardo(i) ? `${num(i.qtd, 0)} ${Number(i.qtd) === 1 ? "fardo" : "fardos"} (${num(i.unidades, 0)} un)` : `${num(i.unidades, 0)} un`;
   const conds = [["Pagamento", p.pagamento], ["Frete", p.frete], ["Previsão de entrega", p.previsao]].map(([k, v]) => [k, v || "A combinar"]);
   const assunto = novo ? `Confira o seu pedido ${p.codigo} na Bumi` : `Pedido ${p.codigo} confirmado na Bumi`;

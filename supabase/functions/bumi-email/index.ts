@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: bumi-email v2 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
+// Edge Function: bumi-email v3 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
 //   Tela: /email-marketing. Banco: docs/bumi-email.sql. Promoção só para quem está na view_b2c_email_marketing.
 //
 // Com LOGIN (POST JSON {modulo, ...}); módulo financeiro, e só administrador (todos) no enviar:
@@ -10,6 +10,12 @@
 //   teste    {slug}                manda SÓ para o e-mail de quem está logado, com [TESTE] no assunto
 //   destinatarios                  quem vai receber agora (nome e e-mail)
 //   enviar   {slug, esperado}      dispara para a lista; "esperado" = quantidade que a pessoa viu ao confirmar
+//   ligar    {slug, ligar}         liga ou desliga um e-mail automático (só administrador)
+//
+// AUTOMÁTICOS (v3): linha de bumi_email_campanhas com gatilho. O banco põe na bumi_email_fila quem disparou o gatilho
+// (só com o e-mail ligado) e o cron chama ?fila=1, que manda um por um. b2b_cadastro = cadastro novo no catálogo de atacado:
+// é a resposta a quem acabou de se cadastrar, uma vez por e-mail; não é promoção e não usa a lista da loja.
+//   ?fila=1 não recebe nada de fora: destinatário e texto saem do banco. A chave de idempotência (24 h) impede envio dobrado.
 //
 // Sem login, só com pedido de uso único gravado no banco (bumi_email_pedidos, vale 10 minutos), para manutenção:
 //   ?pedido=<id>, modos conferir | gravar | teste (só para o dono) | arte. NUNCA envia para clientes.
@@ -25,13 +31,19 @@ const REMETENTE = "Bumi Pet Care <oi@envios.bumipet.com.br>";
 const SEGMENTO = "Bumi - aceitaram receber";
 const DONO = "b44568dc-4af6-4ec9-9393-e8f0c28d636d"; // login do Renan: recebe as respostas dos clientes
 const DESCADASTRO = "{{{RESEND_UNSUBSCRIBE_URL}}}";
-const SEM_NOME = "gente boa"; // vai no lugar de {nome} para quem não informou o nome
+const SEM_NOME = "cliente"; // vai no lugar de {nome} para quem não informou o nome
 const LOJA = "https://www.bumipet.com.br/";
 const LOGO = "https://dcdn-us.mitiendanube.com/stores/008/014/425/themes/common/logo-8604472925503378506-1790734321-26eab68018fbd81eda10d546c88574161790734322.png";
 const ARTES: Record<string, { cor: string; alt: string }> = {
-  tamojunto: { cor: "#FF8EED", alt: "Tamo junto! O cachorro da Bumi fazendo joinha" },
-  miau: { cor: "#5BCAED", alt: "Tamo junto! O gato da Bumi" },
+  cachorro: { cor: "#FF8EED", alt: "Rotina descomplicada: o cachorro da Bumi fazendo joinha" },
+  gato: { cor: "#5BCAED", alt: "Rotina descomplicada: o gato da Bumi" },
 };
+const ARTE_ANTIGA: Record<string, string> = { tamojunto: "cachorro", miau: "gato" }; // nomes até 29/dez/2026
+// e-mails automáticos: o que muda no rodapé conforme quem recebe
+const GATILHOS: Record<string, { motivo: string; link: string; rotulo: string }> = {
+  b2b_cadastro: { motivo: "Você recebeu este e-mail porque se cadastrou no catálogo de atacado da Bumi.", link: "https://catalogo.bumipet.com.br/", rotulo: "catalogo.bumipet.com.br" },
+};
+const FILA_POR_HORA = 40; // o cadastro do catálogo é aberto: segura uma enxurrada de robô
 const CORES = ["#FFE000", "#5BCAED", "#26BE67"];
 
 const db = createClient(URL_SB, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -54,10 +66,11 @@ const limpo = (v: unknown, max: number) => String(v ?? "").replace(/\r/g, "").tr
 
 function lerConteudo(v: unknown): Conteudo {
   const o = (v ?? {}) as Record<string, unknown>;
+  const arte = ARTE_ANTIGA[String(o.arte)] ?? String(o.arte);
   const pontos = (Array.isArray(o.pontos) ? o.pontos : []).slice(0, 3)
     .map((p) => ({ titulo: limpo(p?.titulo, 80), texto: limpo(p?.texto, 300) })).filter((p) => p.titulo || p.texto);
   const c = {
-    assunto: limpo(o.assunto, 120).replace(/\n/g, " "), previa: limpo(o.previa, 160).replace(/\n/g, " "), arte: ARTES[String(o.arte)] ? String(o.arte) : "",
+    assunto: limpo(o.assunto, 120).replace(/\n/g, " "), previa: limpo(o.previa, 160).replace(/\n/g, " "), arte: ARTES[arte] ? arte : "",
     titulo: limpo(o.titulo, 120), texto: limpo(o.texto, 4000), pontos_titulo: limpo(o.pontos_titulo, 80), pontos,
     fecho: limpo(o.fecho, 1000), botao_texto: limpo(o.botao_texto, 40), botao_link: limpo(o.botao_link, 400),
   };
@@ -88,10 +101,11 @@ function comUtm(link: string, slug: string) {
   return esc(u.toString());
 }
 
-function montar(c: Conteudo, slug: string) {
+function montar(c: Conteudo, slug: string, gatilho?: string | null) {
   const F = "font-family:Nunito,Arial,Helvetica,sans-serif;color:#000000;";
   const arte = ARTES[c.arte];
-  const inicio = comUtm(LOJA, slug);
+  const auto = gatilho ? GATILHOS[gatilho] : undefined;
+  const inicio = comUtm(auto?.link ?? LOJA, slug);
   const pontos = c.pontos.map((p, i) => `<tr><td style="padding:0 0 12px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${CORES[i % CORES.length]};border:2px solid #000000;border-radius:18px;${F}">
 <tr><td style="padding:16px 20px;">${p.titulo ? `<p style="margin:0 0 4px;font-size:18px;line-height:1.25;font-weight:900;">${rico(p.titulo)}</p>` : ""}${p.texto ? `<p style="margin:0;font-size:15px;line-height:1.5;">${rico(p.texto)}</p>` : ""}</td></tr></table>
@@ -127,11 +141,11 @@ ${c.fecho ? `<tr><td class="lado" style="padding:10px 36px 0;">${paragrafos(c.fe
 ${c.botao_texto && c.botao_link ? `<tr><td align="center" style="padding:10px 32px 8px;">
 <a href="${comUtm(c.botao_link, slug)}" style="display:inline-block;background:#000000;color:#F1E5CA;font-weight:900;font-size:16px;text-decoration:none;padding:14px 30px;border-radius:999px;">${esc(c.botao_texto)}</a>
 </td></tr>` : ""}
-<tr><td class="lado" style="padding:18px 36px 28px;font-size:15px;line-height:1.55;">Com carinho,<br><strong>Equipe Bumi Pet Care</strong></td></tr>
+<tr><td class="lado" style="padding:18px 36px 28px;font-size:15px;line-height:1.55;">Um abraço,<br><strong>Equipe Bumi Pet Care</strong></td></tr>
 <tr><td align="center" style="padding:18px 24px;background:#000000;color:#F1E5CA;font-size:12px;line-height:1.7;border-radius:0 0 20px 20px;">
-<a href="${inicio}" style="color:#FFE000;font-weight:800;text-decoration:none;">bumipet.com.br</a> &nbsp;·&nbsp; <a href="https://www.instagram.com/bumi_pet/" style="color:#FFE000;font-weight:800;text-decoration:none;">@bumi_pet</a><br>
-Você recebeu este e-mail porque se cadastrou para receber novidades da Bumi.<br>
-<a href="${DESCADASTRO}" style="color:#F1E5CA;text-decoration:underline;">Não quero mais receber</a>
+<a href="${inicio}" style="color:#FFE000;font-weight:800;text-decoration:none;">${auto?.rotulo ?? "bumipet.com.br"}</a> &nbsp;·&nbsp; <a href="https://www.instagram.com/bumi_pet/" style="color:#FFE000;font-weight:800;text-decoration:none;">@bumi_pet</a><br>
+${auto ? auto.motivo : `Você recebeu este e-mail porque se cadastrou para receber novidades da Bumi.<br>
+<a href="${DESCADASTRO}" style="color:#F1E5CA;text-decoration:underline;">Não quero mais receber</a>`}
 </td></tr>
 </table>
 </td></tr>
@@ -236,14 +250,17 @@ async function painel() {
   let aviso: string | null = null;
   try { await trazerDescadastros(true); await atualizarSituacao(); }
   catch (e) { console.error(e); aviso = "Não consegui falar com o Resend agora. Os descadastros podem estar desatualizados."; }
-  const [lista, camp, total] = await Promise.all([
+  const [lista, camp, total, fila] = await Promise.all([
     aceitaram(),
-    db.from("bumi_email_campanhas").select("slug,nome,assunto,conteudo,criado_em,atualizado_em,enviando_em,enviado_em,enviados,enviado_por,broadcast_id").order("criado_em", { ascending: false }).limit(200),
+    db.from("bumi_email_campanhas").select("slug,nome,assunto,conteudo,criado_em,atualizado_em,enviando_em,enviado_em,enviados,enviado_por,broadcast_id,gatilho,ligado_em").order("criado_em", { ascending: false }).limit(200),
     db.from("b2c_clientes").select("id", { count: "exact", head: true }),
+    db.from("bumi_email_fila_resumo").select("gatilho,enviados,na_fila,com_erro,ultimo_envio"),
   ]);
   if (camp.error) throw new Error(camp.error.message);
+  if (fila.error) throw new Error(fila.error.message);
   const campanhas = (camp.data ?? []).map(({ broadcast_id, enviando_em, ...c }) => ({
-    ...c, situacao: c.enviado_em ? "enviada" : enviando_em ? "conferir" : "rascunho", no_resend: !!broadcast_id,
+    ...c, ...(c.gatilho ? { fila: (fila.data ?? []).find((f) => f.gatilho === c.gatilho) ?? null } : {}),
+    situacao: c.gatilho ? (c.ligado_em ? "ligada" : "desligada") : c.enviado_em ? "enviada" : enviando_em ? "conferir" : "rascunho", no_resend: !!broadcast_id,
   }));
   return { ok: true, aviso, recebem: lista.length, com_nome: lista.filter((c) => primeiroNome(c.nome)).length, clientes: total.count ?? 0, sem_nome_texto: SEM_NOME, campanhas };
 }
@@ -254,8 +271,10 @@ async function salvar(corpo: Record<string, unknown>) {
   const c = lerConteudo(corpo.conteudo);
   let slug = String(corpo.slug ?? "");
   if (slug) {
+    const { gatilho, ligado_em } = await campanha(slug);
+    if (ligado_em) exigirCompleto(c); // está saindo sozinho: não pode ficar pela metade
     const { data, error } = await db.from("bumi_email_campanhas")
-      .update({ nome, assunto: c.assunto, conteudo: c, html: montar(c, slug), atualizado_em: new Date().toISOString() })
+      .update({ nome, assunto: c.assunto, conteudo: c, html: montar(c, slug, gatilho), atualizado_em: new Date().toISOString() })
       .eq("slug", slug).is("enviando_em", null).is("broadcast_id", null).select("slug");
     if (error) throw new Error(error.message);
     if (!data?.length) throw new Aviso("Esta campanha já foi para o envio e não pode mudar. Duplique para fazer outra.");
@@ -305,6 +324,7 @@ async function prepararLista() {
 async function enviar(slug: unknown, esperado: unknown, quem: string) {
   const c = await campanha(slug);
   exigirCompleto(lerConteudo(c.conteudo));
+  if (c.gatilho) throw new Aviso("Este e-mail é automático: ele sai sozinho, não por aqui.");
   if (!c.html.includes(DESCADASTRO)) throw new Error("campanha sem link de descadastro");
   const agora = await aceitaram();
   if (!agora.length) throw new Aviso("Ninguém na lista aceitou receber.");
@@ -346,6 +366,50 @@ async function enviar(slug: unknown, esperado: unknown, quem: string) {
   return { ok: true, enviados: total };
 }
 
+// ---------------------------------------------------------------- automáticos
+async function ligar(slug: unknown, sim: boolean) {
+  const c = await campanha(slug);
+  if (!c.gatilho) throw new Aviso("Esta campanha não é automática.");
+  if (sim) exigirCompleto(lerConteudo(c.conteudo));
+  const { error } = await db.from("bumi_email_campanhas").update({ ligado_em: sim ? new Date().toISOString() : null }).eq("slug", c.slug);
+  if (error) throw new Error(error.message);
+  return { ok: true };
+}
+async function rodarFila() {
+  const hora = new Date(Date.now() - 3600000).toISOString();
+  const { count, error: e1 } = await db.from("bumi_email_fila").select("id", { count: "exact", head: true }).gte("enviado_em", hora);
+  if (e1) throw new Error(e1.message);
+  const vaga = Math.min(10, FILA_POR_HORA - (count ?? 0));
+  if (vaga <= 0) { console.error("fila: limite por hora"); return { ok: true, enviados: 0 }; }
+  // depois de 20 h a chave de idempotência do Resend está perto de vencer: não tenta mais
+  const { data: fila, error } = await db.from("bumi_email_fila").select("*").is("enviado_em", null).is("desistiu_em", null).lt("tentativas", 6)
+    .lte("proxima_em", new Date().toISOString()).gt("criado_em", new Date(Date.now() - 72000000).toISOString()).order("criado_em").limit(vaga);
+  if (error) throw new Error(error.message);
+  let enviados = 0;
+  for (const f of fila ?? []) {
+    const { data: c } = await db.from("bumi_email_campanhas").select("assunto,html,ligado_em").eq("gatilho", f.gatilho).maybeSingle();
+    if (!c?.ligado_em) continue;
+    const { data: saiu } = await db.from("b2b_clientes").select("id").ilike("email", f.email.replace(/([%_\\])/g, "\\$1")).not("email_descadastrado_em", "is", null).limit(1);
+    if (saiu?.length) { await db.from("bumi_email_fila").update({ desistiu_em: new Date().toISOString(), erro: "pediu para não receber e-mails" }).eq("id", f.id); continue; }
+    // conta a tentativa antes (a próxima fica para 5, 10, 20… min depois); se outra chamada pegou a mesma linha, esta desiste
+    const { data: minha } = await db.from("bumi_email_fila").update({ tentativas: f.tentativas + 1, proxima_em: new Date(Date.now() + 300000 * 2 ** f.tentativas).toISOString() }).eq("id", f.id).eq("tentativas", f.tentativas).is("enviado_em", null).select("id");
+    if (!minha?.length) continue;
+    try {
+      const r = await resend("POST", "/emails", {
+        from: REMETENTE, to: f.email, reply_to: await emailDoDono(), subject: c.assunto, html: preencher(c.html, primeiroNome(f.nome) ?? SEM_NOME),
+      }, { "Idempotency-Key": `auto-${f.id}` });
+      await db.from("bumi_email_fila").update({ enviado_em: new Date().toISOString(), resend_id: r.id, erro: null }).eq("id", f.id);
+      enviados++;
+    } catch (e) {
+      console.error("fila", f.id, e);
+      // endereço recusado não melhora tentando de novo
+      const fim = e instanceof ErroResend && e.status === 422;
+      await db.from("bumi_email_fila").update({ erro: (e as Error).message.slice(0, 300), ...(fim ? { desistiu_em: new Date().toISOString() } : {}) }).eq("id", f.id);
+    }
+  }
+  return { ok: true, enviados };
+}
+
 // ---------------------------------------------------------------- entradas
 async function usuario(req: Request) {
   const c = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } }, auth: { persistSession: false } });
@@ -367,18 +431,21 @@ async function comLogin(req: Request) {
     case "painel": return json({ ...(await painel()), admin: u.admin, meu_email: u.email });
     case "previa": {
       const c = lerConteudo(b.conteudo);
-      return json({ ok: true, html: preencher(montar(c, "previa"), b.sem_nome ? SEM_NOME : u.nome) });
+      return json({ ok: true, html: preencher(montar(c, "previa", GATILHOS[String(b.gatilho)] ? String(b.gatilho) : null), b.sem_nome ? SEM_NOME : u.nome) });
     }
     case "salvar": return json(await salvar(b));
     case "duplicar": { const c = await campanha(b.slug); return json(await salvar({ nome: `${c.nome} (cópia)`.slice(0, 80), conteudo: c.conteudo })); }
     case "excluir": {
-      const { data, error } = await db.from("bumi_email_campanhas").delete().eq("slug", String(b.slug ?? "")).is("broadcast_id", null).is("enviando_em", null).select("slug");
+      const { data, error } = await db.from("bumi_email_campanhas").delete().eq("slug", String(b.slug ?? "")).is("broadcast_id", null).is("enviando_em", null).is("gatilho", null).select("slug");
       if (error) throw new Error(error.message);
       if (!data?.length) throw new Aviso("Campanha que já foi para o Resend fica guardada no histórico.");
       return json({ ok: true });
     }
     case "teste": return json({ ...(await mandarTeste(b.slug, u.email, u.nome, crypto.randomUUID())), para: u.email });
     case "destinatarios": return json({ ok: true, clientes: (await aceitaram()).map((c) => ({ nome: c.nome, email: c.email })) });
+    case "ligar":
+      if (!u.admin) return json({ ok: false, erro: "Só um administrador liga ou desliga um e-mail automático." }, 403);
+      return json(await ligar(b.slug, b.ligar === true));
     case "enviar":
       if (!u.admin) return json({ ok: false, erro: "Só um administrador envia para os clientes." }, 403);
       return json(await enviar(b.slug, b.esperado, u.nomeCompleto));
@@ -413,6 +480,9 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ erro: "não autorizado" }, 401);
   const pedido = new URL(req.url).searchParams.get("pedido");
   if (pedido !== null) return /^[0-9a-f-]{36}$/i.test(pedido) ? await comPedido(pedido, req) : json({ erro: "não autorizado" }, 401);
+  if (new URL(req.url).searchParams.get("fila") === "1") {
+    try { return json(await rodarFila()); } catch (e) { console.error(e); return json({ ok: false }, 500); }
+  }
   try { return await comLogin(req); }
   catch (e) {
     if (e instanceof Aviso) return json({ ok: false, erro: e.message });
