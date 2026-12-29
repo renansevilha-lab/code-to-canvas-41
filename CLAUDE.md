@@ -1373,6 +1373,14 @@ DE UMA VEZ". **Monitoramento (`/monitoramento`, 15/dez):** cada cartão mostra "
 `separacao_log`, senão quem criou a TAG) e o botão "Reimprimir etiquetas" (forçado: Shopee por loja com `forcar=1`, ML/TikTok pedido a
 pedido, na impressora da Separação, com confirmação, e depois a identificadora). A identificadora voltou a sair também em lote de 1 pedido (15/dez; inclusive no automático do painel Lotes do dia, que pulava desde ago). As funções de impressão saíram de `separacao.tsx` para `src/lib/imprimirEtiquetas.ts`.
 
+## 5.5.0.2 Impresso = embalado de novo, no nome de quem imprimiu (29/dez/2026, pedido do dono)
+
+A página de Separação NÃO muda (ordem do dono); mudam o banco, `/monitoramento` e `/historico-separacao`. SQL + desfazer em `docs/separacao-impresso-embalado.sql`, aplicação agendada para 29/dez 22h47 BRT (cron 271 `separacao-impresso-criar`, resultado em `debug_fulfillment` modulo `separacao-impresso-ddl` etapa `resultado`; os dois crons se desagendam).
+- **Banco:** etiqueta `done` → pedido embalado (`trg_impressao_embalar`; erro continua na fila), registro `embalado` com `detalhe.via = impressao_confirmada` no nome de quem imprimiu (`separacao_quem_imprimiu(tag)`; `trg_log_quem_imprimiu` corrige quando a tela grava o nome depois da confirmação) e a TAG fecha sozinha (`separacao_fechar_tag`: status embalada, `finalizada_por` = quem imprimiu, que é o que Devoluções e Resultados leem). Reimpressão pelo Monitoramento (`via monitoramento-reimprimir`) não troca o responsável. "Marcar embalado" segue como reserva.
+- **Telas:** `src/components/separacao/LotesSeparacao.tsx` serve às duas rotas (todos os canais e Multi SKU; antes só Shopee): busca por TAG, pedido, SKU ou produto em 120 dias (bipar a identificadora abre o lote), lote ao lado com responsável, pedidos, reimprimir lote/pedido, linha do tempo; no Histórico, período e aba **Por pessoa** (`separacao_por_pessoa`: embalados × reclamações por item errado, faltando e embalagem). `LotesOuAnterior` mostra a tela anterior enquanto as funções `separacao_lotes`/`separacao_lote_detalhe` não existirem.
+- **Voltar à fila** (`separacao_voltar_fila`, módulo galpao): muda no Tiny (PUT situacao 1) e só com o OK dele devolve o pedido, tira a TAG e anula a etiqueta. Só aparece se `separacao_voltar_ligado()` = true, o que depende do teste com pedido real no Tiny (cron 272, 29/dez 23h02, etapa `teste-voltar`). Falta de estoque só se reporta com o pedido na fila: voltar primeiro, reportar na Separação.
+- TAGs de 17/12 até a virada não têm `finalizada_por`: as reclamações delas saem "Sem responsável registrado". Preencher com quem imprimiu depende do OK do dono.
+
 ## 5.5.0 Embalar sem esperar o Tiny (27/nov/2026, pedido do dono)
 
 Marcar embalado demorava: cada pedido era um `embalar-um` (~0,8 s, PUT no Tiny) e a tela fazia um por vez. Agora a tela chama a RPC
