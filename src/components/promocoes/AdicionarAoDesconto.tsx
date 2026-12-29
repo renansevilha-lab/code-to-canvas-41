@@ -16,6 +16,7 @@ import { supabaseExternal } from "@/integrations/supabase/external-client";
 import {
   FAIXAS_MC, Foto, RED, atualizarCatalogoShopee, sincronizarRecentesShopee, calcMc, chamarPromocoes, corMc, num, passaFaixa, tituloMc, traduzirErroShopee, useTarifaShopee, useCustoTinyAutomatico, AvisoCustoTiny, type McBase,
 } from "./comum";
+import { limitesPeloPeso, type LimitePeso } from "./limitePeso";
 
 // ============================================================================
 // Adicionar produtos a um desconto ("Minha Promoção") — por padrão SÓ os
@@ -191,17 +192,36 @@ export function AdicionarAoDesconto({ shopId, desconto, onFechar, onAdicionou }:
       toast.error("Preço promo precisa ser menor que o cheio", { description: invalidas.slice(0, 5).map((l) => l.sku ?? l.nome).join(", ") });
       return;
     }
+    // limite de compra pelo peso: conta TODAS as opções do anúncio, não só as marcadas
+    let limites: Map<number, LimitePeso>;
+    setSalvando(true);
+    try {
+      limites = await limitesPeloPeso([...new Set(selecionadas.map((l) => l.item_id))].map((id) => ({
+        item_id: id, nome: linhas.find((l) => l.item_id === id)?.nome ?? "",
+        skus: linhas.filter((l) => l.item_id === id).map((l) => l.sku),
+      })));
+    } catch (e) {
+      toast.error("Não consegui calcular o limite de compra pelo peso; nada foi enviado", { description: (e as Error).message });
+      return;
+    } finally { setSalvando(false); }
+    const limiteDe = (itemId: number) => limites.get(itemId)?.limite ?? 1;
+    const porLimite = new Map<number, number>();
+    for (const x of limites.values()) porLimite.set(x.limite, (porLimite.get(x.limite) ?? 0) + 1);
+    const resumoLimites = [...porLimite.entries()].sort((a, b) => (a[0] || 1e9) - (b[0] || 1e9))
+      .map(([lim, n]) => `${n} anúncio(s): ${lim ? `até ${lim} por pedido` : "sem limite"}`).join("\n");
+    const semPeso = [...limites.values()].filter((x) => x.semPeso).length;
     const negativas = selecionadas.filter((l) => { const m = mcDe(l); return m != null && m.mc < 0; }).length;
     if (!window.confirm(
       `Adicionar ${selecionadas.length} produto(s) à promoção "${desconto.discount_name}" na Shopee?\n` +
-      `O preço público muda na hora.${negativas ? `\n\nATENÇÃO: ${negativas} com margem NEGATIVA no preço promo.` : ""}`,
+      `O preço público muda na hora.\n\nLimite de compra pelo peso (pedido de até 30 kg, vale para o anúncio inteiro):\n${resumoLimites}` +
+      `${semPeso ? `\n${semPeso} com opção sem peso no cadastro.` : ""}${negativas ? `\n\nATENÇÃO: ${negativas} com margem NEGATIVA no preço promo.` : ""}`,
     )) return;
 
     const porItem = new Map<number, Linha[]>();
     for (const l of selecionadas) { if (!porItem.has(l.item_id)) porItem.set(l.item_id, []); porItem.get(l.item_id)!.push(l); }
     const itemList = [...porItem.entries()].map(([itemId, ls]) => ls[0].model_id
-      ? { item_id: itemId, purchase_limit: 0, model_list: ls.map((l) => ({ model_id: l.model_id, model_promotion_price: promoDe(l) })) }
-      : { item_id: itemId, purchase_limit: 0, item_promotion_price: promoDe(ls[0]) });
+      ? { item_id: itemId, purchase_limit: limiteDe(itemId), model_list: ls.map((l) => ({ model_id: l.model_id, model_promotion_price: promoDe(l) })) }
+      : { item_id: itemId, purchase_limit: limiteDe(itemId), item_promotion_price: promoDe(ls[0]) });
 
     setSalvando(true);
     const falhas: string[] = [];
