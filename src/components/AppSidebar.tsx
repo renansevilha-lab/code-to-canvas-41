@@ -90,6 +90,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "Pedidos B2B", url: "/pedidos-b2b", icon: Store, modulo: "financeiro" },
       { title: "Clientes B2B", url: "/clientes-b2b", icon: UsersRound, modulo: "financeiro" },
       { title: "Clientes B2C", url: "/clientes-b2c", icon: Users, modulo: "financeiro" },
+      { title: "Entregas da loja", url: "/entregas-loja", icon: Truck, modulo: "galpao" },
       { title: "E-mail marketing", url: "/email-marketing", icon: Mail, modulo: "financeiro" },
       { title: "Tarefas", url: "/tarefas", icon: ListChecks, modulo: "livre" },
       {

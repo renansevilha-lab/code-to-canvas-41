@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: logmanager v5 (28/dez/2026)
+// Edge Function: logmanager v6 (29/dez/2026)
 // ----------------------------------------------------------------------------
 // Entrega no mesmo dia pelo LogManager (transportadora SOS Envios Express), SÓ para os pedidos da loja
 // Nuvemshop (decisão do dono). Docs: logmanager.readme.io. Limite deles: 10 chamadas por minuto.
@@ -7,6 +7,11 @@
 //   POST (sem módulo)          aviso de mudança de status mandado pelo LogManager. Ele não assina a chamada:
 //                              é só um SINAL (quem for usar o status relê o pedido). Não guarda nome nem
 //                              documento de quem recebeu, nem posição.
+//                              Depois de gravar, chama o acompanhar daquele pedido.
+//   ?modulo=acompanhar         relê na LogManager as entregas abertas e faz o que cabe: grava em loja_entregas, marca enviado e
+//                              entregue na Nuvemshop, manda ao cliente os e-mails de coletado e de saiu para entrega (uma vez
+//                              cada) e avisa problema ou atraso no Discord. Roda sem login: só executa a regra fixa.
+//   POST ?modulo=testar-emails manda os dois e-mails, com dados de exemplo, SÓ para o dono.
 //   ?modulo=status[&testar=1]  chave cadastrada? testar=1 (com login) confere se o LogManager aceita a chave.
 //   ?modulo=previa&pedido=     monta o envio com os dados AO VIVO da Nuvemshop e NÃO envia.
 //   POST ?modulo=enviar&pedido= {confirmar:true[, forcar:true]}  cria a entrega UMA vez. Registro "enviando"
@@ -26,6 +31,8 @@
 // Chave: secret LOGMANAGER_API_KEY. verify_jwt = false (o LogManager não manda login).
 // ============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { montarEmail, type TipoEmail } from "./email.ts";
+import { avisosDevidos, emailDevido, eventosDaLoja, lerHistorico, resumir, type Evento, type Resumo } from "./entrega.ts";
 
 const URL_SB = Deno.env.get("SUPABASE_URL")!;
 const sb = createClient(URL_SB, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -72,10 +79,16 @@ async function lm(metodo: string, caminho: string, corpo?: unknown) {
   return { http: r.status, j, txt };
 }
 
-async function pedidoDaLoja(id: string) {
+async function ns(metodo: string, caminho: string, corpo?: unknown) {
   const { data: tk } = await sb.from("oauth_tokens_nuvemshop").select("access_token").eq("store_id", LOJA).maybeSingle();
   if (!tk?.access_token) throw new Error("loja Nuvemshop sem conexão");
-  const r = await fetch(`${NS}/${LOJA}/orders/${id}?aggregates=fulfillment_orders`, { headers: { Authorization: `Bearer ${tk.access_token}`, "User-Agent": UA }, signal: AbortSignal.timeout(15000) });
+  return await fetch(`${NS}/${LOJA}${caminho}`, {
+    method: metodo, signal: AbortSignal.timeout(15000), body: corpo ? JSON.stringify(corpo) : undefined,
+    headers: { Authorization: `Bearer ${tk.access_token}`, "User-Agent": UA, ...(corpo ? { "Content-Type": "application/json" } : {}) },
+  });
+}
+async function pedidoDaLoja(id: string) {
+  const r = await ns("GET", `/orders/${id}?aggregates=fulfillment_orders`);
   if (r.status === 404) throw new Error("pedido não encontrado na loja Nuvemshop");
   if (!r.ok) throw new Error(`a Nuvemshop respondeu HTTP ${r.status}`);
   return await r.json();
@@ -222,6 +235,138 @@ async function registro(id: string) {
 }
 const mascara = (c: any) => ({ ...c, nomeComprador: c.nomeComprador ? c.nomeComprador.split(" ")[0] + " …" : "", enderecoEntrega: c.enderecoEntrega ? "(preenchido)" : "", enderecoEntregaNumero: c.enderecoEntregaNumero ? "(preenchido)" : "", enderecoEntregaComplemento: c.enderecoEntregaComplemento ? "(preenchido)" : "", telefoneComprador: c.telefoneComprador ? `(${c.telefoneComprador.length} dígitos)` : "", cepEntrega: c.cepEntrega ? c.cepEntrega.slice(0, 5) + "-…" : "" });
 
+// ---------------------------------------------------------------- acompanhamento da entrega
+const DONO = "b44568dc-4af6-4ec9-9393-e8f0c28d636d"; // login do dono: recebe as respostas dos clientes
+const REMETENTE = "Bumi Pet Care <oi@envios.bumipet.com.br>";
+async function emailDoDono(): Promise<string> {
+  const { data, error } = await sb.auth.admin.getUserById(DONO);
+  if (error || !data.user?.email) throw new Error("não achei o e-mail do dono da conta");
+  return data.user.email;
+}
+async function resend(corpo: Record<string, unknown>, chave: string): Promise<{ ok: boolean; id?: string; definitivo?: boolean; erro?: string }> {
+  try {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST", signal: AbortSignal.timeout(15000), body: JSON.stringify({ from: REMETENTE, reply_to: await emailDoDono(), ...corpo }),
+      headers: { Authorization: `Bearer ${(Deno.env.get("RESEND_API_KEY") ?? "").trim()}`, "Content-Type": "application/json", "Idempotency-Key": chave },
+    });
+    const j: any = await r.json().catch(() => ({}));
+    if (r.ok) return { ok: true, id: j.id };
+    return { ok: false, definitivo: r.status >= 400 && r.status < 500 && ![409, 429].includes(r.status), erro: `Resend ${r.status} ${texto(j?.name)}` };
+  } catch (e) { return { ok: false, erro: curto((e as Error).message, 120)! }; }
+}
+const primeiroNome = (v: unknown) => { const n = texto(v).split(/\s+/)[0] ?? ""; return /^[\p{L}'-]{2,20}$/u.test(n) ? n[0].toUpperCase() + n.slice(1).toLowerCase() : ""; };
+function dadosDoEmail(o: any, rastreio: string) {
+  const e = o.shipping_address || {};
+  return {
+    numero: String(o.number), nome: primeiroNome(e.name || o.contact_name), rastreio,
+    endereco: [[texto(e.address), texto(e.number), texto(e.floor)].filter(Boolean).join(", "), [texto(e.locality), [texto(e.city), uf(e.province)].filter(Boolean).join("/")].filter(Boolean).join(" · ")].filter(Boolean),
+  };
+}
+
+/** Um e-mail de cada tipo por pedido: a linha é reservada no banco ANTES do envio, e a chave de idempotência cobre a repetição. */
+async function mandarEmail(pedido: number, tipo: TipoEmail, o: any, rastreio: string): Promise<string> {
+  const para = texto(o.contact_email || o.customer?.email).toLowerCase();
+  const { data: ja, error } = await sb.from("loja_entrega_emails").select("tipo, estado, tentativas, em").eq("pedido_id", pedido);
+  if (error) throw new Error("não consegui ler os e-mails do pedido");
+  if (tipo === "coletado" && ja?.some((x: any) => x.tipo === "em_rota")) return "fora de ordem";
+  const ant = ja?.find((x: any) => x.tipo === tipo);
+  if (ant) {
+    const repetir = ant.tentativas < 4 && ((ant.estado === "erro" && Date.now() - Date.parse(ant.em) > 240_000) || (ant.estado === "enviando" && Date.now() - Date.parse(ant.em) > 180_000));
+    if (!repetir) return ant.estado;
+    const { data: meu } = await sb.from("loja_entrega_emails").update({ estado: "enviando", tentativas: ant.tentativas + 1, em: new Date().toISOString() }).eq("pedido_id", pedido).eq("tipo", tipo).eq("tentativas", ant.tentativas).select("tipo");
+    if (!meu?.length) return "outra rodada";
+  } else {
+    const valido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(para);
+    const { error: e2 } = await sb.from("loja_entrega_emails").insert({ pedido_id: pedido, tipo, estado: valido ? "enviando" : "pulado", erro: valido ? null : "pedido sem e-mail" });
+    if (e2 || !valido) return e2 ? "outra rodada" : "sem e-mail";
+  }
+  const m = montarEmail(tipo, dadosDoEmail(o, rastreio));
+  const r = await resend({ to: para, subject: m.assunto, html: m.html, text: m.texto }, `entrega-${pedido}-${tipo}`);
+  await sb.from("loja_entrega_emails").update({ estado: r.ok ? "enviado" : r.definitivo ? "pulado" : "erro", resend_id: r.id ?? null, erro: r.erro ?? null, em: new Date().toISOString() }).eq("pedido_id", pedido).eq("tipo", tipo);
+  return r.ok ? "enviado" : r.erro ?? "erro";
+}
+
+/** Marca enviado e entregue na Nuvemshop. O aviso da própria loja fica desligado: quem escreve ao cliente são os nossos e-mails. */
+async function atualizarLoja(linha: any, r: Resumo, h: Evento[], o: any, espera: number) {
+  const muda: Record<string, unknown> = { loja_tentado_em: new Date().toISOString() };
+  const f = (Array.isArray(o.fulfillments) ? o.fulfillments : [])[0];
+  if (!f?.id || o.status === "cancelled" || !r.coletado_em) return {};
+  const base = `/orders/${linha.pedido_id}/fulfillment-orders/${encodeURIComponent(String(f.id))}`;
+  const feitos: string[] = [...(linha.loja_eventos || [])];
+  let st = texto(f.status).toUpperCase();
+  const falhou = async (x: Response) => {
+    const t = (await x.text()).replace(/<[^>]*>/g, " ").slice(0, 160);
+    return [401, 403].includes(x.status) ? `o app não tem permissão para marcar o envio na Nuvemshop (${t.trim()})` : `a Nuvemshop respondeu HTTP ${x.status}: ${t}`;
+  };
+  if (["UNPACKED", "IN_PREPARATION", "PACKED"].includes(st)) {
+    const x = await ns("PATCH", base, { status: "DISPATCHED", tracking_info: { code: linha.ref, url: linha.rastreio, notify_customer: false } });
+    if (!x.ok) return { ...muda, loja_erro: await falhou(x) };
+    st = "DISPATCHED"; muda.loja_em = new Date().toISOString();
+  }
+  for (const ev of eventosDaLoja(h, espera)) {
+    if (feitos.includes(ev.chave) || st !== "DISPATCHED") continue;
+    const x = await ns("POST", `${base}/tracking-events`, { status: ev.status, description: ev.texto, happened_at: ev.em });
+    if (!x.ok) return { ...muda, loja_status: st, loja_eventos: feitos, loja_erro: await falhou(x) };
+    feitos.push(ev.chave); muda.loja_em = new Date().toISOString();
+    if (ev.status === "delivered") st = "DELIVERED";
+  }
+  return { ...muda, loja_status: st, loja_eventos: feitos, loja_erro: null };
+}
+
+async function acompanhar(soRef?: string) {
+  const { data: cfg, error: eCfg } = await sb.from("loja_entrega_config").select("emails_desde, atualizar_loja, espera_rota_min").eq("id", 1).single();
+  if (eCfg) throw new Error("não consegui ler a configuração das entregas");
+  // entregas criadas que ainda não estão na tabela
+  const { data: env, error: eEnv } = await sb.from("debug_fulfillment").select("etapa, resultado").eq("modulo", MOD).eq("resultado->>estado", "enviado").gte("criado_em", new Date(Date.now() - 30 * 86400_000).toISOString()).limit(1000);
+  if (eEnv) throw new Error("não consegui ler os envios");
+  if (env?.length) {
+    const { error } = await sb.from("loja_entregas").upsert(env.map((x: any) => ({ pedido_id: Number(x.etapa), numero: Number(x.resultado.numero), ref: x.resultado.ref, rastreio: x.resultado.rastreio })), { onConflict: "pedido_id", ignoreDuplicates: true });
+    if (error) throw new Error("não consegui registrar as entregas");
+  }
+  let q = sb.from("loja_entregas").select("*");
+  if (soRef) q = q.eq("ref", soRef);
+  else q = q.or(`encerrado_em.is.null,and(loja_erro.not.is.null,loja_tentado_em.lt."${new Date(Date.now() - 3600_000).toISOString()}")`).gte("criado_em", new Date(Date.now() - 45 * 86400_000).toISOString());
+  const { data: linhas, error } = await q.order("lido_em", { ascending: true, nullsFirst: true }).limit(4); // limite deles: 10 chamadas por minuto
+  if (error) throw new Error("não consegui ler as entregas abertas");
+  const saida: any[] = [];
+  for (const l of linhas || []) {
+    const agora = new Date().toISOString();
+    try {
+      const x = await lm("GET", `/api/integrations/erp/shipment/${encodeURIComponent(l.ref)}`);
+      if (x.http !== 200) { await sb.from("loja_entregas").update({ lido_em: agora, erro: `a LogManager respondeu HTTP ${x.http}` }).eq("pedido_id", l.pedido_id); saida.push({ http: x.http }); continue; }
+      const h = lerHistorico(x.j?.status), r = resumir(h);
+      const o = await pedidoDaLoja(String(l.pedido_id));
+      const { data: np } = await sb.from("nuvemshop_pedidos").select("pago_em, entrega_max:raw->envio->>entrega_max").eq("id", l.pedido_id).maybeSingle();
+      const { data: prazo } = np?.pago_em ? await sb.rpc("loja_prazo_entrega", { p_pago: np.pago_em, p_max: (np as any).entrega_max ?? null }) : { data: null };
+      const muda: Record<string, unknown> = {
+        status: r.status, status_em: r.status_em, coletado_em: r.coletado_em, em_rota_em: r.em_rota_em, entregue_em: r.entregue_em, historico: h,
+        previsao: /^\d{4}-\d{2}-\d{2}/.test(texto(x.j?.order?.date_estimated_delivery)) ? texto(x.j.order.date_estimated_delivery).slice(0, 10) : null,
+        prazo: prazo ?? null, encerrado_em: r.encerrado ? l.encerrado_em ?? agora : null, lido_em: agora, erro: null,
+      };
+      if (cfg.atualizar_loja) {
+        try { Object.assign(muda, await atualizarLoja(l, r, h, o, cfg.espera_rota_min)); }
+        catch (e) { Object.assign(muda, { loja_tentado_em: agora, loja_erro: curto((e as Error).message, 200) }); }
+      }
+      const { error: eU } = await sb.from("loja_entregas").update(muda).eq("pedido_id", l.pedido_id);
+      if (eU) throw new Error("não consegui gravar a entrega");
+      const tipo = o.status === "cancelled" ? null : emailDevido(r, cfg.emails_desde, cfg.espera_rota_min);
+      const email = tipo ? `${tipo}: ${await mandarEmail(l.pedido_id, tipo, o, l.rastreio ?? "")}` : null;
+      for (const a of o.status === "cancelled" ? [] : avisosDevidos(r, prazo ?? null, l.avisos || [])) {
+        // reserva o aviso antes de mandar: duas rodadas juntas não repetem
+        const { data: meu } = await sb.from("loja_entregas").update({ avisos: [...(l.avisos || []), a.chave] }).eq("pedido_id", l.pedido_id).not("avisos", "cs", `{"${a.chave}"}`).select("pedido_id");
+        if (!meu?.length) continue;
+        l.avisos = [...(l.avisos || []), a.chave];
+        await fetch(`${URL_SB}/functions/v1/discord-notify`, {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` }, signal: AbortSignal.timeout(8000),
+          body: JSON.stringify({ canal: "pedidos", nivel: a.nivel, titulo: `Entrega da loja: pedido ${l.numero}`, descricao: `${a.texto}\nRastreio: ${l.rastreio}` }),
+        }).catch(() => null);
+      }
+      saida.push({ status: r.status, loja: (muda.loja_status as string) ?? null, loja_erro: muda.loja_erro ?? null, email });
+    } catch (e) { await sb.from("loja_entregas").update({ lido_em: agora, erro: curto((e as Error).message, 200) }).eq("pedido_id", l.pedido_id); saida.push({ erro: curto((e as Error).message, 200) }); }
+  }
+  return { ok: true, lidas: saida.length, resultado: saida };
+}
+
 async function avisoDeStatus(req: Request) {
   const txt = await req.text();
   if (txt.length > 6000) return json({ ok: false, erro: "corpo grande demais" }, 413);
@@ -233,7 +378,11 @@ async function avisoDeStatus(req: Request) {
     modulo: "logmanager-status", etapa: pedido, status_http: 200,
     resultado: { status, processado_em: curto(b.processedAt, 25), tem_comprovante: !!b.url_comprovante },
   });
-  return error ? json({ ok: false, erro: "não gravei o aviso" }, 500) : json({ ok: true });
+  if (error) return json({ ok: false, erro: "não gravei o aviso" }, 500);
+  // o aviso não é assinado: a situação de verdade é relida na LogManager, e só se o pedido for nosso
+  const tarefa = acompanhar(pedido).catch((e) => console.error("acompanhar", e));
+  (globalThis as any).EdgeRuntime?.waitUntil?.(tarefa);
+  return json({ ok: true });
 }
 
 Deno.serve(async (req) => {
@@ -251,6 +400,8 @@ Deno.serve(async (req) => {
       return json({ ...r, resultado: (r.resultado || []).map((x: any) => x.aprovado ? "aprovado" : x.faria ? "aprovaria" : x.motivo) });
     }
 
+    if (modulo === "acompanhar") return temChave ? json(await acompanhar()) : json({ ok: false, erro: "falta a chave" }, 503);
+
     const q = await quem(req);
     if (!q) return json({ ok: false, erro: "entre no sistema com um usuário do galpão" }, 401);
     if (!temChave) return json({ ok: false, erro: "falta a chave LOGMANAGER_API_KEY no Supabase" }, 503);
@@ -258,6 +409,15 @@ Deno.serve(async (req) => {
     if (modulo === "status") {
       const r = await lm("GET", "/api/integrations/erp/shipment/NS-teste-de-chave");
       return json({ ok: true, chave_cadastrada: true, http: r.http, chave_aceita: ![401, 403].includes(r.http), resposta: curto(r.j ? JSON.stringify(r.j) : r.txt.replace(/<[^>]*>/g, " "), 200) });
+    }
+
+    if (modulo === "testar-emails") {
+      const para = await emailDoDono(), res: any[] = [];
+      for (const tipo of ["coletado", "em_rota"] as const) {
+        const m = montarEmail(tipo, { numero: "1042", nome: "Renan", rastreio: "https://www.bumipet.com.br/", endereco: ["Rua de Exemplo, 100, Apto 12", "Centro · São Paulo/SP"] });
+        res.push(await resend({ to: para, subject: `[TESTE] ${m.assunto}`, html: m.html, text: m.texto }, `teste-${tipo}-${crypto.randomUUID()}`));
+      }
+      return json({ ok: res.every((x) => x.ok), resultado: res.map((x) => x.ok ? "enviado" : x.erro) });
     }
 
     let id = texto(u.searchParams.get("pedido"));
