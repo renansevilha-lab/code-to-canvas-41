@@ -42,6 +42,7 @@ const SITUACAO = {
 } as const;
 const GATILHO: Record<string, { quando: string; quem: string }> = {
   b2b_cadastro: { quando: "Cadastro novo no catálogo de atacado", quem: "quem se cadastrar no catálogo de atacado" },
+  cashback_compra: { quando: "Cashback de compra na loja: um cliente por vez, colocado à mão", quem: "o cliente que for colocado na fila" },
 };
 const caixa = { width: "100%", minHeight: 34, padding: "6px 10px", border: "1px solid var(--pm-bc)", borderRadius: 8, background: "var(--pm-bg)", color: "var(--pm-t)", font: "inherit" } as const;
 const pessoas = (n: number) => `${n} cliente${n === 1 ? "" : "s"}`;

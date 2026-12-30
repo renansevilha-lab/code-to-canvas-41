@@ -76,5 +76,10 @@ $c$);
 -- drop function public.bumi_email_de_cadastro_b2b(); drop view public.bumi_email_fila_resumo; drop table public.bumi_email_fila;
 -- delete from public.bumi_email_campanhas where gatilho is not null; (as duas colunas podem ficar)
 
+-- ============ PARTE 4 (migração bumi_email_cashback, 30/dez/2026): cashback individual ============
+alter table public.bumi_email_campanhas drop constraint bumi_email_campanhas_gatilho_check;
+alter table public.bumi_email_campanhas add constraint bumi_email_campanhas_gatilho_check check (gatilho in ('b2b_cadastro','cashback_compra'));
+-- regras do dono: 10% do valor pago em produtos, 30 dias, compra mínima de R$ 49, cupom de um uso criado no painel da loja.
+
 -- DESFAZER:
 -- drop table public.bumi_email_pedidos; drop table public.bumi_email_campanhas; apagar o bucket bumi-email no painel.

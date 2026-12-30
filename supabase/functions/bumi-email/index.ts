@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: bumi-email v3 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
+// Edge Function: bumi-email v4 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
 //   Tela: /email-marketing. Banco: docs/bumi-email.sql. Promoção só para quem está na view_b2c_email_marketing.
 //
 // Com LOGIN (POST JSON {modulo, ...}); módulo financeiro, e só administrador (todos) no enviar:
@@ -42,6 +42,8 @@ const ARTE_ANTIGA: Record<string, string> = { tamojunto: "cachorro", miau: "gato
 // e-mails automáticos: o que muda no rodapé conforme quem recebe
 const GATILHOS: Record<string, { motivo: string; link: string; rotulo: string }> = {
   b2b_cadastro: { motivo: "Você recebeu este e-mail porque se cadastrou no catálogo de atacado da Bumi.", link: "https://catalogo.bumipet.com.br/", rotulo: "catalogo.bumipet.com.br" },
+  // cashback da loja (30/dez/2026): ninguém entra sozinho; a linha da fila é posta à mão, com o sim do dono, porque o cupom é de uma pessoa só
+  cashback_compra: { motivo: "Você recebeu este e-mail porque comprou na loja da Bumi. Para não receber outros, responda a esta mensagem pedindo para sair.", link: LOJA, rotulo: "bumipet.com.br" },
 };
 const FILA_POR_HORA = 40; // o cadastro do catálogo é aberto: segura uma enxurrada de robô
 const CORES = ["#FFE000", "#5BCAED", "#26BE67"];
@@ -391,6 +393,10 @@ async function rodarFila() {
     if (!c?.ligado_em) continue;
     const { data: saiu } = await db.from("b2b_clientes").select("id").ilike("email", f.email.replace(/([%_\\])/g, "\\$1")).not("email_descadastrado_em", "is", null).limit(1);
     if (saiu?.length) { await db.from("bumi_email_fila").update({ desistiu_em: new Date().toISOString(), erro: "pediu para não receber e-mails" }).eq("id", f.id); continue; }
+    if (f.gatilho === "cashback_compra") {
+      const { data: fora } = await db.from("b2c_clientes").select("id").ilike("email", f.email.replace(/([%_\\])/g, "\\$1")).not("email_descadastrado_em", "is", null).limit(1);
+      if (fora?.length) { await db.from("bumi_email_fila").update({ desistiu_em: new Date().toISOString(), erro: "pediu para não receber e-mails" }).eq("id", f.id); continue; }
+    }
     // conta a tentativa antes (a próxima fica para 5, 10, 20… min depois); se outra chamada pegou a mesma linha, esta desiste
     const { data: minha } = await db.from("bumi_email_fila").update({ tentativas: f.tentativas + 1, proxima_em: new Date(Date.now() + 300000 * 2 ** f.tentativas).toISOString() }).eq("id", f.id).eq("tentativas", f.tentativas).is("enviado_em", null).select("id");
     if (!minha?.length) continue;
