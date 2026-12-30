@@ -486,7 +486,7 @@ function ReposicaoTab({
     const termo = busca.trim().toLowerCase();
     const ids = idsQ.data;
     const lista = rows.filter((r) => {
-      if (somenteSugestao && num(r.sugestao_envio) <= 0) return false;
+      if (somenteSugestao && num(r.necessidade) <= 0) return false;
       if (!termo) return true;
       return (
         (r.produto ?? "").toLowerCase().includes(termo) ||
@@ -533,7 +533,8 @@ function ReposicaoTab({
     const k = rowKey(r);
     if (qtd[k] !== undefined) return qtd[k];
     const cx = caixaDe(r);
-    return cx ? arredondarCaixa(num(r.sugestao_envio), cx.un, num(r.estoque_empresa)) : num(r.sugestao_envio);
+    // a recomendação não depende do saldo do Tiny (30/dez/2026): falta no galpão é aviso
+    return cx ? arredondarCaixa(num(r.necessidade), cx.un, Infinity) : num(r.necessidade);
   };
 
   const selecionadas = useMemo(
@@ -546,7 +547,7 @@ function ReposicaoTab({
     let abaixo = 0, sugeridas = 0;
     for (const r of filtradas) {
       if (num(r.cobertura_atual_dias) < num(r.cobertura_alvo_dias)) abaixo++;
-      sugeridas += num(r.sugestao_envio);
+      sugeridas += num(r.necessidade);
     }
     return { abaixo, sugeridas };
   }, [filtradas]);
@@ -690,7 +691,7 @@ function ReposicaoTab({
                         {formatNumber(num(r.necessidade))}
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums font-mono text-[13px] font-semibold">
-                        {formatNumber(num(r.sugestao_envio))}
+                        {formatNumber(num(r.necessidade))}
                       </td>
                       <td className="px-3 py-2 text-right">
                         <Input

@@ -100,3 +100,31 @@ export function SeloAsin({ a, extra }: { a: AsinAmz; extra?: number }) {
     </button>
   );
 }
+
+// Código do produto no Full do Mercado Livre (inventory_id, ex.: VXQW74416) por conta × SKU nosso, para copiar ao
+// montar o envio no painel do ML (pedido do dono, 29/dez/2026). Fonte: estoque_fulfillment (fulfillment-sync).
+// O mesmo SKU pode ter mais de um código na conta (catálogo + anúncio antigo): o de mais estoque no CD vem primeiro.
+export function useCodigosMl(ligado: boolean) {
+  return useQuery({
+    queryKey: ["reposicao-codigos-ml"],
+    enabled: ligado,
+    staleTime: 30 * 60_000,
+    queryFn: async (): Promise<Map<string, string[]>> => {
+      const linhas = await lerTudo<{ shop_id: number; sku: string | null; sku_marketplace: string; sellable: number | null; reserved: number | null; in_transit: number | null }>((de, ate) =>
+        supabaseExternal.from("estoque_fulfillment").select("shop_id, sku, sku_marketplace, sellable, reserved, in_transit").eq("marketplace", "mercadolivre").range(de, ate));
+      const porChave = new Map<string, { cod: string; tot: number }[]>();
+      for (const e of linhas) {
+        if (!e.sku || !e.sku_marketplace) continue;
+        const k = chaveAsin(e.shop_id, e.sku);
+        const lista = porChave.get(k) ?? [];
+        const tot = (e.sellable ?? 0) + (e.reserved ?? 0) + (e.in_transit ?? 0);
+        const ja = lista.find((x) => x.cod === e.sku_marketplace);
+        if (ja) ja.tot += tot; else lista.push({ cod: e.sku_marketplace, tot });
+        porChave.set(k, lista);
+      }
+      const mapa = new Map<string, string[]>();
+      for (const [k, lista] of porChave) mapa.set(k, lista.sort((a, b) => b.tot - a.tot || a.cod.localeCompare(b.cod)).map((x) => x.cod));
+      return mapa;
+    },
+  });
+}

@@ -1,12 +1,13 @@
 import { type CSSProperties, Fragment, type ReactNode, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { LOGO, idade, int } from "@/components/dashboard/formato";
 import { NOME_EMP, type EmpF } from "@/components/fulfillment/ui/Cabecalho";
 import { MargemFullCell, chaveMargem, type MargemFull } from "@/components/fulfillment/MargemFull";
 import { arredondarCaixa, chaveCaixa, type CaixaSku } from "@/components/fulfillment/CaixaReposicao";
 import { ModelosCaixaAmazon } from "@/components/fulfillment/ModelosCaixaAmazon";
-import { SeloAsin, asinsDistintos, chaveAsin, copiarAsin, useAsinsAmazon } from "@/components/fulfillment/AsinReposicao";
+import { SeloAsin, asinsDistintos, chaveAsin, copiarAsin, useAsinsAmazon, useCodigosMl } from "@/components/fulfillment/AsinReposicao";
 
 // ============================================================================
 // Fulfillment › Reposição no padrão do design (Claude Design,
@@ -29,30 +30,39 @@ export interface LinhaRepo {
 }
 
 type Col = "produto" | "canal" | "vendas" | "mc" | "cd" | "cobertura" | "sugestao" | "tiny";
-type Grupo = "u" | "s" | "o";
 
 const MONO = "pm-mono";
 const n = (v: unknown) => { const x = typeof v === "number" ? v : parseFloat(String(v ?? "")); return Number.isFinite(x) ? x : 0; };
 const chave = (r: LinhaRepo) => `${r.marketplace}|${r.shop_id ?? 0}|${r.sku}`;
 const EMP_SHOP: Record<number, string> = { 522186766: "ACZ Pet", 1107117809: "ACZ Pet", 900001: "ACZ Pet", 759046323: "SVL Store", 1299638625: "SVL Store", 900002: "SVL Store" };
 const empDe = (r: LinhaRepo) => r.empresa ?? EMP_SHOP[r.shop_id ?? 0] ?? null;
+const MKT_NOME: Record<string, string> = { amazon: "Amazon", mercadolivre: "Mercado Livre", shopee: "Shopee" };
 const MKT_CURTO: Record<string, string> = { amazon: "Amazon", mercadolivre: "ML", shopee: "Shopee" };
 const contaDe = (r: LinhaRepo) => `${MKT_CURTO[r.marketplace] ?? r.marketplace} ${empDe(r) === "SVL Store" ? (r.marketplace === "shopee" ? "Bumi" : "SVL") : r.marketplace === "shopee" ? "Ottz" : "ACZ"}`;
 const d1 = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const pct = (v: number) => `${(v * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`;
 const logo = (mkt: string, px: number): CSSProperties => ({ display: "inline-block", width: px, height: px, borderRadius: 3, flex: "none", boxShadow: "0 0 0 1px var(--pm-b)", background: LOGO[mkt] ? `#fff url(${LOGO[mkt]}) center/contain no-repeat` : "var(--pm-s2)" });
 const selo: CSSProperties = { fontSize: 10.5, fontWeight: 600, padding: "1px 6px", borderRadius: 4, border: "1px solid var(--pm-bs)", color: "var(--pm-t2)", whiteSpace: "nowrap", flex: "none" };
-const GRADE = "28px minmax(220px,1.6fr) 150px 70px 100px 128px 150px 62px 128px 116px 30px";
-const POR_PAGINA = 40;
+const seloP: CSSProperties = { fontSize: 11, color: "var(--pm-t2)", padding: "0 6px", borderRadius: 5, border: "1px solid var(--pm-bs)", whiteSpace: "nowrap", flex: "none" };
+/** Recomendação de envio = a necessidade inteira (o que falta para a cobertura-alvo), mesmo sem saldo no
+ *  depósito Geral do Tiny (pedido do dono, 30/dez/2026). A view corta a sugestao_envio pelo saldo do Tiny;
+ *  aqui a falta no galpão vira aviso, não zera a recomendação. */
+const sugDe = (r: LinhaRepo) => n(r.necessidade);
+
+// Uma conta por vez (30/dez/2026, layout aprovado pelo dono): abas por conta, uma tabela de 8 colunas com
+// filtros, galpão em selo. Margem, modelo de caixa e ASINs ficam no detalhe do produto.
+const GRADE = "28px minmax(260px,1fr) 84px 140px 150px 100px 104px 156px";
+const POR_PAGINA = 60;
+const ORDEM_MKT = ["mercadolivre", "amazon", "shopee"];
+
+type Filtro = "rec" | "urg" | "falta" | "ok";
 
 /** abaixo disto é urgente: 7 dias, ou o prazo até um envio novo chegar ao CD (o que for maior) */
 const limiteUrgente = (r: LinhaRepo) => Math.max(7, n(r.prazo_envio_dias));
-function grupoDe(r: LinhaRepo): Grupo {
-  const vende = n(r.und_dia) > 0;
-  if (vende && (n(r.estoque_full) <= 0 || n(r.cobertura_atual_dias) < limiteUrgente(r))) return "u";
-  if (n(r.sugestao_envio) > 0) return "s";
-  return "o";
-}
+/** Urgente = vende e acaba antes do limite, JÁ contando o que está a caminho e em envio aberto (a
+ *  cobertura_atual_dias da view soma CD + trânsito + envio aberto). Zerado no CD com envio aberto que
+ *  cobre não é mais urgente (regra nova, 30/dez/2026). */
+const ehUrgente = (r: LinhaRepo) => n(r.und_dia) > 0 && r.cobertura_atual_dias != null && n(r.cobertura_atual_dias) < limiteUrgente(r);
+const contaKey = (r: LinhaRepo) => `${r.marketplace}|${empDe(r) ?? ""}`;
 
 export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, planos, onAmazon, onNovoEnvio }: {
   rows: LinhaRepo[];
@@ -68,14 +78,20 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
   const [sel, setSel] = useState<Record<string, boolean>>({});
   const [qtd, setQtd] = useState<Record<string, number>>({});
   const [ordem, setOrdem] = useState<{ col: Col; dir: 1 | -1 } | null>(null);
-  const [abertos, setAbertos] = useState<Record<Grupo, boolean>>({ u: true, s: true, o: false });
-  const [limite, setLimite] = useState<Record<Grupo, number>>({ u: POR_PAGINA, s: POR_PAGINA, o: POR_PAGINA });
+  const [conta, setConta] = useState<string | null>(null);
+  const [filtro, setFiltro] = useState<Filtro>("rec");
+  const [limite, setLimite] = useState(POR_PAGINA);
   const [exp, setExp] = useState<string | null>(null);
   const [painel, setPainel] = useState(false);
   const [modelos, setModelos] = useState<number | null>(null);
 
   const temAmazon = rows.some((r) => r.marketplace === "amazon");
   const { data: asins } = useAsinsAmazon(temAmazon);
+  const temMl = rows.some((r) => r.marketplace === "mercadolivre");
+  const { data: codigosMl } = useCodigosMl(temMl);
+  const codigosMlDe = (r: LinhaRepo) => (r.marketplace === "mercadolivre" ? codigosMl?.get(chaveAsin(r.shop_id, r.sku)) ?? [] : []);
+  /** o código que vai para a área de transferência: no Mercado Livre o código do Full; nos outros, o SKU */
+  const codigoCopia = (r: LinhaRepo) => codigosMlDe(r)[0] ?? r.sku;
   const asinsDe = (r: LinhaRepo) => (r.marketplace === "amazon" ? asinsDistintos(asins?.get(chaveAsin(r.shop_id, r.sku))) : []);
   const caixaDe = (r: LinhaRepo) => (r.marketplace === "amazon" ? caixas?.get(chaveCaixa(r.shop_id, r.sku)) : undefined);
   const margemDe = (r: LinhaRepo) => margens?.get(chaveMargem(r.shop_id, r.sku));
@@ -83,7 +99,34 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
     const k = chave(r);
     if (qtd[k] !== undefined) return qtd[k];
     const cx = caixaDe(r);
-    return cx ? arredondarCaixa(n(r.sugestao_envio), cx.un, n(r.estoque_empresa)) : n(r.sugestao_envio);
+    return cx ? arredondarCaixa(sugDe(r), cx.un, Infinity) : sugDe(r);
+  };
+  /** quanto falta no depósito da empresa para mandar a quantidade digitada */
+  const faltaGalpao = (r: LinhaRepo) => (r.estoque_sincronizado === false ? 0 : Math.max(valor(r) - Math.max(n(r.estoque_empresa), 0), 0));
+
+  // ---- contas (uma aba por marketplace + empresa) ----
+  const contas = useMemo(() => {
+    const m = new Map<string, { key: string; mkt: string; empresa: string | null; total: number; rec: number; urg: number; amostra: LinhaRepo }>();
+    for (const r of rows) {
+      const k = contaKey(r);
+      const c = m.get(k) ?? { key: k, mkt: r.marketplace, empresa: empDe(r), total: 0, rec: 0, urg: 0, amostra: r };
+      c.total++;
+      if (sugDe(r) > 0) c.rec++;
+      if (ehUrgente(r) && sugDe(r) > 0) c.urg++;
+      m.set(k, c);
+    }
+    return [...m.values()].sort((a, b) => ORDEM_MKT.indexOf(a.mkt) - ORDEM_MKT.indexOf(b.mkt) || (a.empresa === "SVL Store" ? 1 : 0) - (b.empresa === "SVL Store" ? 1 : 0));
+  }, [rows]);
+  const contaPadrao = useMemo(() => [...contas].sort((a, b) => b.urg - a.urg || b.rec - a.rec)[0]?.key ?? null, [contas]);
+  const contaAtual = conta && contas.some((c) => c.key === conta) ? conta : contaPadrao;
+  const daConta = useMemo(() => rows.filter((r) => contaKey(r) === contaAtual), [rows, contaAtual]);
+  const contaInfo = contas.find((c) => c.key === contaAtual);
+
+  const passa: Record<Filtro, (r: LinhaRepo) => boolean> = {
+    rec: (r) => sugDe(r) > 0,
+    urg: (r) => sugDe(r) > 0 && ehUrgente(r),
+    falta: (r) => sugDe(r) > 0 && r.estoque_sincronizado !== false && n(r.estoque_empresa) < sugDe(r),
+    ok: (r) => sugDe(r) <= 0,
   };
 
   const clicarOrdem = (col: Col) => {
@@ -91,7 +134,10 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
     setOrdem((o) => (!o || o.col !== col ? { col, dir: texto ? 1 : -1 } : o.dir === (texto ? 1 : -1) ? { col, dir: texto ? -1 : 1 } : null));
   };
   const ordenar = (lista: LinhaRepo[]) => {
-    if (!ordem) return lista;
+    if (!ordem) {
+      // padrão: urgentes primeiro, depois o que mais precisa, depois quem mais vende
+      return [...lista].sort((a, b) => Number(ehUrgente(b)) - Number(ehUrgente(a)) || sugDe(b) - sugDe(a) || n(b.und_dia) - n(a.und_dia));
+    }
     const v = (r: LinhaRepo): number | string => {
       switch (ordem.col) {
         case "produto": return (r.produto ?? "").toLowerCase();
@@ -100,43 +146,45 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
         case "mc": { const m = margemDe(r); return m?.mc_pct_full != null ? Number(m.mc_pct_full) : -1e9; }
         case "cd": return n(r.estoque_full);
         case "cobertura": return n(r.und_dia) > 0 ? n(r.cobertura_atual_dias) : 1e9;
-        case "sugestao": return n(r.sugestao_envio);
+        case "sugestao": return sugDe(r);
         case "tiny": return n(r.estoque_empresa);
       }
     };
     return [...lista].sort((a, b) => { const x = v(a), y = v(b); return (typeof x === "string" ? x.localeCompare(y as string) : (x as number) - (y as number)) * ordem.dir; });
   };
 
-  const porGrupo = useMemo(() => {
-    const g: Record<Grupo, LinhaRepo[]> = { u: [], s: [], o: [] };
-    for (const r of rows) g[grupoDe(r)].push(r);
-    return g;
-  }, [rows]);
+  const lista = useMemo(() => ordenar(daConta.filter(passa[filtro])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [daConta, filtro, ordem, margens]);
+  const vis = lista.slice(0, limite);
 
   const kpis = useMemo(() => {
-    let sug = 0, nSug = 0, env = 0, abaixo = 0;
-    for (const r of rows) {
-      const s = n(r.sugestao_envio);
-      if (s > 0) { sug += s; nSug++; }
+    let rec = 0, nRec = 0, urg = 0, env = 0, nFalta = 0, unFalta = 0;
+    for (const r of daConta) {
+      const s = sugDe(r);
       env += n(r.em_envio_aberto);
-      if (n(r.und_dia) > 0 && n(r.cobertura_atual_dias) < n(r.cobertura_alvo_dias)) abaixo++;
+      if (s <= 0) continue;
+      rec += s; nRec++;
+      if (ehUrgente(r)) urg++;
+      if (r.estoque_sincronizado !== false && n(r.estoque_empresa) < s) { nFalta++; unFalta += s - Math.max(n(r.estoque_empresa), 0); }
     }
-    return { sug, nSug, env, abaixo };
-  }, [rows]);
+    return { rec, nRec, urg, env, nFalta, unFalta };
+  }, [daConta]);
 
   const alvo = useMemo(() => {
     const c = new Map<number, number>();
-    for (const r of rows) { const a = n(r.cobertura_alvo_dias); if (a) c.set(a, (c.get(a) ?? 0) + 1); }
+    for (const r of daConta) { const a = n(r.cobertura_alvo_dias); if (a) c.set(a, (c.get(a) ?? 0) + 1); }
     return [...c.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 30;
-  }, [rows]);
+  }, [daConta]);
   const lido = useMemo(() => rows.reduce<string | null>((m, r) => (r.estoque_atualizado_em && (!m || r.estoque_atualizado_em > m) ? r.estoque_atualizado_em : m), null), [rows]);
   const fresco = idade(lido);
-  const semModelo = useMemo(() => rows.filter((r) => r.marketplace === "amazon" && grupoDe(r) !== "o" && n(r.sugestao_envio) > 0 && !caixaDe(r)).length,
+  const semModelo = useMemo(() => daConta.filter((r) => r.marketplace === "amazon" && sugDe(r) > 0 && !caixaDe(r)).length,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, caixas]);
+    [daConta, caixas]);
 
   const selecionadas = rows.filter((r) => sel[chave(r)] && valor(r) > 0);
   const unSel = selecionadas.reduce((t, r) => t + valor(r), 0);
+  const faltaSel = selecionadas.reduce((t, r) => t + faltaGalpao(r), 0);
   const blocos = useMemo(() => {
     const m = new Map<string, LinhaRepo[]>();
     for (const r of selecionadas) { const k = `${r.marketplace}|${empDe(r) ?? ""}`; m.set(k, [...(m.get(k) ?? []), r]); }
@@ -146,11 +194,15 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selecionadas.map(chave).join(","), qtd]);
 
-  const shopsModelos = emp === "SVL Store" ? [900002] : emp === "ACZ Pet" ? [900001] : [900001, 900002];
+  const shopsModelos = contaInfo?.mkt === "amazon" ? [contaInfo.empresa === "SVL Store" ? 900002 : 900001] : [];
+  const urgentesMarcaveis = daConta.filter((r) => ehUrgente(r) && valor(r) > 0);
+  const marcaveis = lista.filter((r) => valor(r) > 0);
+  const todosMarcados = marcaveis.length > 0 && marcaveis.every((r) => sel[chave(r)]);
 
   function copiar(rs: LinhaRepo[]) {
-    const linhas = rs.map((r) => `${r.sku}\t${valor(r)}\t${r.produto ?? ""}`).join("\n");
-    void navigator.clipboard?.writeText(`sku\tquantidade\tproduto\n${linhas}`);
+    const ml = rs.some((r) => r.marketplace === "mercadolivre");
+    const linhas = rs.map((r) => `${codigoCopia(r)}\t${valor(r)}\t${r.produto ?? ""}`).join("\n");
+    void navigator.clipboard?.writeText(`${ml ? "codigo_ml" : "sku"}\tquantidade\tproduto\n${linhas}`);
     toast.success(`Lista copiada · ${rs.length} SKUs, ${int(rs.reduce((t, r) => t + valor(r), 0))} un`);
   }
 
@@ -165,14 +217,21 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
     );
   };
 
+  function galpao(r: LinhaRepo, v: number): { txt: string; sub: string; cor: string; fundo: string } {
+    const tem = n(r.estoque_empresa);
+    if (r.estoque_sincronizado === false) return { txt: "não sincronizado", sub: "estoque do Tiny não lido", cor: "var(--pm-t2)", fundo: "var(--pm-s2)" };
+    if (tem <= 0) return { txt: "sem saldo", sub: v > 0 ? `faltam ${int(v)} · Compras` : `Tiny ${int(tem)}`, cor: "var(--pm-r)", fundo: "var(--pm-rs)" };
+    if (tem < v) return { txt: `tem ${int(tem)}`, sub: `faltam ${int(v - tem)}`, cor: "var(--pm-am)", fundo: "var(--pm-ams)" };
+    return { txt: `tem ${int(tem)}`, sub: v > 0 ? "cobre o envio" : `depósito ${NOME_EMP[empDe(r) ?? ""] ?? ""}`, cor: "var(--pm-g)", fundo: "var(--pm-gs)" };
+  }
+
   function linha(r: LinhaRepo) {
     const k = chave(r);
     const marcado = !!sel[k];
     const v = valor(r);
     const cx = caixaDe(r);
-    const tem = n(r.estoque_empresa);
-    const sinc = r.estoque_sincronizado !== false;
-    const falta = sinc && v > tem;
+    const sug = sugDe(r);
+    const urg = ehUrgente(r) && sug > 0;
     const cob = n(r.cobertura_atual_dias);
     const alvoR = n(r.cobertura_alvo_dias) || alvo;
     const vende = n(r.und_dia) > 0;
@@ -184,85 +243,79 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
     const m = margemDe(r);
     const aberto = exp === k;
     const asinsL = asinsDe(r);
+    const codsMl = codigosMlDe(r);
+    const cod = codigoCopia(r);
+    const ehMl = r.marketplace === "mercadolivre";
+    const g = galpao(r, v);
+    const partes = [cam ? `+${int(cam)} a caminho` : null, env ? `+${int(env)} em envio aberto` : null].filter(Boolean);
     return (
       <Fragment key={k}>
-        <div style={{ display: "grid", gridTemplateColumns: GRADE, gap: 10, alignItems: "center", padding: "9px 14px", borderTop: "1px solid var(--pm-b)", background: marcado ? "var(--pm-as)" : "transparent" }}>
-          <button type="button" aria-label="Selecionar" onClick={() => setSel((s) => ({ ...s, [k]: !marcado }))}
-            style={{ width: 22, height: 22, borderRadius: 6, border: `1.5px solid ${marcado ? "var(--pm-a)" : "var(--pm-bs)"}`, background: marcado ? "var(--pm-a)" : "var(--pm-s)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--pm-oa)", padding: 0 }}>
+        <div style={{ display: "grid", gridTemplateColumns: GRADE, gap: 12, alignItems: "center", padding: "10px 14px", borderTop: "1px solid var(--pm-b)", background: marcado ? "var(--pm-as)" : "transparent" }}>
+          <button type="button" aria-label={`Selecionar ${r.produto ?? r.sku}`} aria-pressed={marcado} onClick={() => setSel((s) => ({ ...s, [k]: !marcado }))}
+            style={{ width: 24, height: 24, borderRadius: 6, border: `1.5px solid ${marcado ? "var(--pm-a)" : "var(--pm-bc)"}`, background: marcado ? "var(--pm-a)" : "var(--pm-s)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--pm-oa)", padding: 0 }}>
             {marcado && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>}
           </button>
-          <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-            {foto ? <img src={foto} alt="" loading="lazy" style={{ width: 36, height: 36, flex: "none", borderRadius: 8, objectFit: "cover", background: "#fff", border: "1px solid var(--pm-b)" }} />
-              : <span style={{ width: 36, height: 36, flex: "none", borderRadius: 8, background: "var(--pm-s2)", border: "1px solid var(--pm-b)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10.5, fontWeight: 600, color: "var(--pm-t3)" }}>{(r.produto ?? r.sku).split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase()}</span>}
-            <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.produto ?? ""}>{r.produto ?? "—"}</span>
-              <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                <button type="button" className={MONO + " pm-hv"} title="Copiar o SKU" aria-label={`Copiar o SKU ${r.sku}`}
-                  onClick={(e) => { e.stopPropagation(); void navigator.clipboard?.writeText(r.sku).then(() => toast.success(`SKU ${r.sku} copiado`), () => toast.error("Não consegui copiar")); }}
-                  style={{ fontSize: 11, color: "var(--pm-t3)", flex: "none", border: 0, background: "none", padding: "1px 4px", margin: "-1px -4px", borderRadius: 6, cursor: "copy", fontFamily: undefined }}>SKU {r.sku}{r.eh_kit ? " · kit" : ""}</button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            {foto ? <img src={foto} alt="" loading="lazy" style={{ width: 40, height: 40, flex: "none", borderRadius: 9, objectFit: "cover", background: "#fff", border: "1px solid var(--pm-b)" }} />
+              : <span style={{ width: 40, height: 40, flex: "none", borderRadius: 9, background: "var(--pm-s2)", border: "1px solid var(--pm-b)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10.5, fontWeight: 600, color: "var(--pm-t3)" }}>{(r.produto ?? r.sku).split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase()}</span>}
+            <div style={{ display: "flex", flexDirection: "column", minWidth: 0, gap: 2 }}>
+              <span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.produto ?? ""}>{r.produto ?? "—"}</span>
+              <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <button type="button" className={MONO + " pm-hv"}
+                  title={ehMl && codsMl.length ? `Copiar o código do Mercado Livre · SKU ${r.sku}${codsMl.length > 1 ? ` · outros códigos: ${codsMl.slice(1).join(", ")}` : ""}` : "Copiar o SKU"}
+                  aria-label={ehMl && codsMl.length ? `Copiar o código do Mercado Livre ${cod}` : `Copiar o SKU ${r.sku}`}
+                  onClick={(e) => { e.stopPropagation(); const rot = ehMl && codsMl.length ? "Código ML" : "SKU"; void navigator.clipboard?.writeText(cod).then(() => toast.success(`${rot} ${cod} copiado`), () => toast.error("Não consegui copiar")); }}
+                  style={{ fontSize: 11.5, color: "var(--pm-t3)", flex: "none", border: 0, background: "none", padding: "1px 4px", margin: "-1px -4px", borderRadius: 6, cursor: "copy" }}>{ehMl && codsMl.length ? <>ML {cod}{codsMl.length > 1 ? ` +${codsMl.length - 1}` : ""}</> : <>SKU {r.sku}</>}</button>
                 {asinsL.length > 0 && <SeloAsin a={asinsL[0]} extra={asinsL.length - 1} />}
+                {r.eh_kit && <span style={seloP}>kit</span>}
+                {urg && <span style={{ ...seloP, border: 0, fontWeight: 600, color: "var(--pm-r)", background: "var(--pm-rs)" }}>urgente</span>}
+                <button type="button" onClick={() => setExp(aberto ? null : k)} aria-expanded={aberto}
+                  style={{ border: 0, background: "none", padding: 0, fontSize: 11.5, color: "var(--pm-at)", cursor: "pointer", fontWeight: 500 }}>{aberto ? "fechar detalhe" : "detalhe"}</button>
               </span>
             </div>
           </div>
-          <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, minWidth: 0 }}>
-            <span style={logo(r.marketplace, 15)} />
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{contaDe(r)}</span>
-            <span style={selo}>{NOME_EMP[empDe(r) ?? ""] ?? "—"}</span>
-          </span>
           <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
-            <span className={MONO} style={{ fontSize: 12.5, color: n(r.und_dia) > 0 ? "var(--pm-t)" : "var(--pm-t3)" }}>{d1(n(r.und_dia))}</span>
-            <span style={{ fontSize: 10.5, color: "var(--pm-t3)" }}>{int(n(r.unidades_30d))} em 30 d</span>
+            <span className={MONO} style={{ fontSize: 13, fontWeight: 600, color: vende ? "var(--pm-t)" : "var(--pm-t3)" }}>{d1(n(r.und_dia))}</span>
+            <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>{int(n(r.unidades_30d))} em 30 d</span>
           </span>
-          <div style={{ textAlign: "right", minWidth: 0 }}><MargemFullCell m={m} /></div>
-          <div style={{ display: "flex", flexDirection: "column", minWidth: 0, paddingLeft: 6 }}>
+          <div style={{ display: "flex", flexDirection: "column", minWidth: 0, gap: 1 }}>
             <span className={MONO} style={{ fontSize: 13, fontWeight: 600, color: cd <= 0 ? "var(--pm-r)" : "var(--pm-t)" }}>{int(cd)} no CD</span>
-            {/* a caminho e em envio em linhas separadas: juntos passavam da coluna */}
-            {cam ? <span style={{ fontSize: 11, color: "var(--pm-t3)", lineHeight: 1.25 }}>+{int(cam)} a caminho</span> : null}
-            {env ? <span style={{ fontSize: 11, color: "var(--pm-t3)", lineHeight: 1.25 }}>+{int(env)} em envio</span> : null}
-            {!cam && !env && <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>nada a caminho</span>}
+            <span style={{ fontSize: 11.5, color: "var(--pm-t3)", lineHeight: 1.3 }}>{partes.length ? partes.join(" · ") : "nada a caminho"}</span>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
             <div style={{ position: "relative", height: 8, borderRadius: 4, background: "var(--pm-sk)" }}>
               <i style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${vende && cob > 0 ? Math.max(cobW, 3) : 0}%`, borderRadius: 4, background: cobCor }} />
               <i style={{ position: "absolute", left: "66.6%", top: -3, bottom: -3, width: 2, background: "var(--pm-t2)" }} />
             </div>
-            <span className={MONO} style={{ fontSize: 11.5, fontWeight: 600, color: cobCor }}>{!vende ? "sem venda" : `${int(cob)} d${cob >= alvoR ? "" : ` de ${int(alvoR)}`}`}</span>
+            <span className={MONO} style={{ fontSize: 11.5, fontWeight: 600, color: cobCor }}>{!vende ? "sem venda" : cob >= alvoR ? `${int(cob)} d · no alvo` : `${int(cob)} d de ${int(alvoR)}`}</span>
           </div>
-          <span className={MONO} style={{ textAlign: "right", fontSize: 13, fontWeight: 600, color: n(r.sugestao_envio) > 0 ? "var(--pm-t)" : "var(--pm-t3)" }}>{n(r.sugestao_envio) > 0 ? int(n(r.sugestao_envio)) : "—"}</span>
+          <span className={MONO} style={{ textAlign: "right", fontSize: 14, fontWeight: 700, color: sug > 0 ? "var(--pm-t)" : "var(--pm-t3)" }}>{sug > 0 ? int(sug) : "—"}</span>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <input value={String(v)} inputMode="numeric" className={MONO}
+            <input value={String(v)} inputMode="numeric" className={MONO} aria-label={`Quantidade a enviar de ${r.produto ?? r.sku}`}
               onChange={(e) => { const x = parseInt(e.target.value.replace(/[^\d]/g, ""), 10); setQtd((q) => ({ ...q, [k]: Number.isFinite(x) ? x : 0 })); }}
               onFocus={(e) => e.currentTarget.select()}
-              style={{ height: 32, width: 72, textAlign: "right", borderRadius: 8, border: `1px solid ${falta ? "var(--pm-r)" : naoFecha ? "var(--pm-am)" : "var(--pm-bs)"}`, background: "var(--pm-s)", padding: "0 8px", fontSize: 13, fontWeight: 600, color: "var(--pm-t)" }} />
+              style={{ height: 34, width: 76, textAlign: "right", borderRadius: 8, border: `1px solid ${naoFecha ? "var(--pm-am)" : "var(--pm-bc)"}`, background: "var(--pm-s)", padding: "0 8px", fontSize: 13, fontWeight: 600, color: "var(--pm-t)" }} />
             {cx && cx.un > 1 && (
               <span style={{ fontSize: 11, color: naoFecha ? "var(--pm-am)" : "var(--pm-t3)", fontWeight: naoFecha ? 600 : 400 }} title={`Modelo de caixa da Amazon: ${cx.nome ?? `caixa com ${cx.un}`}`}>
                 {naoFecha ? `não fecha caixa · ${cx.un}/cx` : `${int(v / cx.un)} cx de ${cx.un}`}
               </span>
             )}
           </div>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
-            <span className={MONO} style={{ fontSize: 12.5, color: !sinc ? "var(--pm-t3)" : tem <= 0 || falta ? "var(--pm-r)" : "var(--pm-t)", fontWeight: tem <= 0 || falta ? 600 : 400 }}>{int(tem)}</span>
-            <span style={{ fontSize: 11, color: sinc && (tem <= 0 || falta) ? "var(--pm-r)" : "var(--pm-t3)", textAlign: "right" }}>
-              {!sinc ? "estoque não sincronizado" : tem <= 0 ? "sem saldo · Compras" : falta ? `não dá: só tem ${int(tem)}` : `depósito ${NOME_EMP[empDe(r) ?? ""] ?? ""}`}
-            </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
+            <span className={MONO} style={{ fontSize: 11.5, fontWeight: 600, padding: "2px 8px", borderRadius: 6, color: g.cor, background: g.fundo }}>{g.txt}</span>
+            <span style={{ fontSize: 11, color: "var(--pm-t3)" }}>{g.sub}</span>
           </div>
-          <button type="button" title="Detalhe" onClick={() => setExp(aberto ? null : k)}
-            style={{ width: 28, height: 28, borderRadius: 7, border: 0, background: "transparent", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--pm-t3)" }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: aberto ? "rotate(180deg)" : "none" }}><path d="m6 9 6 6 6-6" /></svg>
-          </button>
         </div>
         {aberto && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 24px", padding: "8px 14px 10px 80px", background: "var(--pm-s2)", fontSize: 12, color: "var(--pm-t2)" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 24px", padding: "8px 14px 10px 92px", background: "var(--pm-s2)", fontSize: 12, color: "var(--pm-t2)" }}>
             <Det k="Vendas 30 d" v={`${int(n(r.unidades_30d))} un`} />
-            <Det k="Média" v={`${d1(n(r.und_dia))}/dia`} />
             <Det k="No CD" v={int(cd)} />
             <Det k="A caminho" v={int(cam)} />
             <Det k="Em envio aberto" v={int(env)} />
-            <Det k="Necessidade" v={int(n(r.necessidade))} />
             <Det k="Cobertura-alvo" v={n(r.prazo_envio_dias) > 0 ? `${int(alvoR)} d (${int(n(r.cobertura_base_dias))} + ${int(n(r.prazo_envio_dias))} de agendamento)` : `${int(alvoR)} d`} />
+            <Det k="Depósito Geral (Tiny)" v={r.estoque_sincronizado === false ? "não lido" : int(n(r.estoque_empresa))} />
             {n(r.peso_kg) > 0 && <Det k="Peso" v={`${d1(n(r.peso_kg))} kg`} />}
-            {m && m.mc_pct_full != null && <Det k="MC 30 d pelo Full" v={pct(n(m.mc_pct_full))} />}
-            {m && m.mc_pct_fora != null && <Det k="fora do Full" v={pct(n(m.mc_pct_fora))} />}
+            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>MC 30 d pelo Full <MargemFullCell m={m} /></span>
             {cx && <Det k="Modelo" v={cx.nome ?? `caixa com ${cx.un}`} />}
             {r.marketplace === "amazon" && !cx && <Det k="Modelo de caixa" v="não cadastrado" />}
             {asinsL.length > 1 && (
@@ -282,112 +335,130 @@ export function ReposicaoNova({ rows, loading, emp, fotos, margens, caixas, plan
     );
   }
 
-  const GRUPOS: Array<{ id: Grupo; nome: string; cor: string; desc: string }> = [
-    { id: "u", nome: "Urgente", cor: "var(--pm-r)", desc: "zerado no CD e vendendo, ou cobertura abaixo de 7 dias (Amazon pesado: abaixo do prazo de agendamento)" },
-    { id: "s", nome: "Sugerido", cor: "var(--pm-am)", desc: `com sugestão de envio para chegar a ${int(alvo)} dias` },
-    { id: "o", nome: "Ok / excesso", cor: "var(--pm-g)", desc: "no alvo ou acima, ou sem venda · recolhido" },
+  const FILTROS: Array<{ id: Filtro; rot: string }> = [
+    { id: "rec", rot: "Com recomendação" },
+    { id: "urg", rot: "Urgentes" },
+    { id: "falta", rot: "Falta no galpão" },
+    { id: "ok", rot: "Ok / excesso" },
   ];
+  const card: CSSProperties = { background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-sh)", padding: "12px 16px", display: "flex", flexDirection: "column", gap: 2 };
 
   return (
-    <div className="pm-ui" style={{ display: "flex", flexDirection: "column", gap: 12, color: "var(--pm-t)", fontSize: 13, lineHeight: 1.4, fontVariantNumeric: "tabular-nums", paddingBottom: selecionadas.length ? 8 : 0 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,200px),1fr))", gap: 10 }}>
+    <div className="pm-ui" style={{ display: "flex", flexDirection: "column", gap: 14, color: "var(--pm-t)", fontSize: 13, lineHeight: 1.4, fontVariantNumeric: "tabular-nums", paddingBottom: selecionadas.length ? 8 : 0 }}>
+      {planos}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "4px 12px" }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--pm-t2)" }}>Conta · um envio é sempre de uma conta só</span>
+          <span style={{ fontSize: 11.5, color: fresco.velho ? "var(--pm-am)" : "var(--pm-t3)", fontWeight: fresco.velho ? 600 : 400 }}>estoque dos CDs lido {fresco.txt}</span>
+        </div>
+        <div role="tablist" aria-label="Conta" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {loading && !contas.length ? [1, 2, 3, 4].map((i) => <span key={i} style={{ width: 170, height: 44, borderRadius: 10, background: "var(--pm-sk)" }} />)
+            : contas.map((c) => {
+              const on = c.key === contaAtual;
+              return (
+                <button key={c.key} type="button" role="tab" aria-selected={on} className={on ? undefined : "pm-hv"}
+                  onClick={() => { setConta(c.key); setLimite(POR_PAGINA); setExp(null); }}
+                  style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 44, padding: "0 14px", borderRadius: 10, border: on ? "2px solid var(--pm-a)" : "1px solid var(--pm-bc)", background: on ? "var(--pm-as)" : "var(--pm-s)", cursor: "pointer", fontSize: 13, color: "var(--pm-t)" }}>
+                  <span style={logo(c.mkt, 20)} />
+                  <span style={{ fontWeight: 600 }}>{MKT_NOME[c.mkt] ?? c.mkt}</span>
+                  <span style={{ color: "var(--pm-t2)" }}>{contaDe(c.amostra).split(" ").slice(1).join(" ")}</span>
+                  <span className={MONO} title={`${c.rec} produtos com recomendação de envio`} style={{ fontSize: 12, fontWeight: 600, padding: "1px 7px", borderRadius: 8, background: c.rec ? "var(--pm-as)" : "var(--pm-s2)", color: c.rec ? "var(--pm-at)" : "var(--pm-t3)" }}>{c.rec}</span>
+                  {c.urg > 0 && <span className={MONO} title={`${c.urg} urgentes`} style={{ fontSize: 12, fontWeight: 600, padding: "1px 7px", borderRadius: 8, background: "var(--pm-rs)", color: "var(--pm-r)" }}>{c.urg} urg.</span>}
+                </button>
+              );
+            })}
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,220px),1fr))", gap: 10 }}>
         {[
-          { label: "Urgente", v: int(porGrupo.u.length), cor: porGrupo.u.length ? "var(--pm-r)" : "var(--pm-t)", sub: "zerados no CD que vendem ou < 7 dias" },
-          { label: "Sugerido", v: `${int(kpis.sug)} un`, cor: "var(--pm-t)", sub: `${kpis.nSug} SKUs com sugestão de envio` },
-          { label: "Em envio aberto", v: `${int(kpis.env)} un`, cor: "var(--pm-t)", sub: "já planejado, ainda não saiu" },
-          { label: "Abaixo do alvo", v: int(kpis.abaixo), cor: "var(--pm-t)", sub: `de ${int(rows.length)} SKUs nas contas` },
+          { label: "Recomendado enviar", v: `${int(kpis.rec)} un`, cor: "var(--pm-t)", sub: <>{kpis.nRec} produtos abaixo da cobertura de {int(alvo)} dias</> },
+          { label: "Urgentes", v: `${int(kpis.urg)} produtos`, cor: kpis.urg ? "var(--pm-r)" : "var(--pm-t)", sub: <>vendem e acabam em menos de 7 dias, já contando o que está a caminho</> },
+          { label: "Falta no galpão (Tiny)", v: `${int(kpis.nFalta)} produtos · ${int(kpis.unFalta)} un`, cor: kpis.nFalta ? "var(--pm-am)" : "var(--pm-t)", sub: <>a recomendação aparece mesmo assim · <Link to="/abastecimento" style={{ color: "var(--pm-at)" }}>ver no Abastecimento</Link></> },
+          { label: "Já em envio aberto", v: `${int(kpis.env)} un`, cor: "var(--pm-t)", sub: <>planejado na aba Envios, ainda não saiu · já descontado</> },
         ].map((k) => (
-          <div key={k.label} style={{ background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-sh)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 3 }}>
+          <div key={k.label} style={card}>
             <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--pm-t2)" }}>{k.label}</span>
-            {loading ? <span style={{ width: "40%", height: 22, borderRadius: 6, background: "var(--pm-sk)" }} />
+            {loading ? <span style={{ width: "40%", height: 24, borderRadius: 6, background: "var(--pm-sk)" }} />
               : <span className={MONO} style={{ fontSize: 21, fontWeight: 600, letterSpacing: "-0.02em", color: k.cor }}>{k.v}</span>}
             <span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>{k.sub}</span>
           </div>
         ))}
       </div>
 
-      {planos}
-
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 12px" }}>
-        <span style={{ fontSize: 12, color: "var(--pm-t2)" }}>Cobertura-alvo <b className={MONO} style={{ fontWeight: 600 }}>{int(alvo)} dias</b></span>
-        <span style={{ fontSize: 11.5, color: fresco.velho ? "var(--pm-am)" : "var(--pm-t3)", fontWeight: fresco.velho ? 600 : 400 }}>estoque lido {fresco.txt}</span>
-        <span style={{ fontSize: 11.5, color: "var(--pm-t3)" }}>· {loading ? "carregando…" : `${int(rows.length)} SKUs`}</span>
-        <div style={{ flex: 1 }} />
-        {shopsModelos.map((shop) => (
-          <button key={shop} type="button" onClick={() => setModelos(shop)}
-            style={{ display: "flex", alignItems: "center", gap: 6, height: 34, padding: "0 12px", borderRadius: 9, border: "1px solid var(--pm-b)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12.5, color: "var(--pm-t2)" }}>
-            <span style={logo("amazon", 14)} />Modelos de caixa{shopsModelos.length > 1 ? ` · ${shop === 900001 ? "ACZ" : "SVL"}` : ""}
-            {semModelo > 0 && shop === shopsModelos[0] && <span style={{ fontSize: 11, fontWeight: 600, padding: "0 6px", borderRadius: 8, background: "var(--pm-ams)", color: "var(--pm-am)" }}>{semModelo} faltando</span>}
-          </button>
-        ))}
-      </div>
-
-      {loading ? (
-        <div style={{ height: 320, borderRadius: 14, background: "var(--pm-s)", border: "1px solid var(--pm-b)", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ width: "30%", height: 14, borderRadius: 5, background: "var(--pm-sk)" }} />
-          {[1, 2, 3, 4].map((i) => <div key={i} style={{ height: 44, borderRadius: 8, background: "var(--pm-sk)" }} />)}
-        </div>
-      ) : GRUPOS.map((g) => {
-        const lista = ordenar(porGrupo[g.id]);
-        const ab = abertos[g.id];
-        const vis = lista.slice(0, limite[g.id]);
-        const marcaveis = lista.filter((r) => valor(r) > 0);
-        const todos = marcaveis.length > 0 && marcaveis.every((r) => sel[chave(r)]);
-        return (
-          <div key={g.id} style={{ background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-sh)", display: "flex", flexDirection: "column", minWidth: 0 }}>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", padding: "12px 14px" }}>
-              <button type="button" onClick={() => setAbertos((a) => ({ ...a, [g.id]: !ab }))}
-                style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", border: 0, background: "transparent", cursor: "pointer", textAlign: "left", flex: 1, padding: 0, color: "var(--pm-t)" }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: ab ? "rotate(90deg)" : "none", color: "var(--pm-t3)" }}><path d="m9 18 6-6-6-6" /></svg>
-                <i style={{ width: 9, height: 9, borderRadius: "50%", background: g.cor }} />
-                <span style={{ fontSize: 14, fontWeight: 600 }}>{g.nome}</span>
-                <span className={MONO} style={{ fontSize: 12.5, fontWeight: 600, color: g.cor }}>{int(lista.length)}</span>
-                <span style={{ fontSize: 12, color: "var(--pm-t3)" }}>{g.desc}</span>
+      <div style={{ background: "var(--pm-s)", border: "1px solid var(--pm-b)", borderRadius: 14, boxShadow: "var(--pm-sh)", display: "flex", flexDirection: "column", minWidth: 0 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "12px 14px" }}>
+          {FILTROS.map((f) => {
+            const on = filtro === f.id;
+            return (
+              <button key={f.id} type="button" aria-pressed={on} className={on ? undefined : "pm-hv"} onClick={() => { setFiltro(f.id); setLimite(POR_PAGINA); }}
+                style={{ minHeight: 36, padding: "0 12px", borderRadius: 18, border: `1px solid ${on ? "var(--pm-a)" : "var(--pm-bc)"}`, background: on ? "var(--pm-a)" : "var(--pm-s)", color: on ? "var(--pm-oa)" : "var(--pm-t)", cursor: "pointer", fontSize: 12.5, fontWeight: 600 }}>
+                {f.rot} <span className={MONO} style={{ fontWeight: 500 }}>{daConta.filter(passa[f.id]).length}</span>
               </button>
-              {ab && marcaveis.length > 0 && (
-                <button type="button" onClick={() => setSel((s) => { const x = { ...s }; for (const r of marcaveis) x[chave(r)] = !todos; return x; })}
-                  style={{ height: 30, padding: "0 10px", borderRadius: 8, border: "1px solid var(--pm-b)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12, color: "var(--pm-at)", fontWeight: 500 }}>
-                  {todos ? "Desmarcar o grupo" : `Selecionar os ${marcaveis.length} com envio`}
-                </button>
+            );
+          })}
+          <div style={{ flex: 1 }} />
+          {shopsModelos.map((shop) => (
+            <button key={shop} type="button" className="pm-hv" onClick={() => setModelos(shop)}
+              style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 36, padding: "0 12px", borderRadius: 9, border: "1px solid var(--pm-bc)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12.5, color: "var(--pm-t2)" }}>
+              <span style={logo("amazon", 14)} />Modelos de caixa
+              {semModelo > 0 && <span style={{ fontSize: 11, fontWeight: 600, padding: "0 6px", borderRadius: 8, background: "var(--pm-ams)", color: "var(--pm-am)" }}>{semModelo} faltando</span>}
+            </button>
+          ))}
+          {urgentesMarcaveis.length > 0 && (
+            <button type="button" className="pm-hv" onClick={() => setSel((s) => { const x = { ...s }; for (const r of urgentesMarcaveis) x[chave(r)] = true; return x; })}
+              style={{ minHeight: 36, padding: "0 12px", borderRadius: 9, border: "1px solid var(--pm-bc)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12.5, color: "var(--pm-at)", fontWeight: 600 }}>
+              Marcar os {urgentesMarcaveis.length} urgentes
+            </button>
+          )}
+          {marcaveis.length > 0 && (
+            <button type="button" className="pm-hv" onClick={() => setSel((s) => { const x = { ...s }; for (const r of marcaveis) x[chave(r)] = !todosMarcados; return x; })}
+              style={{ minHeight: 36, padding: "0 12px", borderRadius: 9, border: "1px solid var(--pm-bc)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12.5, color: "var(--pm-t2)" }}>
+              {todosMarcados ? "Desmarcar a lista" : `Marcar os ${marcaveis.length} da lista`}
+            </button>
+          )}
+        </div>
+
+        {loading ? (
+          <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid var(--pm-b)" }}>
+            {[1, 2, 3, 4, 5].map((i) => <div key={i} style={{ height: 44, borderRadius: 8, background: "var(--pm-sk)" }} />)}
+          </div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <div style={{ minWidth: 1100 }}>
+              <div style={{ display: "grid", gridTemplateColumns: GRADE, gap: 12, alignItems: "end", padding: "8px 14px", background: "var(--pm-s2)", borderTop: "1px solid var(--pm-b)", fontSize: 11.5, color: "var(--pm-t3)", fontWeight: 500 }}>
+                <span />
+                {cab("produto", "Produto")}
+                {cab("vendas", "Vende/dia", true, "Unidades por dia nos últimos 30 dias nesta conta, só as que saíram do CD (Full/FBA). Ordena pelas vendas de 30 dias.")}
+                {cab("cd", "No CD e a caminho", false, "Estoque no CD, em trânsito e nos envios abertos da aba Envios (já descontados da recomendação).")}
+                {cab("cobertura", `Cobertura × alvo ${int(alvo)} d`, false, "Dias que o estoque dura, contando CD + a caminho + envio aberto. A marca é o alvo.")}
+                {cab("sugestao", "Recomendado", true, "O que falta para chegar à cobertura-alvo. Não depende do saldo do Tiny: se o galpão não tem, o selo ao lado avisa.")}
+                {cab(null, "Enviar")}
+                {cab("tiny", "Galpão (Tiny)", false, "Disponível no depósito Geral do Tiny (saldo − reservado). Kit = quantos dá para montar com os componentes.")}
+              </div>
+              {vis.map((r) => linha(r))}
+              {lista.length === 0 && (
+                <div style={{ padding: 16, borderTop: "1px solid var(--pm-b)", fontSize: 12.5, color: "var(--pm-t3)" }}>
+                  {filtro === "rec" ? "Nada para enviar nesta conta: tudo no alvo ou acima." : "Nada neste filtro."}
+                </div>
               )}
             </div>
-            {ab && (
-              <>
-                <div style={{ overflowX: "auto" }}>
-                  <div style={{ minWidth: 1220 }}>
-                    <div style={{ display: "grid", gridTemplateColumns: GRADE, gap: 10, alignItems: "end", padding: "7px 14px", background: "var(--pm-s2)", fontSize: 11, color: "var(--pm-t3)", fontWeight: 500 }}>
-                      <span />
-                      {cab("produto", "Produto")}
-                      {cab("canal", "Canal")}
-                      {cab("vendas", "Vendas/dia", true, "Unidades vendidas por dia nos últimos 30 dias NESTE canal e conta, só as que saíram do CD (Full/FBA). Ordena pelas vendas de 30 dias.")}
-                      {cab("mc", "MC 30d Full", true, "Margem de contribuição dos últimos 30 dias nas vendas que saíram do Full/FBA nesta conta (sem ADS e sem armazenagem). Embaixo, a margem fora do Full.")}
-                      {cab("cd", "No CD + a caminho + em envio", false, "Estoque no CD, em trânsito e nos envios abertos da aba Envios (já descontados da sugestão).")}
-                      {cab("cobertura", `Cobertura × alvo ${int(alvo)} d`)}
-                      {cab("sugestao", "Sugestão", true)}
-                      {cab(null, "A enviar")}
-                      {cab("tiny", "Depósito da empresa", true, "Disponível no depósito Geral do Tiny (saldo − reservado). Kit = quantos dá para montar com os componentes.")}
-                      <span />
-                    </div>
-                    {vis.map((r) => linha(r))}
-                    {lista.length === 0 && <div style={{ padding: 14, borderTop: "1px solid var(--pm-b)", fontSize: 12.5, color: "var(--pm-t3)" }}>Nada neste grupo com o filtro atual.</div>}
-                  </div>
-                </div>
-                {lista.length > vis.length && (
-                  <button type="button" onClick={() => setLimite((l) => ({ ...l, [g.id]: l[g.id] + POR_PAGINA * 3 }))}
-                    style={{ margin: "10px 14px 12px", alignSelf: "flex-start", height: 32, padding: "0 10px", borderRadius: 8, border: "1px solid var(--pm-b)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12, color: "var(--pm-at)", fontWeight: 500 }}>
-                    Ver mais {int(Math.min(lista.length - vis.length, POR_PAGINA * 3))} de {int(lista.length - vis.length)}
-                  </button>
-                )}
-              </>
-            )}
           </div>
-        );
-      })}
+        )}
+        {lista.length > vis.length && (
+          <button type="button" className="pm-hv" onClick={() => setLimite((l) => l + POR_PAGINA * 2)}
+            style={{ margin: "10px 14px 12px", alignSelf: "flex-start", minHeight: 34, padding: "0 12px", borderRadius: 8, border: "1px solid var(--pm-bc)", background: "var(--pm-s)", cursor: "pointer", fontSize: 12, color: "var(--pm-at)", fontWeight: 500 }}>
+            Ver mais {int(Math.min(lista.length - vis.length, POR_PAGINA * 2))} de {int(lista.length - vis.length)}
+          </button>
+        )}
+      </div>
 
       {selecionadas.length > 0 && (
         <div style={{ position: "sticky", bottom: 12, zIndex: 8, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 14px", padding: "10px 12px 10px 16px", borderRadius: 14, background: "var(--pm-t)", color: "var(--pm-s)", boxShadow: "var(--pm-shl)" }}>
           <span style={{ fontSize: 13 }}><b className={MONO} style={{ fontWeight: 600 }}>{selecionadas.length}</b> SKUs · <b className={MONO} style={{ fontWeight: 600 }}>{int(unSel)}</b> un</span>
           <span style={{ fontSize: 12, opacity: 0.75 }}>{blocos.length} {blocos.length === 1 ? "conta" : "contas"}: {blocos.map((b) => contaDe(b.rs[0])).join(", ")}</span>
+          <span style={{ fontSize: 12, fontWeight: 600, color: faltaSel > 0 ? "#FFC56B" : "#8FE0B0" }}>{faltaSel > 0 ? `faltam ${int(faltaSel)} un no galpão para este envio` : "o galpão tem tudo"}</span>
           <div style={{ flex: 1 }} />
           <button type="button" onClick={() => setSel({})} style={{ height: 38, padding: "0 12px", borderRadius: 9, border: "1px solid color-mix(in oklch, var(--pm-s) 30%, transparent)", background: "transparent", color: "var(--pm-s)", cursor: "pointer", fontSize: 12.5 }}>Limpar</button>
           <button type="button" onClick={() => setPainel(true)} style={{ height: 38, padding: "0 16px", borderRadius: 9, border: 0, background: "var(--pm-a)", color: "var(--pm-oa)", cursor: "pointer", fontSize: 13, fontWeight: 600 }}>Montar envio</button>
