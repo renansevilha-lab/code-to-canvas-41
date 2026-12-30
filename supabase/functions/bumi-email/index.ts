@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: bumi-email v4 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
+// Edge Function: bumi-email v5 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
 //   Tela: /email-marketing. Banco: docs/bumi-email.sql. Promoção só para quem está na view_b2c_email_marketing.
 //
 // Com LOGIN (POST JSON {modulo, ...}); módulo financeiro, e só administrador (todos) no enviar:
@@ -8,6 +8,7 @@
 //   salvar   {slug?, nome, conteudo}   cria ou altera (campanha já enviada não muda)
 //   duplicar {slug}   excluir {slug}   excluir só o que nunca foi ao Resend
 //   teste    {slug}                manda SÓ para o e-mail de quem está logado, com [TESTE] no assunto
+//   atividade                      últimos e-mails individuais e o que o Resend diz de cada um (entregue, aberto, clicado)
 //   destinatarios                  quem vai receber agora (nome e e-mail)
 //   enviar   {slug, esperado}      dispara para a lista; "esperado" = quantidade que a pessoa viu ao confirmar
 //   ligar    {slug, ligar}         liga ou desliga um e-mail automático (só administrador)
@@ -42,9 +43,11 @@ const ARTE_ANTIGA: Record<string, string> = { tamojunto: "cachorro", miau: "gato
 // e-mails automáticos: o que muda no rodapé conforme quem recebe
 const GATILHOS: Record<string, { motivo: string; link: string; rotulo: string }> = {
   b2b_cadastro: { motivo: "Você recebeu este e-mail porque se cadastrou no catálogo de atacado da Bumi.", link: "https://catalogo.bumipet.com.br/", rotulo: "catalogo.bumipet.com.br" },
-  // cashback da loja (30/dez/2026): ninguém entra sozinho; a linha da fila é posta à mão, com o sim do dono, porque o cupom é de uma pessoa só
+  // cashback da 1ª compra (30/dez/2026): quem entra na fila e com qual cupom é decidido no banco (docs/bumi-cashback.sql)
   cashback_compra: { motivo: "Você recebeu este e-mail porque comprou na loja da Bumi. Para não receber outros, responda a esta mensagem pedindo para sair.", link: LOJA, rotulo: "bumipet.com.br" },
 };
+// cashback: {valor}, {cupom} e {validade} vêm da linha da fila; aqui, o exemplo da prévia e do teste
+const EXEMPLO: Record<string, string> = { valor: "R$ 4,70", cupom: "VOLTA0EXEMPLO", validade: "30/01/2027" };
 const FILA_POR_HORA = 40; // o cadastro do catálogo é aberto: segura uma enxurrada de robô
 const CORES = ["#FFE000", "#5BCAED", "#26BE67"];
 
@@ -160,6 +163,11 @@ ${auto ? auto.motivo : `Você recebeu este e-mail porque se cadastrou para receb
 /** Troca os campos do Resend para mostrar ou testar fora de uma campanha. */
 const preencher = (s: string, nome: string) => s.replace(/\{\{\{contact\.first_name\|[^}]*\}\}\}/g, nome).replaceAll(DESCADASTRO, LOJA);
 
+/** {valor}, {cupom} e {validade}; dentro de link a chave vem codificada. */
+const comCampos = (s: string, campos: Record<string, unknown>) =>
+  s.replace(/(?:\{|%7B)(valor|cupom|validade)(?:\}|%7D)/gi, (t, k) => campos[k] ? esc(String(campos[k])) : t);
+const faltaCampo = (s: string) => /(?:\{|%7B)(valor|cupom|validade)(?:\}|%7D)/i.test(s);
+
 // ---------------------------------------------------------------- Resend
 class ErroResend extends Error {
   constructor(public status: number, msg: string) { super(msg); }
@@ -274,6 +282,7 @@ async function salvar(corpo: Record<string, unknown>) {
   let slug = String(corpo.slug ?? "");
   if (slug) {
     const { gatilho, ligado_em } = await campanha(slug);
+    if (gatilho === "cashback_compra") for (const k of Object.keys(EXEMPLO)) if (!JSON.stringify(c).includes(`{${k}}`)) throw new Aviso(`O e-mail do cashback precisa ter {${k}} no texto.`);
     if (ligado_em) exigirCompleto(c); // está saindo sozinho: não pode ficar pela metade
     const { data, error } = await db.from("bumi_email_campanhas")
       .update({ nome, assunto: c.assunto, conteudo: c, html: montar(c, slug, gatilho), atualizado_em: new Date().toISOString() })
@@ -293,7 +302,8 @@ async function mandarTeste(slug: unknown, para: string, nome: string, chave: str
   const c = await campanha(slug);
   exigirCompleto(lerConteudo(c.conteudo));
   const r = await resend("POST", "/emails", {
-    from: REMETENTE, to: para, reply_to: await emailDoDono(), subject: `[TESTE] ${c.assunto}`, html: preencher(c.html, nome),
+    from: REMETENTE, to: para, reply_to: await emailDoDono(), subject: `[TESTE] ${c.gatilho === "cashback_compra" ? comCampos(c.assunto, EXEMPLO) : c.assunto}`,
+    html: preencher(c.gatilho === "cashback_compra" ? comCampos(c.html, EXEMPLO) : c.html, nome),
   }, { "Idempotency-Key": `teste-${chave}` });
   return { ok: true, id: r.id };
 }
@@ -397,12 +407,16 @@ async function rodarFila() {
       const { data: fora } = await db.from("b2c_clientes").select("id").ilike("email", f.email.replace(/([%_\\])/g, "\\$1")).not("email_descadastrado_em", "is", null).limit(1);
       if (fora?.length) { await db.from("bumi_email_fila").update({ desistiu_em: new Date().toISOString(), erro: "pediu para não receber e-mails" }).eq("id", f.id); continue; }
     }
+    const campos = (f.campos ?? {}) as Record<string, unknown>, assunto = comCampos(c.assunto, campos), html = comCampos(c.html, campos);
+    if (f.gatilho === "cashback_compra" && (!f.campos || faltaCampo(assunto + html))) {
+      await db.from("bumi_email_fila").update({ desistiu_em: new Date().toISOString(), erro: "faltou o valor, o cupom ou a validade" }).eq("id", f.id); continue;
+    }
     // conta a tentativa antes (a próxima fica para 5, 10, 20… min depois); se outra chamada pegou a mesma linha, esta desiste
     const { data: minha } = await db.from("bumi_email_fila").update({ tentativas: f.tentativas + 1, proxima_em: new Date(Date.now() + 300000 * 2 ** f.tentativas).toISOString() }).eq("id", f.id).eq("tentativas", f.tentativas).is("enviado_em", null).select("id");
     if (!minha?.length) continue;
     try {
       const r = await resend("POST", "/emails", {
-        from: REMETENTE, to: f.email, reply_to: await emailDoDono(), subject: c.assunto, html: preencher(c.html, primeiroNome(f.nome) ?? SEM_NOME),
+        from: REMETENTE, to: f.email, reply_to: await emailDoDono(), subject: assunto, html: preencher(html, primeiroNome(f.nome) ?? SEM_NOME),
       }, { "Idempotency-Key": `auto-${f.id}` });
       await db.from("bumi_email_fila").update({ enviado_em: new Date().toISOString(), resend_id: r.id, erro: null }).eq("id", f.id);
       enviados++;
@@ -414,6 +428,40 @@ async function rodarFila() {
     }
   }
   return { ok: true, enviados };
+}
+
+// ---------------------------------------------------------------- aberturas e cliques
+// O Resend guarda só o último acontecimento de cada e-mail; aqui fica o mais avançado que já vimos.
+const ORDEM = ["sent", "delivery_delayed", "delivered", "opened", "clicked", "suppressed", "failed", "bounced", "complained"];
+async function atividade() {
+  const desde = new Date(Date.now() - 60 * 86400000).toISOString();
+  const [f, e, c, k, l] = await Promise.all([
+    db.from("bumi_email_fila").select("id,gatilho,nome,email,enviado_em,resend_id,situacao,situacao_em,campos").gte("enviado_em", desde).order("enviado_em", { ascending: false }).limit(100),
+    db.from("loja_entrega_emails").select("pedido_id,tipo,em,resend_id,situacao,situacao_em").eq("estado", "enviado").gte("em", desde).order("em", { ascending: false }).limit(100),
+    db.from("bumi_email_campanhas").select("gatilho,nome").not("gatilho", "is", null),
+    db.from("bumi_cashback").select("numero,motivo").eq("estado", "novo").gte("tentativas", 3),
+    db.from("b2b_reativacao_contatos").select("situacao").not("primeiro_em", "is", null).limit(1000),
+  ]);
+  for (const x of [f, e, c, k, l]) if (x.error) throw new Error(x.error.message);
+  const nomes = new Map((c.data ?? []).map((x) => [x.gatilho, x.nome]));
+  const linhas = [
+    ...(f.data ?? []).map((x) => ({ ...x, tabela: "bumi_email_fila", chave: { id: x.id } as Record<string, unknown>, email: nomes.get(x.gatilho) ?? x.gatilho, para: x.nome || x.email, em: x.enviado_em as string })),
+    ...(e.data ?? []).map((x) => ({ ...x, tabela: "loja_entrega_emails", chave: { pedido_id: x.pedido_id, tipo: x.tipo } as Record<string, unknown>, email: x.tipo === "coletado" ? "Pedido coletado" : "Saiu para entrega", para: "cliente da loja", em: x.em as string })),
+  ].sort((a, b) => b.em.localeCompare(a.em)).slice(0, 100);
+  // clicado e devolvido não mudam mais; os outros são relidos no máximo a cada 10 minutos, por 30 dias
+  const reler = linhas.filter((x) => x.resend_id && !["clicked", "bounced", "complained", "failed", "suppressed"].includes(x.situacao ?? "")
+    && Date.parse(x.em) > Date.now() - 30 * 86400000 && (!x.situacao_em || Date.parse(x.situacao_em) < Date.now() - 600000)).slice(0, 25);
+  let aviso: string | null = null;
+  for (const x of reler) {
+    try {
+      const s = String((await resend("GET", `/emails/${x.resend_id}`)).last_event ?? "");
+      if (ORDEM.indexOf(s) > ORDEM.indexOf(x.situacao ?? "")) x.situacao = s;
+      await db.from(x.tabela).update({ situacao: x.situacao, situacao_em: new Date().toISOString() }).match(x.chave);
+    } catch (err) { console.error("atividade", err); aviso = "Não consegui reler tudo no Resend agora."; break; }
+  }
+  const lojistas: Record<string, number> = {};
+  for (const x of l.data ?? []) lojistas[x.situacao ?? "sent"] = (lojistas[x.situacao ?? "sent"] ?? 0) + 1;
+  return { ok: true, aviso, linhas: linhas.map((x) => ({ email: x.email, para: x.para, em: x.em, situacao: x.situacao ?? "sent" })), lojistas, cashback_parado: k.data ?? [] };
 }
 
 // ---------------------------------------------------------------- entradas
@@ -437,7 +485,7 @@ async function comLogin(req: Request) {
     case "painel": return json({ ...(await painel()), admin: u.admin, meu_email: u.email });
     case "previa": {
       const c = lerConteudo(b.conteudo);
-      return json({ ok: true, html: preencher(montar(c, "previa", GATILHOS[String(b.gatilho)] ? String(b.gatilho) : null), b.sem_nome ? SEM_NOME : u.nome) });
+      return json({ ok: true, html: preencher(comCampos(montar(c, "previa", GATILHOS[String(b.gatilho)] ? String(b.gatilho) : null), b.gatilho === "cashback_compra" ? EXEMPLO : {}), b.sem_nome ? SEM_NOME : u.nome) });
     }
     case "salvar": return json(await salvar(b));
     case "duplicar": { const c = await campanha(b.slug); return json(await salvar({ nome: `${c.nome} (cópia)`.slice(0, 80), conteudo: c.conteudo })); }
@@ -448,6 +496,7 @@ async function comLogin(req: Request) {
       return json({ ok: true });
     }
     case "teste": return json({ ...(await mandarTeste(b.slug, u.email, u.nome, crypto.randomUUID())), para: u.email });
+    case "atividade": return json(await atividade());
     case "destinatarios": return json({ ok: true, clientes: (await aceitaram()).map((c) => ({ nome: c.nome, email: c.email })) });
     case "ligar":
       if (!u.admin) return json({ ok: false, erro: "Só um administrador liga ou desliga um e-mail automático." }, 403);

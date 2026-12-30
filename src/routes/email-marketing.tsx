@@ -40,9 +40,13 @@ const SITUACAO = {
   ligada: { texto: "Ligado", cor: "#16A34A", dica: "Sai sozinho quando o gatilho acontece" },
   desligada: { texto: "Desligado", cor: "#6B7280", dica: "Não sai para ninguém" },
 } as const;
-const GATILHO: Record<string, { quando: string; quem: string }> = {
+const GATILHO: Record<string, { quando: string; quem: string; sai?: string; antigos?: string }> = {
   b2b_cadastro: { quando: "Cadastro novo no catálogo de atacado", quem: "quem se cadastrar no catálogo de atacado" },
-  cashback_compra: { quando: "Cashback de compra na loja: um cliente por vez, colocado à mão", quem: "o cliente que for colocado na fila" },
+  cashback_compra: {
+    quando: "Entrega da 1ª compra no site (ou 10 dias após o pagamento)", quem: "quem fizer a primeira compra no site",
+    sai: "Sai sozinho após a entrega da 1ª compra no site, ou 10 dias após o pagamento. {valor}, {cupom} e {validade} são preenchidos com os dados de cada cliente.",
+    antigos: "Vale para compras pagas a partir de 30/12/2026.",
+  },
 };
 const caixa = { width: "100%", minHeight: 34, padding: "6px 10px", border: "1px solid var(--pm-bc)", borderRadius: 8, background: "var(--pm-bg)", color: "var(--pm-t)", font: "inherit" } as const;
 const pessoas = (n: number) => `${n} cliente${n === 1 ? "" : "s"}`;
@@ -133,9 +137,50 @@ function EmailMarketing() {
                 </table>
               </div>
             )}
+            <Atividade />
           </>
         )}
     </div>
+  );
+}
+
+interface Atividades {
+  aviso: string | null; linhas: { email: string; para: string; em: string; situacao: string }[];
+  lojistas: Record<string, number>; cashback_parado: { numero: number; motivo: string | null }[];
+}
+const EVENTO: Record<string, { texto: string; cor: string }> = {
+  sent: { texto: "Enviado", cor: "#6B7280" }, delivery_delayed: { texto: "Entrega atrasada", cor: "#D97706" }, delivered: { texto: "Entregue", cor: "#2563EB" },
+  opened: { texto: "Aberto", cor: "#16A34A" }, clicked: { texto: "Clicou no link", cor: "#16A34A" }, bounced: { texto: "Voltou", cor: "#DC2626" },
+  complained: { texto: "Marcou como spam", cor: "#DC2626" }, failed: { texto: "Falhou", cor: "#DC2626" }, suppressed: { texto: "Bloqueado", cor: "#DC2626" },
+};
+function Atividade() {
+  const q = useQuery({ queryKey: ["email-marketing-atividade"], queryFn: () => chamar<Atividades>("atividade"), retry: false, refetchOnWindowFocus: false });
+  const a = q.data;
+  const lojistas = Object.entries(a?.lojistas ?? {});
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Aberturas e cliques</h2>
+        <button type="button" className="gz-btn gz-btn--text" onClick={() => void q.refetch()} disabled={q.isFetching}><RefreshCw className={cn("h-4 w-4", q.isFetching && "animate-spin")} /> atualizar</button>
+      </div>
+      <div className="gz-nota">E-mails dos últimos 60 dias que saem um por um. A abertura é um indício: alguns aplicativos abrem o e-mail sozinhos e outros escondem a abertura. O clique é mais confiável.</div>
+      {a?.aviso && <div className="gz-nota" role="status" style={{ color: "#D97706" }}>{a.aviso}</div>}
+      {!!a?.cashback_parado.length && <div className="gz-nota" role="status" style={{ color: "#DC2626" }}>Cashback que não saiu: {a.cashback_parado.map((x) => `pedido ${x.numero} (${x.motivo ?? "sem motivo"})`).join("; ")}.</div>}
+      {!!lojistas.length && <div className="gz-nota">Campanha para lojistas: {lojistas.map(([s, n]) => `${(EVENTO[s]?.texto ?? s).toLowerCase()} ${n}`).join(" · ")}.</div>}
+      {q.isLoading ? <div className="gz-nota py-4">Consultando o Resend…</div>
+        : q.error ? <div className="gz-nota py-4" style={{ color: "#DC2626" }}>{(q.error as Error).message}</div>
+        : !a?.linhas.length ? <div className="gz-nota py-4">Nenhum e-mail nos últimos 60 dias.</div> : (
+          <div className="overflow-x-auto">
+            <table className="gz-table" style={{ minWidth: 680 }}>
+              <thead><tr><th>E-mail</th><th>Para</th><th>Enviado em</th><th>Situação</th></tr></thead>
+              <tbody>{a.linhas.map((x, i) => (
+                <tr key={i}><td>{x.email}</td><td>{x.para}</td><td>{dataHoraBR(x.em)}</td>
+                  <td><span className="gz-status"><i style={{ background: EVENTO[x.situacao]?.cor ?? "#6B7280" }} />{EVENTO[x.situacao]?.texto ?? x.situacao}</span></td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+    </section>
   );
 }
 
@@ -231,7 +276,7 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
         {campanha?.situacao === "rascunho" && p.admin && <button type="button" className="gz-btn gz-btn--primary" disabled={!!ocupado || !!antesSalve || !p.recebem} title={antesSalve ?? (p.recebem ? undefined : "Ninguém aceitou receber ainda")} onClick={() => void conferirLista()}><Send className="h-4 w-4" /> Enviar para {pessoas(p.recebem)}</button>}
         {auto && p.admin && <button type="button" className={cn("gz-btn", ligado ? "gz-btn--outline" : "gz-btn--primary")} disabled={!!ocupado || !!antesSalve} title={antesSalve} onClick={() => setVirando(true)}><Power className="h-4 w-4" /> {ligado ? "Desligar" : "Ligar"}</button>}
       </div>
-      {auto && <div className="gz-nota">Sai sozinho em até 2 minutos para {auto.quem}, uma vez por e-mail.{ligado && " Mudou o texto? Vale para os próximos assim que salvar."}</div>}
+      {auto && <div className="gz-nota">{auto.sai ?? `Sai sozinho em até 2 minutos para ${auto.quem}, uma vez por e-mail.`}{ligado && " Mudou o texto? Vale para os próximos assim que salvar."}</div>}
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <fieldset disabled={travada || ocupado === "salvar"} className="flex flex-col gap-4" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
@@ -286,7 +331,7 @@ function Editor({ campanha, p, abrir }: { campanha?: Campanha; p: Painel; abrir:
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{ligado ? "Desligar" : "Ligar"} “{campanha?.nome}”?</AlertDialogTitle>
-            <AlertDialogDescription>{ligado ? "Ninguém mais recebe este e-mail até você ligar de novo." : `A partir de agora, ${auto?.quem} recebe este e-mail. Quem já estava cadastrado não recebe. As respostas chegam no e-mail do Renan.`}</AlertDialogDescription>
+            <AlertDialogDescription>{ligado ? "Ninguém mais recebe este e-mail até você ligar de novo." : `A partir de agora, ${auto?.quem} recebe este e-mail. ${auto?.antigos ?? "Quem já estava cadastrado não recebe."} As respostas chegam no e-mail do Renan.`}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={ocupado === "ligar"}>Cancelar</AlertDialogCancel>
