@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: anuncio-publicar v23 (09/dez/2026: no Mercado Livre o EAN só vai se for DESTE produto; sem EAN próprio = "ainda não temos EAN") · v22 (09/dez/2026: nome próprio no Mercado Livre — opcoes.titulo ou titulos_loja["mercado_livre:<empresa>"]) · v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
+// Edge Function: anuncio-publicar v24 (29/dez/2026: no Mercado Livre, produto da marca registrada pela conta vai na Loja Oficial dela, official_store_id) · v23 (09/dez/2026: no Mercado Livre o EAN só vai se for DESTE produto; sem EAN próprio = "ainda não temos EAN") · v22 (09/dez/2026: nome próprio no Mercado Livre — opcoes.titulo ou titulos_loja["mercado_livre:<empresa>"]) · v21 (09/dez/2026: marca da Shopee conferida na categoria) · v20 (06/dez/2026: 18076 sozinho na Amazon vira aviso) · v15 (28/out/2026) — IA · Anúncios, Fase 3
 // ----------------------------------------------------------------------------
 // Envia o anúncio montado na gestão DIRETO para o marketplace (pedido do dono).
 // SHOPEE e MERCADO LIVRE (ver docs/ia-fase3-publicacao-direta.md).
@@ -834,6 +834,21 @@ function motivoMl(r: RespMl): string {
   const c = causasMl(r.body);
   return (c.erros.join(" · ") || `${r.body?.error ?? r.status} ${r.body?.message ?? ""}`).trim().slice(0, 450);
 }
+/** v24: Loja Oficial da conta para a marca do produto (GET /users/{id}/brands). Sem marca registrada = null. */
+async function lojaOficialMl(token: string, userId: number, marca: string): Promise<{ id: number; nome: string } | null> {
+  const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const m = norm(marca);
+  if (!m) return null;
+  const r = await mlApi(token, `/users/${userId}/brands`);
+  if (!mlOk(r)) return null;
+  for (const b of ((r.body?.brands ?? []) as any[])) {
+    const id = Number(b?.official_store_id);
+    if (!id) continue;
+    const nomes = [b?.name, b?.fantasy_name, b?.normalized_name, b?.brand_registry?.brand_name].map((x) => norm(String(x ?? ""))).filter(Boolean);
+    if (nomes.includes(m)) return { id, nome: String(b?.fantasy_name ?? b?.name ?? id) };
+  }
+  return null;
+}
 /** Anúncios da conta que vendem este SKU (ao vivo: a gestão só espelha a conta Ottz). */
 async function existentesMl(token: string, userId: number, sku: string): Promise<Existente[]> {
   const s = await mlApi(token, `/users/${userId}/items/search?seller_sku=${encodeURIComponent(sku)}&limit=50`);
@@ -1039,8 +1054,15 @@ async function montarCriarMl(d: Dados, op: Opcoes, token: string, conta: ContaMl
   if (!foraDoAr) avisos.push(`o anúncio nasce NO AR com ${estoque} unidade(s) de estoque, antes de o Tiny assumir o estoque pelo SKU`);
   avisos.push("no Mercado Livre o título do anúncio é montado a partir do nome enviado e das características: pode sair um pouco diferente do texto aprovado");
 
+  // v24: Loja Oficial. Se a conta é dona de uma marca registrada no ML (ex.: SVL = BUMI PET CARE, loja 68001) e o
+  // produto é dessa marca, o anúncio vai ligado à loja (official_store_id); senão vai como anúncio comum.
+  const marcaAnuncio = String(atributos.find((a) => a.id === "BRAND")?.valor || d.produto?.marca || "").trim();
+  const loja = await lojaOficialMl(token, conta.user_id, marcaAnuncio);
+  if (loja) avisos.push(`vai na Loja Oficial ${loja.nome} (${loja.id}) desta conta`);
+
   const cm = (v: number | null) => `${Math.max(1, Math.ceil(v ?? 0))} cm`;
   const corpo = {
+    ...(loja ? { official_store_id: loja.id } : {}),
     family_name: b.titulo, category_id: categoriaId, price: b.preco, currency_id: "BRL", available_quantity: estoque,
     buying_mode: "buy_it_now", condition: "new", listing_type_id: tipo,
     pictures: [] as Record<string, string>[],
@@ -1078,7 +1100,7 @@ async function montarCriarMl(d: Dados, op: Opcoes, token: string, conta: ContaMl
   return {
     corpo, pendencias: [...new Set(pendencias)], avisos: [...new Set(avisos)], medidas, medidasSalvar: med.salvar, tiny, gtin,
     previa: {
-      loja: conta.nome, titulo: b.titulo, descricao: b.descricao, preco: b.preco, estoque, fora_do_ar: foraDoAr, sku: String(d.r.sku), medidas,
+      loja: conta.nome, loja_oficial: loja, titulo: b.titulo, descricao: b.descricao, preco: b.preco, estoque, fora_do_ar: foraDoAr, sku: String(d.r.sku), medidas,
       categoria: cat ? { id: cat.id, caminho: cat.caminho } : (categoriaId ? { id: categoriaId, caminho: categoriaId } : null),
       categorias_sugeridas: idsSug.map((id) => ({ id, caminho: cats.find((c) => c.id === id)?.caminho ?? id })),
       fotos: b.fotos, ean: gtin, ean_origem: eanR.origem, ean_motivo: eanR.motivo, tipo_anuncio: tipo, tipos_anuncio: TIPOS_ML,
