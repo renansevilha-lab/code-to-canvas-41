@@ -303,9 +303,11 @@ async function atualizarLoja(linha: any, r: Resumo, h: Evento[], o: any, espera:
     if (!x.ok) return { ...muda, loja_erro: await falhou(x) };
     st = "DISPATCHED"; muda.loja_em = new Date().toISOString();
   }
+  // a loja recusa evento sem local (422); vai só a cidade, sem o endereço do cliente
+  const local = [texto(o.shipping_address?.city), uf(o.shipping_address?.province)].filter(Boolean).join(" - ") || "Brasil";
   for (const ev of eventosDaLoja(h, espera)) {
     if (feitos.includes(ev.chave) || st !== "DISPATCHED") continue;
-    const x = await ns("POST", `${base}/tracking-events`, { status: ev.status, description: ev.texto, happened_at: ev.em });
+    const x = await ns("POST", `${base}/tracking-events`, { status: ev.status, description: ev.texto, address: local, happened_at: ev.em });
     if (!x.ok) return { ...muda, loja_status: st, loja_eventos: feitos, loja_erro: await falhou(x) };
     feitos.push(ev.chave); muda.loja_em = new Date().toISOString();
     if (ev.status === "delivered") st = "DELIVERED";
