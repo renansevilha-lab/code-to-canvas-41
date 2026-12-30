@@ -10,13 +10,13 @@ export function montarEmail(tipo: TipoEmail, d: DadosEmail): { assunto: string; 
   const t = tipo === "coletado"
     ? {
       assunto: `Seu pedido #${d.numero} já está com a transportadora`,
-      titulo: `${oi} pedido foi coletado!`,
-      texto: "Ele já saiu da Bumi e está com a transportadora. Quando sair para entrega, a gente avisa por aqui.",
+      titulo: `${oi} pedido foi coletado`,
+      texto: "Ele já saiu da Bumi e está com a transportadora. Avisaremos por e-mail quando sair para entrega.",
     }
     : {
       assunto: `Seu pedido #${d.numero} saiu para entrega`,
-      titulo: `${oi} pedido saiu para entrega!`,
-      texto: "Ele está a caminho deste endereço. Se puder, deixe alguém por perto para receber.",
+      titulo: `${oi} pedido saiu para entrega`,
+      texto: "Ele está a caminho deste endereço. Se possível, deixe alguém disponível para receber.",
     };
   const endereco = tipo === "em_rota" && d.endereco.length
     ? `<div style="font-size:14px;line-height:1.6;">${d.endereco.map(esc).join("<br>")}</div>` : "";
@@ -40,8 +40,8 @@ ${d.rastreio ? `<tr><td align="center" style="padding:20px 32px 4px;">
 <a style="display:inline-block;background:#000000;color:#F1E5CA;font-weight:900;font-size:16px;text-decoration:none;padding:14px 28px;border-radius:999px;" href="${esc(d.rastreio)}">Acompanhar a entrega</a>
 </td></tr>` : ""}
 <tr><td style="padding:24px 32px 28px;font-size:14px;line-height:1.55;">
-Ficou alguma dúvida? <a href="https://www.bumipet.com.br/contato/" style="color:#004EF8;font-weight:800;">Fale com a gente</a>.<br><br>
-Com carinho,<br><strong>Equipe Bumi Pet Care</strong>
+Ficou alguma dúvida? <a href="https://www.bumipet.com.br/contato/" style="color:#004EF8;font-weight:800;">Fale conosco</a>.<br><br>
+Um abraço,<br><strong>Equipe Bumi Pet Care</strong>
 </td></tr>
 <tr><td align="center" style="padding:16px 24px;background:#000000;color:#F1E5CA;font-size:12px;line-height:1.5;border-radius:0 0 22px 22px;">
 <a href="https://www.bumipet.com.br/" style="color:#FFE000;font-weight:800;text-decoration:none;">bumipet.com.br</a>
