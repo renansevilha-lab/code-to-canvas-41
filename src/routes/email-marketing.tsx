@@ -146,7 +146,7 @@ function EmailMarketing() {
 
 interface Atividades {
   aviso: string | null; linhas: { email: string; para: string; em: string; situacao: string }[];
-  lojistas: Record<string, number>; cashback_parado: { numero: number; motivo: string | null }[];
+  lojistas: { receberam: number; voltaram: number; abriram: number; clicaram: number; lista: { para: string; passo: number; em: string; clicou: boolean; visto: string }[] }; cashback_parado: { numero: number; motivo: string | null }[];
 }
 const EVENTO: Record<string, { texto: string; cor: string }> = {
   sent: { texto: "Enviado", cor: "#6B7280" }, delivery_delayed: { texto: "Entrega atrasada", cor: "#D97706" }, delivered: { texto: "Entregue", cor: "#2563EB" },
@@ -156,7 +156,7 @@ const EVENTO: Record<string, { texto: string; cor: string }> = {
 function Atividade() {
   const q = useQuery({ queryKey: ["email-marketing-atividade"], queryFn: () => chamar<Atividades>("atividade"), retry: false, refetchOnWindowFocus: false });
   const a = q.data;
-  const lojistas = Object.entries(a?.lojistas ?? {});
+  const loj = a?.lojistas;
   return (
     <section className="flex flex-col gap-2">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -166,7 +166,6 @@ function Atividade() {
       <div className="gz-nota">E-mails dos últimos 60 dias que saem um por um. A abertura é um indício: alguns aplicativos abrem o e-mail sozinhos e outros escondem a abertura. O clique é mais confiável.</div>
       {a?.aviso && <div className="gz-nota" role="status" style={{ color: "#D97706" }}>{a.aviso}</div>}
       {!!a?.cashback_parado.length && <div className="gz-nota" role="status" style={{ color: "#DC2626" }}>Cashback que não saiu: {a.cashback_parado.map((x) => `pedido ${x.numero} (${x.motivo ?? "sem motivo"})`).join("; ")}.</div>}
-      {!!lojistas.length && <div className="gz-nota">Campanha para lojistas: {lojistas.map(([s, n]) => `${(EVENTO[s]?.texto ?? s).toLowerCase()} ${n}`).join(" · ")}.</div>}
       {q.isLoading ? <div className="gz-nota py-4">Consultando o Resend…</div>
         : q.error ? <div className="gz-nota py-4" style={{ color: "#DC2626" }}>{(q.error as Error).message}</div>
         : !a?.linhas.length ? <div className="gz-nota py-4">Nenhum e-mail nos últimos 60 dias.</div> : (
@@ -180,6 +179,23 @@ function Atividade() {
             </table>
           </div>
         )}
+      {!!loj?.receberam && (
+        <>
+          <h3 style={{ fontSize: 14, fontWeight: 600, margin: "12px 0 0" }}>Campanha para lojistas</h3>
+          <div className="gz-nota">Enviado para {loj.receberam} · abriram {loj.abriram} · clicaram {loj.clicaram} · voltaram {loj.voltaram}. Atualiza sozinho a cada 3 horas.</div>
+          {!loj.lista.length ? <div className="gz-nota py-4">Nenhuma abertura registrada até agora.</div> : (
+            <div className="overflow-x-auto">
+              <table className="gz-table" style={{ minWidth: 680 }}>
+                <thead><tr><th>Lojista</th><th>Último e-mail</th><th>Visto em</th><th>Situação</th></tr></thead>
+                <tbody>{loj.lista.map((x, i) => (
+                  <tr key={i}><td>{x.para}</td><td>{x.passo} de 3, {dataHoraBR(x.em)}</td><td>{dataHoraBR(x.visto)}</td>
+                    <td><span className="gz-status"><i style={{ background: "#16A34A" }} />{x.clicou ? "Clicou no link" : "Aberto"}</span></td></tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }

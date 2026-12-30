@@ -1,5 +1,5 @@
 // ============================================================================
-// Edge Function: bumi-email v5 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
+// Edge Function: bumi-email v6 (28/dez/2026, pedido do dono) — e-mail marketing da loja Bumi pelo Resend.
 //   Tela: /email-marketing. Banco: docs/bumi-email.sql. Promoção só para quem está na view_b2c_email_marketing.
 //
 // Com LOGIN (POST JSON {modulo, ...}); módulo financeiro, e só administrador (todos) no enviar:
@@ -433,14 +433,37 @@ async function rodarFila() {
 // ---------------------------------------------------------------- aberturas e cliques
 // O Resend guarda só o último acontecimento de cada e-mail; aqui fica o mais avançado que já vimos.
 const ORDEM = ["sent", "delivery_delayed", "delivered", "opened", "clicked", "suppressed", "failed", "bounced", "complained"];
+/** Relê os e-mails da campanha de lojistas. A primeira conferência (situacao vazia) é da bumi-lojistas; aqui só o que vem depois da entrega. */
+async function acompanharLojistas(limite: number, minutos: number) {
+  const { data, error } = await db.from("b2b_reativacao_contatos").select("id,sair,resend_id,situacao,abriu_em,clicou_em").not("resend_id", "is", null)
+    .in("situacao", ["delivered", "opened", "clicked"]).gt("ultimo_em", new Date(Date.now() - 30 * 86400000).toISOString())
+    .or(`situacao_em.is.null,situacao_em.lt.${new Date(Date.now() - minutos * 60000).toISOString()}`).order("situacao_em", { nullsFirst: true }).limit(limite);
+  if (error) throw new Error(error.message);
+  for (const x of data ?? []) {
+    const s = String((await resend("GET", `/emails/${x.resend_id}`)).last_event ?? ""), agora = new Date().toISOString();
+    const ruim = ["bounced", "complained", "suppressed", "failed"].includes(s);
+    // só grava se o e-mail ainda for o mesmo: a campanha pode ter mandado o próximo neste meio-tempo
+    const g = await db.from("b2b_reativacao_contatos").update({
+      situacao: ORDEM.indexOf(s) > ORDEM.indexOf(x.situacao) ? s : x.situacao, situacao_em: agora,
+      ...(!x.abriu_em && ["opened", "clicked"].includes(s) ? { abriu_em: agora } : {}), ...(!x.clicou_em && s === "clicked" ? { clicou_em: agora } : {}),
+      // mesma regra da bumi-lojistas: quem voltou ou marcou spam não recebe os próximos
+      ...(ruim ? { parado_em: agora, motivo: s === "complained" ? "marcou como spam" : "o e-mail voltou" } : {}),
+    }).eq("id", x.id).eq("resend_id", x.resend_id);
+    if (g.error) throw new Error(g.error.message);
+    if (s === "complained") { const r = await db.rpc("b2b_reativacao_sair", { p_sair: x.sair }); if (r.error) throw new Error(r.error.message); }
+  }
+  return { ok: true, lidos: data?.length ?? 0 };
+}
 async function atividade() {
+  let aviso: string | null = null;
+  try { await acompanharLojistas(20, 10); } catch (err) { console.error("lojistas", err); aviso = "Não consegui reler tudo no Resend agora."; }
   const desde = new Date(Date.now() - 60 * 86400000).toISOString();
   const [f, e, c, k, l] = await Promise.all([
     db.from("bumi_email_fila").select("id,gatilho,nome,email,enviado_em,resend_id,situacao,situacao_em,campos").gte("enviado_em", desde).order("enviado_em", { ascending: false }).limit(100),
     db.from("loja_entrega_emails").select("pedido_id,tipo,em,resend_id,situacao,situacao_em").eq("estado", "enviado").gte("em", desde).order("em", { ascending: false }).limit(100),
     db.from("bumi_email_campanhas").select("gatilho,nome").not("gatilho", "is", null),
     db.from("bumi_cashback").select("numero,motivo").eq("estado", "novo").gte("tentativas", 3),
-    db.from("b2b_reativacao_contatos").select("situacao").not("primeiro_em", "is", null).limit(1000),
+    db.from("b2b_reativacao_contatos").select("situacao,passo,ultimo_em,abriu_em,clicou_em,b2b_clientes(nome,loja,razao_social)").not("primeiro_em", "is", null).limit(1000),
   ]);
   for (const x of [f, e, c, k, l]) if (x.error) throw new Error(x.error.message);
   const nomes = new Map((c.data ?? []).map((x) => [x.gatilho, x.nome]));
@@ -451,7 +474,6 @@ async function atividade() {
   // clicado e devolvido não mudam mais; os outros são relidos no máximo a cada 10 minutos, por 30 dias
   const reler = linhas.filter((x) => x.resend_id && !["clicked", "bounced", "complained", "failed", "suppressed"].includes(x.situacao ?? "")
     && Date.parse(x.em) > Date.now() - 30 * 86400000 && (!x.situacao_em || Date.parse(x.situacao_em) < Date.now() - 600000)).slice(0, 25);
-  let aviso: string | null = null;
   for (const x of reler) {
     try {
       const s = String((await resend("GET", `/emails/${x.resend_id}`)).last_event ?? "");
@@ -459,8 +481,16 @@ async function atividade() {
       await db.from(x.tabela).update({ situacao: x.situacao, situacao_em: new Date().toISOString() }).match(x.chave);
     } catch (err) { console.error("atividade", err); aviso = "Não consegui reler tudo no Resend agora."; break; }
   }
-  const lojistas: Record<string, number> = {};
-  for (const x of l.data ?? []) lojistas[x.situacao ?? "sent"] = (lojistas[x.situacao ?? "sent"] ?? 0) + 1;
+  const todos = l.data ?? [], ruins = ["bounced", "complained", "suppressed", "failed"];
+  const lojistas = {
+    receberam: todos.length, voltaram: todos.filter((x) => ruins.includes(x.situacao ?? "")).length,
+    abriram: todos.filter((x) => x.abriu_em).length, clicaram: todos.filter((x) => x.clicou_em).length,
+    // quem clicou primeiro, depois quem abriu; o mais recente em cima
+    lista: todos.filter((x) => x.abriu_em).map((x) => {
+      const c = x.b2b_clientes as unknown as { nome: string | null; loja: string | null; razao_social: string | null } | null;
+      return { para: c?.loja || c?.razao_social || c?.nome || "lojista", passo: x.passo as number, em: x.ultimo_em as string, clicou: !!x.clicou_em, visto: (x.clicou_em ?? x.abriu_em) as string };
+    }).sort((a, b) => Number(b.clicou) - Number(a.clicou) || b.visto.localeCompare(a.visto)).slice(0, 100),
+  };
   return { ok: true, aviso, linhas: linhas.map((x) => ({ email: x.email, para: x.para, em: x.em, situacao: x.situacao ?? "sent" })), lojistas, cashback_parado: k.data ?? [] };
 }
 
@@ -537,6 +567,10 @@ Deno.serve(async (req) => {
   if (pedido !== null) return /^[0-9a-f-]{36}$/i.test(pedido) ? await comPedido(pedido, req) : json({ erro: "não autorizado" }, 401);
   if (new URL(req.url).searchParams.get("fila") === "1") {
     try { return json(await rodarFila()); } catch (e) { console.error(e); return json({ ok: false }, 500); }
+  }
+  // só relê o Resend, com limite de tempo por lojista: chamar à toa não envia nem mostra nada
+  if (new URL(req.url).searchParams.get("lojistas") === "1") {
+    try { return json(await acompanharLojistas(15, 180)); } catch (e) { console.error(e); return json({ ok: false }, 500); }
   }
   try { return await comLogin(req); }
   catch (e) {
